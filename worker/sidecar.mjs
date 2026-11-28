@@ -1,3 +1,4 @@
+const DIAG_CRLF = 'a\r\nb\r\n\r\n'
 const DIAG_BYTES = [0x05, 2, 0x02, 0x00, 0x01, 0x03]
 const DIAG_STRINGS = ['CONNECT', 'SOCKS5', 'Proxy-Authorization']
 import { connect as netConnect } from 'node:net'
