@@ -1418,3 +1418,142 @@ test('VPN servers live in Settings and can be attached to a route', async () => 
     await routing.unmount()
   }
 })
+
+test('usage tab renders executive KPIs, optimization ROI, attribution tabs, and switches time windows', async () => {
+  let requestedWindow = 'today'
+  const richUsage = {
+    ...usage,
+    requests: 128,
+    successRate: 0.98,
+    errors: 2,
+    inputTokens: 180_000,
+    outputTokens: 60_000,
+    totalTokens: 240_000,
+    cachedTokens: 12_000,
+    uncachedTokens: 228_000,
+    cost: 1.85,
+    unpricedRequests: 1,
+    avgLatencyMs: 850,
+    cacheHits: 12,
+    cacheSavedTokens: 12_000,
+    cacheSavedCost: 0.14,
+    compressionSavedChars: 45_000,
+    relayEvents: 2,
+    byModel: [
+      { model: 'claude-sonnet-4-5', count: 80 },
+      { model: 'gpt-5', count: 48 }
+    ],
+    modelUsage: [
+      { model: 'claude-sonnet-4-5', requests: 80, input: 120_000, output: 40_000, cacheRead: 8_000, cacheWrite: 1_000, cost: 1.25, priced: true },
+      { model: 'gpt-5', requests: 48, input: 60_000, output: 20_000, cacheRead: 3_000, cacheWrite: 0, cost: 0.60, priced: true }
+    ],
+    byAgent: [
+      { agent: 'claude-code', requests: 90, tokens: 160_000, cost: 1.40, failovers: 1 },
+      { agent: 'codex', requests: 38, tokens: 80_000, cost: 0.45, failovers: 0 }
+    ],
+    byRoute: [
+      { route: 'coding', requests: 80, tokens: 160_000, cost: 1.25, failovers: 1 },
+      { route: 'fast', requests: 48, tokens: 80_000, cost: 0.60, failovers: 0 }
+    ],
+    byProviderSpend: [
+      { provider: 'anthropic', requests: 80, tokens: 160_000, cost: 1.25, failovers: 1 },
+      { provider: 'openai', requests: 48, tokens: 80_000, cost: 0.60, failovers: 0 }
+    ],
+    byKey: [
+      { credential: 'key-1', requests: 128, tokens: 240_000, cost: 1.85, failovers: 1 }
+    ],
+    daily: [
+      { day: '2026-11-20', requests: 60, input: 90_000, output: 30_000, cacheRead: 5_000, cacheWrite: 500, cost: 0.90, cacheHits: 6, failovers: 0 },
+      { day: '2026-11-21', requests: 68, input: 90_000, output: 30_000, cacheRead: 7_000, cacheWrite: 500, cost: 0.95, cacheHits: 6, failovers: 1 }
+    ]
+  }
+
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config }),
+      'router.usage': (input: any) => {
+        requestedWindow = input?.window ?? 'today'
+        return richUsage
+      },
+      'router.presets': { presets: [] },
+      'router.keyUsage': {
+        providers: [
+          {
+            provider: 'openai',
+            keys: [
+              {
+                id: 'k-1',
+                secretKey: 'OPENAI_KEY',
+                enabled: true,
+                status: 'ok',
+                fetchedAt: Date.now(),
+                errors: [],
+                meters: [
+                  { id: 'balance', label: 'Balance', unit: 'USD', remaining: 25.50 }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  })
+
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'usage' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+
+  try {
+    // Toolbar buttons
+    assert.ok(app.find({ text: 'Today' }), 'Today button is in toolbar')
+    assert.ok(app.find({ text: '1h' }), '1h window button is in toolbar')
+    assert.equal(app.find({ text: '24h' }), null, '24h is replaced by the 1h window')
+    assert.ok(app.find({ text: '7d' }), '7d button is in toolbar')
+    assert.ok(app.find({ label: 'Refresh usage' }), 'Refresh button is present')
+    assert.ok(app.find({ label: 'Export usage CSV' }), 'Export CSV button is present')
+
+    // Executive summary KPIs
+    assert.ok(app.find({ text: 'Estimated spend' }), 'Spend KPI is rendered')
+    assert.ok(app.find({ text: 'Token volume' }), 'Token volume KPI is rendered')
+    assert.ok(app.find({ text: 'Cost saved' }), 'Cost saved KPI is rendered')
+
+    // Optimization ROI card
+    assert.ok(app.find({ label: 'Optimization ROI' }), 'Optimization card is visible')
+    assert.ok(app.find({ text: 'Cache hits' }), 'Cache hits metric is visible')
+    assert.ok(app.find({ text: 'Tokens saved' }), 'Tokens saved metric is visible')
+
+    // Multi-dimensional attribution
+    assert.ok(app.find({ label: 'Spend attribution' }), 'Attribution card is visible')
+    assert.ok(app.find({ text: 'claude-sonnet-4-5' }), 'Model row is rendered')
+
+    // Switch dimension to Agents
+    await app.press({ text: 'Agent' })
+    await app.settled()
+    assert.ok(app.find({ text: 'claude-code' }), 'Agent row is rendered')
+
+    // Switch dimension to Routes
+    await app.press({ text: 'Route' })
+    await app.settled()
+    assert.ok(app.find({ text: 'coding' }), 'Route row is rendered')
+    assert.ok(app.find({ text: '80 reqs · 160.0K tok' }), 'route row includes its token count')
+    assert.equal(app.findAll({ text: '$1.25' }).length, 1, 'route cost is shown once, not repeated on its bar')
+    assert.ok(app.find({ text: '1 failover' }), 'failover badge is singular for a single failover')
+
+    // Switch dimension to Providers
+    await app.press({ text: 'Provider' })
+    await app.settled()
+    assert.ok(app.find({ text: 'anthropic' }), 'Provider row is rendered')
+
+    // Provider quotas & balances card
+    assert.ok(app.find({ label: 'Provider quotas & balances' }), 'Quotas card is rendered')
+    assert.ok(app.find({ text: '25.5 USD' }), 'Balance meter is rendered')
+
+    // Time window switching
+    await app.press({ text: '7d' })
+    await app.settled()
+    assert.equal(requestedWindow, '7d', 'switching window requests 7d from the worker')
+  } finally {
+    await app.unmount()
+  }
+})

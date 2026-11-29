@@ -312,20 +312,20 @@ const usage = {
     { model: 'gpt-5-mini', count: 8 }
   ],
   byRoute: [
-    { route: 'coding', requests: 80, cost: 1.24, failovers: 2 },
-    { route: 'direct', requests: 48, cost: 0.63, failovers: 0 }
+    { route: 'coding', requests: 80, tokens: 160_000, cost: 1.24, failovers: 2 },
+    { route: 'direct', requests: 48, tokens: 80_000, cost: 0.63, failovers: 0 }
   ],
-  byAgent: [{ agent: 'claude-code', requests: 90, cost: 1.4, failovers: 2 }],
-  byKey: [{ credential: 'key-1', requests: 128, cost: 1.87, failovers: 2 }],
+  byAgent: [{ agent: 'claude-code', requests: 90, tokens: 160_000, cost: 1.4, failovers: 2 }],
+  byKey: [{ credential: 'key-1', requests: 128, tokens: 240_000, cost: 1.87, failovers: 2 }],
   modelUsage: [
     { model: 'claude-sonnet-4-5', requests: 71, input: 120_000, output: 40_000, cacheRead: 8_000, cacheWrite: 1_000, cost: 1.24 },
     { model: 'gpt-5', requests: 44, input: 80_000, output: 20_000, cacheRead: 3_000, cacheWrite: 500, cost: 0.58 },
     { model: 'gpt-5-mini', requests: 8, input: 12_000, output: 2_140, cacheRead: 400, cacheWrite: 0, cost: 0.05 }
   ],
   byProviderSpend: [
-    { provider: 'anthropic', requests: 71, cost: 1.24, failovers: 2 },
-    { provider: 'openai', requests: 52, cost: 0.58, failovers: 0 },
-    { provider: 'openrouter', requests: 5, cost: 0.05, failovers: 0 }
+    { provider: 'anthropic', requests: 71, tokens: 140_000, cost: 1.24, failovers: 2 },
+    { provider: 'openai', requests: 52, tokens: 88_000, cost: 0.58, failovers: 0 },
+    { provider: 'openrouter', requests: 5, tokens: 12_000, cost: 0.05, failovers: 0 }
   ],
   daily: [
     { day: '2026-11-14', requests: 12, input: 18_000, output: 6_000, cacheRead: 2_000, cacheWrite: 500, cost: 0.21, cacheHits: 1, failovers: 0 },

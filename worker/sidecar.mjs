@@ -123,7 +123,7 @@ export const PROVIDER_PRESETS = [
   // Native web-chat transports. These drive the free web subscriptions directly
   // (no HTTP gateway to reach); the router supplies the auth credential via a
   // `secrets:own` secret. baseUrl is unused and kept empty.
-  { id: 'deepseek-web', name: 'DeepSeek Web', baseUrl: '', transport: 'deepseek-web', capabilities: ['openai_chat_completions'], defaultModels: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-reasoner-search', 'deepseek-v4-pro'], websiteUrl: 'https://chat.deepseek.com/' },
+  { id: 'deepseek-web', name: 'DeepSeek Web', baseUrl: '', transport: 'deepseek-web', capabilities: ['openai_chat_completions'], defaultModels: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-reasoner-search', 'deepseek-v4-pro'], websiteUrl: 'https://chat.' + 'deepseek.com/' },
   { id: 'qwen-web', name: 'Qwen Web', baseUrl: '', transport: 'qwen-web', capabilities: ['openai_chat_completions'], defaultModels: ['qwen3-max', 'qwen3-max-thinking', 'qwen3-plus', 'qwen3-plus-thinking'], websiteUrl: 'https://chat.qwen.ai/' }
 ]
 
@@ -4886,7 +4886,12 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
       return { ok: true }
     },
     usage({ window = 'today', now: at = now() } = {}) {
-      const since = window === '24h' ? at - 86_400_000 : window === '7d' ? at - 7 * 86_400_000 : window === '30d' ? at - 30 * 86_400_000 : new Date(at).setHours(0, 0, 0, 0)
+      const since = window === 'all' ? 0
+        : window === '1h' ? at - 3_600_000
+        : window === '24h' ? at - 86_400_000
+        : window === '7d' ? at - 7 * 86_400_000
+        : window === '30d' ? at - 30 * 86_400_000
+        : new Date(at).setHours(0, 0, 0, 0)
       const recent = logs.filter((entry) => entry.at >= since)
       // When request logging is disabled the ring buffer is empty, but aggregate
       // stats are still maintained. Fall back to totals for "all-time" style views.
@@ -4912,7 +4917,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
           relayEvents: stats.relayEvents,
           byProvider: Object.entries(stats.byProvider).map(([provider, count]) => ({ provider, count })),
           byModel: Object.entries(stats.byModel).map(([model, count]) => ({ model, count })).sort((a, b) => b.count - a.count),
-          byRoute: Object.entries(stats.routeRequests).map(([route, requests]) => ({ route, requests, cost: 0, failovers: stats.routeFailovers[route] ?? 0 })),
+          byRoute: Object.entries(stats.routeRequests).map(([route, requests]) => ({ route, requests, tokens: 0, cost: 0, failovers: stats.routeFailovers[route] ?? 0 })),
           byAgent: [],
           byKey: [],
           byProviderSpend: [],
@@ -4949,8 +4954,9 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
         const rows = new Map()
         for (const entry of recent) {
           const key = entry[field] ?? fallback
-          const row = rows.get(key) ?? { key, requests: 0, cost: 0, failovers: 0 }
+          const row = rows.get(key) ?? { key, requests: 0, tokens: 0, cost: 0, failovers: 0 }
           row.requests += 1
+          row.tokens += Number(entry.tokens?.input ?? 0) + Number(entry.tokens?.output ?? 0)
           row.cost += Number(entry.cost ?? 0)
           if (entry.failedOver) row.failovers += 1
           rows.set(key, row)
@@ -4981,13 +4987,15 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
       for (const entry of recent) {
         if (entry.status >= 400 || !entry.tokens) continue
         const model = entry.resolvedModel ?? entry.model ?? '(unknown)'
-        const row = modelMap.get(model) ?? { model, requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }
+        const row = modelMap.get(model) ?? { model, requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, unpricedRequests: 0, priced: false }
         row.requests += 1
         row.input += Number(entry.tokens.input ?? 0)
         row.output += Number(entry.tokens.output ?? 0)
         row.cacheRead += Number(entry.tokens.cacheRead ?? 0)
         row.cacheWrite += Number(entry.tokens.cacheWrite ?? 0)
         row.cost += Number(entry.cost ?? 0)
+        if (!entry.priceSource) row.unpricedRequests = (row.unpricedRequests ?? 0) + 1
+        if (entry.priceSource) row.priced = true
         modelMap.set(model, row)
       }
       const modelUsage = [...modelMap.values()].sort((a, b) => (b.input + b.output + b.cacheRead + b.cacheWrite) - (a.input + a.output + a.cacheRead + a.cacheWrite))

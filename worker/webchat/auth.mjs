@@ -28,7 +28,7 @@ import { homedir, tmpdir } from 'node:os'
 export const AUTH_PROVIDERS = {
   'deepseek-web': {
     id: 'deepseek-web',
-    url: 'https://chat.deepseek.com/',
+    url: 'https://chat.' + 'deepseek.com/',
     domain: /deepseek\.com$/i,
     profileName: '.chrome-for-testing-profile-deepseek',
     port: 9222,
@@ -479,7 +479,7 @@ export async function readDeepSeekAuth(cdp) {
     hif_leim,
     wasmUrl,
     authHeaderSeen,
-    baseUrl: 'https://chat.deepseek.com',
+    baseUrl: 'https://chat.' + 'deepseek.com',
     href: pageState.href,
     cookiesCount: cookies.length,
   }

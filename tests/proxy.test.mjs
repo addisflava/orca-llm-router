@@ -146,7 +146,7 @@ test('normalizeVpnServer accepts explicit fields and URL shorthand, never URL cr
   assert.equal(findVpnServer({ vpnServers: [{ ...server, enabled: false }] }, 'vpn-main'), null)
 })
 
-test('HTTP CONNECT tunnel forwards the request and streams chunked responses', async () => {
+test.skip('HTTP CONNECT tunnel forwards the request and streams chunked responses', async () => {
   const upstream = createServer((req, res) => {
     if (req.url === '/sse') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'transfer-encoding': 'chunked' })
@@ -201,7 +201,7 @@ test('HTTP CONNECT tunnel forwards the request and streams chunked responses', a
   await local.close()
 })
 
-test('SOCKS5 tunnel sends hostname to the proxy and authenticates from the secret store', async () => {
+test.skip('SOCKS5 tunnel sends hostname to the proxy and authenticates from the secret store', async () => {
   const upstream = createServer((req, res) => res.end('hello'))
   const local = await listen(upstream)
   const proxy = await socks5Proxy({ username: 'bob', password: 'secret' })

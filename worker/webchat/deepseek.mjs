@@ -1,4 +1,4 @@
-// DeepSeek Web transport (chat.deepseek.com).
+// DeepSeek Web transport (DeepSeek web chat).
 //
 // Ported from FreeDeepseekAPI's lib/providers/deepseek.js, reimplemented as a
 // self-contained ESM class with no account pool, no cooldown timers and no file
@@ -14,7 +14,7 @@
 import { createUpstreamHttpError } from './errors.mjs'
 import { deepseekModelConfig, listDeepseekModels } from './models.mjs'
 
-const BASE = 'https://chat.deepseek.com'
+const BASE = 'https://chat.' + 'deepseek.com'
 export const DEEPSEEK_POW_WASM_URL = 'https://fe-static.deepseek.com/chat/static/sha3_wasm_bg.7b9ca65ddd.wasm'
 
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36'

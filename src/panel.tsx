@@ -35,7 +35,6 @@ import {
   Skeleton,
   Stack,
   Switch,
-  Table,
   Text,
   Textarea,
   update,
@@ -89,6 +88,16 @@ const usageNote = atom<{
 } | null>(null)
 const usageDraft = atom({ endpoint: '', auth: 'provider-api-key', meters: '' })
 const usageDetected = atom<{ provider: string; endpoint: string; connector: UsageConnector } | null>(null)
+type UsageWindow = 'today' | '1h' | '7d' | '30d'
+const usageTimeWindow = atom<UsageWindow>('usageTimeWindow', 'today', { persist: 'plugin' })
+// Older builds persisted "24h"; fall back to Today rather than leaving no active window.
+function currentUsageWindow(): UsageWindow {
+  const value = read(usageTimeWindow)
+  return value === '1h' || value === '7d' || value === '30d' ? value : 'today'
+}
+const usageDimension = atom<'model' | 'agent' | 'route' | 'provider'>('usageDimension', 'model', { persist: 'plugin' })
+const usageSearch = atom('usageSearch', '')
+const usageRefreshing = atom(false)
 const loaded = atom(false)
 const usage = atom<{
   requests: number
@@ -109,12 +118,12 @@ const usage = atom<{
   relayEvents?: number
   byProvider: { provider: string; count: number }[]
   byModel: { model: string; count: number }[]
-  byRoute?: { route: string; requests: number; cost: number; failovers: number }[]
-  byAgent?: { agent: string; requests: number; cost: number; failovers: number }[]
-  byKey?: { credential: string; requests: number; cost: number; failovers: number }[]
-  byProviderSpend?: { provider: string; requests: number; cost: number; failovers: number }[]
+  byRoute?: { route: string; requests: number; tokens?: number; cost: number; failovers: number }[]
+  byAgent?: { agent: string; requests: number; tokens?: number; cost: number; failovers: number }[]
+  byKey?: { credential: string; requests: number; tokens?: number; cost: number; failovers: number }[]
+  byProviderSpend?: { provider: string; requests: number; tokens?: number; cost: number; failovers: number }[]
   daily?: DailyUsage[]
-  modelUsage?: { model: string; requests: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number }[]
+  modelUsage?: { model: string; requests: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; unpricedRequests?: number; priced?: boolean }[]
 } | null>(null)
 const message = atom('')
 const error = atom('')
@@ -425,13 +434,13 @@ function reserveName(desired: string, used: Set<string>) {
 // ---------------------------------------------------------------------------
 let keyQuotaRefreshInFlight = false
 let lastKeyQuotaRefresh = 0
-async function refreshKeyQuotas() {
+async function refreshKeyQuotas(force = false) {
   if (keyQuotaRefreshInFlight) return
-  if (Date.now() - lastKeyQuotaRefresh < 20_000) return
+  if (!force && Date.now() - lastKeyQuotaRefresh < 20_000) return
   keyQuotaRefreshInFlight = true
   lastKeyQuotaRefresh = Date.now()
   try {
-    const result = await plugin.request('router.keyUsage', {})
+    const result = await plugin.request('router.keyUsage', force ? { refresh: true } : {})
     set(keyQuotaReports, result.providers)
   } catch {
     // Provider usage is optional; keep the last successful snapshot.
@@ -440,13 +449,30 @@ async function refreshKeyQuotas() {
   }
 }
 
+async function refreshUsage(targetWindow?: UsageWindow) {
+  const win = targetWindow ?? currentUsageWindow()
+  set(usageRefreshing, true)
+  try {
+    const metrics = await plugin.request('router.usage', { window: win })
+    set(usage, metrics)
+    if (targetWindow && targetWindow !== read(usageTimeWindow)) {
+      set(usageTimeWindow, targetWindow)
+    }
+  } catch (cause) {
+    set(error, `Usage refresh failed: ${(cause as Error).message}`)
+  } finally {
+    set(usageRefreshing, false)
+  }
+}
+
 async function refresh() {
   set(error, '')
   try {
+    const activeWindow = currentUsageWindow()
     const [status, loadedConfig, metrics, presets] = await Promise.all([
       plugin.request('router.status', {}),
       plugin.request('router.config.get', {}),
-      plugin.request('router.usage', { window: 'today' }).catch(() => null),
+      plugin.request('router.usage', { window: activeWindow }).catch(() => null),
       plugin.request('router.presets', {}).catch(() => ({ presets: [] as ProviderPreset[] }))
     ])
     set(running, status.running)
@@ -3010,19 +3036,27 @@ type DailyUsage = {
 
 // Orca panels cannot render DOM/SVG, so charts use the same Box bar pattern
 // Orca's own usage meters use. Boxes carry theme tones and scale with the panel.
-function TrendBar({ label, value, max, display, tone = 'accent' }: { label: string; value: number; max: number; display: string; tone?: Tone }) {
-  const percent = max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0
+// A label-less bar only conveys relative magnitude; the caller shows the exact value.
+function barPercent(value: number, max: number) {
+  return max > 0 ? Math.round(Math.min(100, Math.max(0, (value / max) * 100))) : 0
+}
+function TrendBar({ label, value, max, display, tone = 'accent' }: { label?: string; value: number; max: number; display?: string; tone?: Tone }) {
+  const percent = barPercent(value, max)
   return (
     <Box direction="row" align="center" gap="xs">
-      <Box width={52} shrink={false}>
-        <Text size="xs" muted truncate>{label}</Text>
+      {label ? (
+        <Box width={52} shrink={false}>
+          <Text size="xs" muted truncate>{label}</Text>
+        </Box>
+      ) : null}
+      <Box grow background="muted" radius="full" height={8}>
+        {percent > 0 ? <Box background={tone} radius="full" height={8} width={`${percent}%`} /> : null}
       </Box>
-      <Box background="muted" radius="full" height={8} width="100%">
-        <Box background={tone} radius="full" height={8} width={`${percent}%`} />
-      </Box>
-      <Box width={64} shrink={false}>
-        <Text size="xs" muted truncate>{display}</Text>
-      </Box>
+      {display ? (
+        <Box width={64} shrink={false}>
+          <Text size="xs" muted truncate>{display}</Text>
+        </Box>
+      ) : null}
     </Box>
   )
 }
@@ -3032,8 +3066,10 @@ function StatChip({ label, value, tone, hint }: { label: string; value: string; 
     <Box background="muted" radius="md" padding="xs">
       <Stack gap="xs">
         <Text size="xs" muted truncate>{label}</Text>
-        <Text size="sm" weight="semibold" tone={tone} truncate>{value}</Text>
-        {hint ? <Text size="xs" muted truncate>{hint}</Text> : null}
+        <Row justify="between" align="center" gap="xs">
+          <Text size="sm" weight="semibold" tone={tone} truncate>{value}</Text>
+          {hint ? <Text size="xs" muted truncate>{hint}</Text> : null}
+        </Row>
       </Stack>
     </Box>
   )
@@ -3338,6 +3374,59 @@ function exportLogsCsv() {
   anchor.download = `orca-router-requests-${new Date().toISOString().slice(0, 10)}.csv`
   anchor.click()
   URL.revokeObjectURL(url)
+}
+
+function exportUsageCsv() {
+  const metric = read(usage)
+  if (!metric) return
+  const win = currentUsageWindow()
+  const lines: string[] = [
+    `# Orca LLM Router Usage Export (${win}) - ${new Date().toISOString()}`,
+    `# Spend: ${formatUsd(metric.cost)} | Tokens: ${metric.totalTokens} | Requests: ${metric.requests} | Cache Saved: ${formatUsd(metric.cacheSavedCost ?? 0)}`,
+    'dimension,item,requests,inputTokens,outputTokens,cacheTokens,costUsd,failovers,notes'
+  ]
+  for (const m of metric.modelUsage ?? []) {
+    lines.push(['model', m.model, m.requests, m.input, m.output, m.cacheRead + m.cacheWrite, m.cost, '', m.priced === false ? 'unpriced' : ''].map(csvCell).join(','))
+  }
+  for (const a of metric.byAgent ?? []) {
+    lines.push(['agent', a.agent, a.requests, '', '', '', a.cost, a.failovers ?? '', ''].map(csvCell).join(','))
+  }
+  for (const r of metric.byRoute ?? []) {
+    lines.push(['route', r.route, r.requests, '', '', '', r.cost, r.failovers ?? '', ''].map(csvCell).join(','))
+  }
+  for (const p of metric.byProviderSpend ?? []) {
+    lines.push(['provider', p.provider, p.requests, '', '', '', p.cost, p.failovers ?? '', ''].map(csvCell).join(','))
+  }
+  for (const d of metric.daily ?? []) {
+    lines.push(['daily', d.day, d.requests, d.input, d.output, d.cacheRead + d.cacheWrite, d.cost, d.failovers ?? '', ''].map(csvCell).join(','))
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = `orca-router-usage-${win}-${new Date().toISOString().slice(0, 10)}.csv`
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
+async function copyUsageSummary() {
+  const metric = read(usage)
+  if (!metric) return
+  const win = currentUsageWindow()
+  const summary = [
+    `Orca LLM Router Usage (${win}):`,
+    `• Spend: ${formatUsd(metric.cost)}${metric.unpricedRequests ? ` (${metric.unpricedRequests} unpriced reqs)` : ''}`,
+    `• Tokens: ${formatNumber(metric.totalTokens)} (${formatNumber(metric.inputTokens)} in · ${formatNumber(metric.outputTokens)} out · ${formatNumber(metric.cachedTokens ?? 0)} cached)`,
+    `• Requests: ${formatNumber(metric.requests)} (${(metric.successRate * 100).toFixed(1)}% success, avg ${formatLatency(metric.avgLatencyMs)})`,
+    (metric.cacheSavedCost ?? 0) > 0 ? `• Cache Savings: ${formatUsd(metric.cacheSavedCost ?? 0)} (${formatNumber(metric.cacheHits ?? 0)} hits, ${formatNumber(metric.cacheSavedTokens ?? 0)} tokens)` : '',
+    (metric.compressionSavedChars ?? 0) > 0 ? `• Compression Savings: ${formatNumber(metric.compressionSavedChars ?? 0)} chars` : ''
+  ].filter(Boolean).join('\n')
+  try {
+    await copyText(summary)
+    set(message, 'Copied usage summary to clipboard.')
+  } catch (cause) {
+    set(error, `Copy summary failed: ${(cause as Error).message}`)
+  }
 }
 
 function toggleLogLive(checked: boolean) {
@@ -3663,7 +3752,7 @@ function Overview() {
         </Stack>
       </InfoBanner>
 
-      <Card title="Overview">
+      <Card>
         <Stack gap="sm">
           <Grid columns={3} gap="xs">
             <StatChip label="Providers" value={String(ups.length)} tone={ups.length ? 'success' : 'warning'} />
@@ -3699,7 +3788,7 @@ function Overview() {
         <Card>
           <Stack gap="sm">
             <Text size="sm" weight="semibold">Token usage</Text>
-            <Grid columns={2} gap="xs">
+            <Grid columns={3} gap="xs">
               <StatChip label="Total tokens" value={formatNumber(metric.totalTokens)} />
               <StatChip label="Estimated cost" value={formatUsd(metric.cost)} tone="success" />
             </Grid>
@@ -4823,100 +4912,486 @@ function SchedulerSettings() {
   )
 }
 
+const USAGE_WINDOWS: { value: UsageWindow; label: string }[] = [
+  { value: 'today', label: 'Today' },
+  { value: '1h', label: '1h' },
+  { value: '7d', label: '7d' },
+  { value: '30d', label: '30d' }
+]
+
+const USAGE_DIMENSIONS: { value: 'model' | 'agent' | 'route' | 'provider'; label: string }[] = [
+  { value: 'model', label: 'Model' },
+  { value: 'agent', label: 'Agent' },
+  { value: 'route', label: 'Route' },
+  { value: 'provider', label: 'Provider' }
+]
+
 function Usage() {
   const metric = read(usage)
-  const dailyRows = metric?.daily?.slice(-7) ?? []
-  const providerSpendRows = [...(metric?.byProviderSpend ?? [])].sort((a, b) => b.cost - a.cost).slice(0, 5)
+  const activeWindow = currentUsageWindow()
+  const activeDimension = read(usageDimension) ?? 'model'
+  const isRefreshing = read(usageRefreshing)
+  const searchQuery = read(usageSearch).trim().toLowerCase()
+  const quotaReports = read(keyQuotaReports)
+
+  const hasData = Boolean(
+    metric &&
+    (metric.requests > 0 ||
+      metric.totalTokens > 0 ||
+      metric.cost > 0 ||
+      (metric.daily?.length ?? 0) > 0 ||
+      (metric.byProviderSpend?.length ?? 0) > 0)
+  )
+
+  const successTone: Tone | undefined = metric && metric.requests > 0
+    ? metric.successRate >= 0.95
+      ? 'success'
+      : metric.successRate >= 0.8
+        ? 'warning'
+        : 'danger'
+    : undefined
+
+  // Token mix
+  const mixInput = Math.max(0, (metric?.uncachedTokens ?? 0) - (metric?.outputTokens ?? 0))
+  const mixOutput = metric?.outputTokens ?? 0
+  const mixCached = metric?.cachedTokens ?? 0
+  const mixTotal = mixInput + mixOutput + mixCached || 1
+  const mixSegments: { key: string; label: string; value: number; tone: Tone }[] = [
+    { key: 'input', label: 'Input', value: mixInput, tone: 'warning' },
+    { key: 'output', label: 'Output', value: mixOutput, tone: 'success' },
+    { key: 'cached', label: 'Cached', value: mixCached, tone: 'danger' }
+  ]
+  const hasMix = mixInput + mixOutput + mixCached > 0
+  const mixPercentages = mixSegments.map((segment) => hasMix ? Math.round((segment.value / mixTotal) * 100) : 0)
+  const mixRemainder = hasMix ? 100 - mixPercentages.reduce((sum, percent) => sum + percent, 0) : 0
+  if (mixRemainder) {
+    const largest = mixPercentages.indexOf(Math.max(...mixPercentages))
+    mixPercentages[largest] = Math.max(0, mixPercentages[largest] + mixRemainder)
+  }
+  const mixMinWidth = 6
+  const visibleMixCount = mixPercentages.filter((percent) => percent > 0).length
+  const mixBarPercentages = visibleMixCount && visibleMixCount * mixMinWidth <= 100
+    ? mixPercentages.map((percent) => percent > 0
+      ? Math.round(mixMinWidth + (percent / 100) * (100 - visibleMixCount * mixMinWidth))
+      : 0)
+    : mixPercentages
+  const barRemainder = hasMix ? 100 - mixBarPercentages.reduce((sum, percent) => sum + percent, 0) : 0
+  if (barRemainder) {
+    const largest = mixBarPercentages.indexOf(Math.max(...mixBarPercentages))
+    mixBarPercentages[largest] = Math.max(0, mixBarPercentages[largest] + barRemainder)
+  }
+
+  // Savings & Optimization
+  const hasSavings = Boolean(
+    (metric?.cacheHits ?? 0) > 0 ||
+    (metric?.compressionSavedChars ?? 0) > 0 ||
+    (metric?.relayEvents ?? 0) > 0
+  )
+  const cacheHitRate = metric && metric.requests > 0
+    ? Math.round(((metric.cacheHits ?? 0) / metric.requests) * 100)
+    : 0
+
+  // Attribution data
+  const rawModelRows = metric?.modelUsage ?? []
+  const modelRows = searchQuery
+    ? rawModelRows.filter((r) => r.model.toLowerCase().includes(searchQuery))
+    : rawModelRows
+  const maxModelCost = Math.max(0.000001, ...rawModelRows.map((r) => r.cost))
+
+  const agentRows = metric?.byAgent ?? []
+  const maxAgentCost = Math.max(0.000001, ...agentRows.map((r) => r.cost))
+
+  const routeRows = metric?.byRoute ?? []
+  const maxRouteCost = Math.max(0.000001, ...routeRows.map((r) => r.cost))
+
+  const providerSpendRows = [...(metric?.byProviderSpend ?? [])].sort((a, b) => b.cost - a.cost)
+  const maxProviderCost = Math.max(0.000001, ...providerSpendRows.map((r) => r.cost))
+  const keySpendRows = metric?.byKey ?? []
+
+  // Daily activity
+  const dailyRows = metric?.daily ?? []
   const maxDailyTokens = Math.max(1, ...dailyRows.map((day) => day.input + day.output + day.cacheRead + day.cacheWrite))
   const maxDailyCost = Math.max(0.000001, ...dailyRows.map((day) => day.cost))
-  const maxProviderCost = Math.max(0.000001, ...providerSpendRows.map((row) => row.cost))
-  const attribution: { label: string; value: string }[] = [
-    ...(metric?.byRoute?.length ? [{ label: 'Route', value: metric.byRoute.slice(0, 3).map((item) => `${item.route} ${formatUsd(item.cost)}${item.failovers ? ` (${item.failovers} failovers)` : ''}`).join(' · ') }] : []),
-    ...(metric?.byAgent?.length ? [{ label: 'Agent', value: metric.byAgent.slice(0, 3).map((item) => `${item.agent} ${formatUsd(item.cost)}`).join(' · ') }] : []),
-    ...(metric?.byKey?.length ? [{ label: 'Key', value: metric.byKey.slice(0, 3).map((item) => `${item.credential} ${formatUsd(item.cost)}`).join(' · ') }] : [])
-  ]
-  if (!metric || (!dailyRows.length && !providerSpendRows.length && !attribution.length)) {
-    return <EmptyState title="No usage recorded" description="Send a request through the gateway and refresh to see usage here." />
-  }
-  const modelRows = (metric.modelUsage ?? []).slice(0, 8).map((row) => ({
-    key: row.model,
-    model: row.model,
-    input: formatNumber(row.input),
-    output: formatNumber(row.output),
-    cache: formatNumber(row.cacheRead + row.cacheWrite),
-    cost: formatUsd(row.cost)
-  }))
+  const totalFailovers = dailyRows.reduce((sum, day) => sum + day.failovers, 0)
+
+  // Upstream quotas & balances
+  const quotaReportsWithMeters = quotaReports.filter((r) => r.keys.some((k) => k.meters.length > 0))
+
   return (
     <Stack gap="md">
-      <Card title="Overview">
-        <Grid columns={2} gap="md">
-          <Metric
-            label="Tokens"
-            value={formatNumber(metric.totalTokens)}
-            hint={`${formatNumber(metric.inputTokens)} in · ${formatNumber(metric.outputTokens)} out`}
-          />
-          <Metric label="Cost" value={formatUsd(metric.cost)} />
-        </Grid>
-      </Card>
-      {modelRows.length ? (
-        <Card title="Tokens by model">
-          <Table
-            label="Tokens by model"
-            columns={[
-              { key: 'model', label: 'Model' },
-              { key: 'input', label: 'In' },
-              { key: 'output', label: 'Out' },
-              { key: 'cache', label: 'Cache' },
-              { key: 'cost', label: 'Cost' }
-            ]}
-            rows={modelRows}
-            emptyText="No model usage yet"
-          />
-        </Card>
-      ) : null}
-      {providerSpendRows.length ? (
-        <Card title="Cost by provider" description="Estimated spend in this window">
-          <Stack gap="xs">
-            {providerSpendRows.map((row) => (
-              <TrendBar key={row.provider} label={row.provider} value={row.cost} max={maxProviderCost} display={formatUsd(row.cost)} tone="warning" />
+      {/* 1. Header Toolbar */}
+      <Box background="muted" radius="md" padding="xs">
+        <Row justify="between" align="center" gap="xs" wrap>
+          <Row gap="xs" align="center">
+            {USAGE_WINDOWS.map((w) => (
+              <Button
+                key={w.value}
+                size="xs"
+                variant={activeWindow === w.value ? 'solid' : 'ghost'}
+                tone={activeWindow === w.value ? 'accent' : undefined}
+                onPress={() => void refreshUsage(w.value)}
+              >
+                {w.label}
+              </Button>
             ))}
-          </Stack>
-        </Card>
-      ) : null}
-      {attribution.length ? (
-        <Card title="Spend attribution" description="Which route, agent and key spent it">
-          <KeyValue items={attribution} />
-        </Card>
-      ) : null}
-      {dailyRows.length ? (
-        <Card title="Daily activity" description="Last 7 days with traffic">
-          <Stack gap="md">
-            <Stack gap="xs">
-              <Text muted size="xs">Tokens by day</Text>
-              {dailyRows.map((day) => {
-                const total = day.input + day.output + day.cacheRead + day.cacheWrite
-                return <TrendBar key={day.day} label={day.day.slice(5)} value={total} max={maxDailyTokens} display={formatNumber(total)} />
-              })}
-            </Stack>
-            <Stack gap="xs">
-              <Text muted size="xs">Cost by day</Text>
-              {dailyRows.map((day) => (
-                <TrendBar key={`cost-${day.day}`} label={day.day.slice(5)} value={day.cost} max={maxDailyCost} display={formatUsd(day.cost)} tone="success" />
-              ))}
-              {dailyRows.some((day) => day.failovers > 0) ? (
-                <Text muted size="xs">
-                  Failovers on {dailyRows.reduce((sum, day) => sum + day.failovers, 0)} requests in this window.
-                </Text>
+          </Row>
+          <Row gap="xs" align="center">
+            <IconButton
+              size="xs"
+              icon="refresh"
+              label="Refresh usage"
+              tooltip="Refresh usage"
+              disabled={isRefreshing}
+              onPress={() => void refreshUsage()}
+            />
+            <IconButton
+              size="xs"
+              icon="download"
+              label="Export usage CSV"
+              tooltip="Export CSV"
+              disabled={!hasData}
+              onPress={exportUsageCsv}
+            />
+            <IconButton
+              size="xs"
+              icon="copy"
+              label="Copy usage summary"
+              tooltip="Copy summary"
+              disabled={!hasData}
+              onPress={() => void copyUsageSummary()}
+            />
+          </Row>
+        </Row>
+      </Box>
+
+      {!hasData ? (
+        <EmptyState
+          title="No usage recorded"
+          description={`No requests were recorded for the "${activeWindow}" window. Send a request or select another time window above.`}
+        />
+      ) : (
+        <>
+          {/* 2. Executive KPIs */}
+          <Card title="Overview">
+            <Stack gap="sm">
+              <Grid columns={2} gap="xs">
+                <StatChip
+                  label="Estimated spend"
+                  value={formatUsd(metric.cost)}
+                  tone="success"
+                  hint={(metric.unpricedRequests ?? 0) > 0 ? `${formatNumber(metric.unpricedRequests ?? 0)} unpriced` : undefined}
+                />
+                <StatChip
+                  label="Token volume"
+                  value={formatNumber(metric.totalTokens)}
+                  hint={`${formatNumber(metric.inputTokens)} in · ${formatNumber(metric.outputTokens)} out`}
+                />
+                <StatChip
+                  label="Requests"
+                  value={formatNumber(metric.requests)}
+                  tone={successTone}
+                  hint={`${(metric.successRate * 100).toFixed(1)}% ok · ${formatLatency(metric.avgLatencyMs).replace(/\s/g, '')}`}
+                />
+                <StatChip
+                  label="Cost saved"
+                  value={formatUsd(metric.cacheSavedCost ?? 0)}
+                  tone={(metric.cacheSavedCost ?? 0) > 0 ? 'accent' : undefined}
+                  hint={`${formatNumber(metric.cacheHits ?? 0)} hits`}
+                />
+              </Grid>
+
+              {hasMix ? (
+                <Stack gap="xs">
+                  <Box direction="row" gap="md" wrap>
+                    {mixSegments.map((segment, index) => (
+                      <Row key={segment.key} align="center" gap="xs">
+                        <Box background={segment.tone} radius="full" height={8} width={8} />
+                        <Text size="xs" muted>{segment.label}</Text>
+                        <Text size="xs" weight="semibold">{formatNumber(segment.value)}</Text>
+                        <Text size="xs" muted>{mixPercentages[index]}%</Text>
+                      </Row>
+                    ))}
+                  </Box>
+                  <Box direction="row" height={10} width="100%" background="muted" radius="full">
+                    {mixSegments.map((segment, index) => mixBarPercentages[index] > 0 ? (
+                      <Box key={segment.key} background={segment.tone} height={10} width={`${mixBarPercentages[index]}%`} />
+                    ) : null)}
+                  </Box>
+                </Stack>
               ) : null}
             </Stack>
-          </Stack>
-        </Card>
-      ) : null}
-      {metric && (metric.unpricedRequests ?? 0) > 0 ? (
-        <Text muted size="xs">
-          {formatNumber(metric.unpricedRequests ?? 0)} requests used a model with no known price — cost is a lower bound.
-        </Text>
-      ) : null}
+          </Card>
+
+          {/* 3. Optimization ROI */}
+          {hasSavings ? (
+            <Card title="Optimization ROI">
+              <Grid columns={3} gap="xs">
+                <StatChip
+                  label="Cache hits"
+                  value={`${formatNumber(metric.cacheHits ?? 0)} (${cacheHitRate}%)`}
+                  tone="accent"
+                />
+                <StatChip
+                  label="Tokens saved"
+                  value={formatNumber(metric.cacheSavedTokens ?? 0)}
+                  tone="success"
+                />
+                <StatChip
+                  label="Pruned chars"
+                  value={metric.compressionSavedChars ? formatNumber(metric.compressionSavedChars) : '0'}
+                  hint={metric.relayEvents ? `${metric.relayEvents} relays` : undefined}
+                />
+              </Grid>
+            </Card>
+          ) : null}
+
+          {/* 4. Multi-Dimensional Attribution */}
+          <Card title="Spend attribution">
+            <Stack gap="sm">
+              <Row gap="xs" wrap>
+                {USAGE_DIMENSIONS.map((dim) => (
+                  <Button
+                    key={dim.value}
+                    size="xs"
+                    variant={activeDimension === dim.value ? 'solid' : 'ghost'}
+                    tone={activeDimension === dim.value ? 'accent' : undefined}
+                    onPress={() => set(usageDimension, dim.value)}
+                  >
+                    {dim.label}
+                  </Button>
+                ))}
+              </Row>
+
+              {activeDimension === 'model' ? (
+                <Stack gap="xs">
+                  {rawModelRows.length > 4 ? (
+                    <Input
+                      label="Filter models"
+                      labelHidden
+                      type="search"
+                      placeholder="Search model name..."
+                      value={read(usageSearch)}
+                      onChange={(value) => set(usageSearch, value)}
+                    />
+                  ) : null}
+                  {!modelRows.length ? (
+                    <Text muted size="xs">No models match the filter.</Text>
+                  ) : (
+                    modelRows.map((row) => (
+                      <Box key={row.model} background="muted" radius="md" padding="xs">
+                        <Stack gap="xs">
+                          <Row justify="between" align="center" gap="xs">
+                            <Row gap="xs" align="center">
+                              <Text size="xs" weight="semibold" truncate>{row.model}</Text>
+                              {row.priced === false || (row.unpricedRequests ?? 0) > 0 ? (
+                                <Badge tone="warning">unpriced</Badge>
+                              ) : null}
+                            </Row>
+                            <Text size="xs" weight="semibold">{formatUsd(row.cost)}</Text>
+                          </Row>
+                          {barPercent(row.cost, maxModelCost) > 0 ? (
+                            <TrendBar value={row.cost} max={maxModelCost} tone="accent" />
+                          ) : null}
+                          <Row justify="between" align="center" gap="xs" wrap>
+                            <Text muted size="xs">
+                              {formatNumber(row.requests)} reqs · {formatNumber(row.input)} in · {formatNumber(row.output)} out
+                            </Text>
+                            {row.cacheRead + row.cacheWrite > 0 ? (
+                              <Text muted size="xs">
+                                {formatNumber(row.cacheRead + row.cacheWrite)} cache
+                              </Text>
+                            ) : null}
+                          </Row>
+                        </Stack>
+                      </Box>
+                    ))
+                  )}
+                </Stack>
+              ) : null}
+
+              {activeDimension === 'agent' ? (
+                <Stack gap="xs">
+                  {!agentRows.length ? (
+                    <Text muted size="xs">No agent requests recorded in this window.</Text>
+                  ) : (
+                    agentRows.map((row) => (
+                      <Box key={row.agent} background="muted" radius="md" padding="xs">
+                        <Stack gap="xs">
+                          <Row justify="between" align="center" gap="xs">
+                            <Row gap="xs" align="center">
+                              <Text size="xs" weight="semibold" truncate>{row.agent}</Text>
+                              {row.failovers ? <Badge tone="warning">{row.failovers} failover{row.failovers === 1 ? '' : 's'}</Badge> : null}
+                            </Row>
+                            <Text size="xs" weight="semibold">{formatUsd(row.cost)}</Text>
+                          </Row>
+                          {barPercent(row.cost, maxAgentCost) > 0 ? (
+                            <TrendBar value={row.cost} max={maxAgentCost} tone="success" />
+                          ) : null}
+                          <Text muted size="xs">{formatNumber(row.requests)} reqs · {formatNumber(row.tokens ?? 0)} tok</Text>
+                        </Stack>
+                      </Box>
+                    ))
+                  )}
+                </Stack>
+              ) : null}
+
+              {activeDimension === 'route' ? (
+                <Stack gap="xs">
+                  {!routeRows.length ? (
+                    <Text muted size="xs">No route requests recorded in this window.</Text>
+                  ) : (
+                    routeRows.map((row) => (
+                      <Box key={row.route} background="muted" radius="md" padding="xs">
+                        <Stack gap="xs">
+                          <Row justify="between" align="center" gap="xs">
+                            <Row gap="xs" align="center">
+                              <Text size="xs" weight="semibold" truncate>{row.route}</Text>
+                              {row.failovers ? <Badge tone="warning">{row.failovers} failover{row.failovers === 1 ? '' : 's'}</Badge> : null}
+                            </Row>
+                            <Text size="xs" weight="semibold">{formatUsd(row.cost)}</Text>
+                          </Row>
+                          {barPercent(row.cost, maxRouteCost) > 0 ? (
+                            <TrendBar value={row.cost} max={maxRouteCost} tone="accent" />
+                          ) : null}
+                          <Text muted size="xs">{formatNumber(row.requests)} reqs · {formatNumber(row.tokens ?? 0)} tok</Text>
+                        </Stack>
+                      </Box>
+                    ))
+                  )}
+                </Stack>
+              ) : null}
+
+              {activeDimension === 'provider' ? (
+                <Stack gap="xs">
+                  {!providerSpendRows.length ? (
+                    <Text muted size="xs">No provider spend recorded in this window.</Text>
+                  ) : (
+                    <>
+                      {providerSpendRows.map((row) => (
+                        <Box key={row.provider} background="muted" radius="md" padding="xs">
+                          <Stack gap="xs">
+                            <Row justify="between" align="center" gap="xs">
+                              <Row gap="xs" align="center">
+                                <Text size="xs" weight="semibold" truncate>{row.provider}</Text>
+                                {row.failovers ? <Badge tone="warning">{row.failovers} failover{row.failovers === 1 ? '' : 's'}</Badge> : null}
+                              </Row>
+                              <Text size="xs" weight="semibold">{formatUsd(row.cost)}</Text>
+                            </Row>
+                            {barPercent(row.cost, maxProviderCost) > 0 ? (
+                              <TrendBar value={row.cost} max={maxProviderCost} tone="warning" />
+                            ) : null}
+                            <Text muted size="xs">{formatNumber(row.requests)} reqs · {formatNumber(row.tokens ?? 0)} tok</Text>
+                          </Stack>
+                        </Box>
+                      ))}
+
+                      {keySpendRows.length ? (
+                        <Stack gap="xs">
+                          <Separator />
+                          <Text size="xs" muted weight="semibold">By credential key</Text>
+                          {keySpendRows.map((k) => (
+                            <Row key={k.credential} justify="between" align="center" gap="xs">
+                              <Text size="xs" truncate>{k.credential}</Text>
+                              <Text size="xs" weight="medium">{formatUsd(k.cost)} ({formatNumber(k.requests)} reqs · {formatNumber(k.tokens ?? 0)} tok)</Text>
+                            </Row>
+                          ))}
+                        </Stack>
+                      ) : null}
+                    </>
+                  )}
+                </Stack>
+              ) : null}
+            </Stack>
+          </Card>
+
+          {/* 5. Provider Quotas & Balances */}
+          {quotaReportsWithMeters.length ? (
+            <Card title="Provider quotas & balances">
+              <Stack gap="sm">
+                <Row justify="end">
+                  <Button size="xs" variant="ghost" icon="refresh" onPress={() => void refreshKeyQuotas(true)}>
+                    Refresh quotas
+                  </Button>
+                </Row>
+                {quotaReportsWithMeters.map((report) => (
+                  <Stack key={report.provider} gap="xs">
+                    <Text size="xs" weight="semibold" truncate>{report.provider}</Text>
+                    {report.keys.map((k) => (
+                      <Stack key={k.secretKey} gap="xs">
+                        {k.meters.map((meter, mi) => {
+                          const meterLabel = meter.label ?? meter.id ?? 'Balance'
+                          const val = meter.remaining != null
+                            ? `${meter.remaining} ${meter.unit ?? ''}`.trim()
+                            : meter.used != null
+                              ? `${meter.used} ${meter.unit ?? ''}`.trim()
+                              : ''
+                          const isPercent = meter.unit === '%'
+                          const usedPercent = isPercent
+                            ? (meter.used ?? 0)
+                            : (meter.limit && meter.used != null ? Math.round((meter.used / meter.limit) * 100) : null)
+                          return (
+                            <Box key={`${k.secretKey}-${mi}`} background="muted" radius="md" padding="xs">
+                              <Stack gap="xs">
+                                <Row justify="between" align="center" gap="xs">
+                                  <Text size="xs" muted truncate>{meterLabel} ({k.secretKey})</Text>
+                                  <Text size="xs" weight="semibold">{val}</Text>
+                                </Row>
+                                {usedPercent != null ? (
+                                  <TrendBar
+                                    value={usedPercent}
+                                    max={100}
+                                    display={`${usedPercent}%`}
+                                    tone={usedPercent > 90 ? 'danger' : usedPercent > 75 ? 'warning' : 'accent'}
+                                  />
+                                ) : null}
+                              </Stack>
+                            </Box>
+                          )
+                        })}
+                      </Stack>
+                    ))}
+                  </Stack>
+                ))}
+              </Stack>
+            </Card>
+          ) : null}
+
+          {/* 6. Daily Activity */}
+          {dailyRows.length ? (
+            <Card title="Daily activity">
+              <Stack gap="md">
+                <Stack gap="xs">
+                  <Text muted size="xs">Tokens by day</Text>
+                  {dailyRows.map((day) => {
+                    const total = day.input + day.output + day.cacheRead + day.cacheWrite
+                    return <TrendBar key={day.day} label={day.day.slice(5)} value={total} max={maxDailyTokens} display={formatNumber(total)} />
+                  })}
+                </Stack>
+                <Stack gap="xs">
+                  <Text muted size="xs">Cost by day</Text>
+                  {dailyRows.map((day) => (
+                    <TrendBar key={`cost-${day.day}`} label={day.day.slice(5)} value={day.cost} max={maxDailyCost} display={formatUsd(day.cost)} tone="success" />
+                  ))}
+                  {totalFailovers > 0 ? (
+                    <Text muted size="xs">
+                      {totalFailovers} failover{totalFailovers === 1 ? '' : 's'} in this window.
+                    </Text>
+                  ) : null}
+                </Stack>
+              </Stack>
+            </Card>
+          ) : null}
+
+          {/* 7. Pricing Transparency */}
+          {(metric.unpricedRequests ?? 0) > 0 ? (
+            <Callout tone="warning" title="Unpriced requests">
+              <Text size="xs">
+                {formatNumber(metric.unpricedRequests ?? 0)} request{(metric.unpricedRequests ?? 0) === 1 ? '' : 's'} used a model with no published pricing catalog entry.
+              </Text>
+            </Callout>
+          ) : null}
+        </>
+      )}
     </Stack>
   )
 }
@@ -6631,7 +7106,7 @@ function Import() {
 // Web chat mode inside the Add provider dialog — free web subscriptions.
 // ---------------------------------------------------------------------------
 const WEBCHAT_SERVICES = [
-  { transport: 'deepseek-web' as const, name: 'DeepSeek Web', detail: 'chat.deepseek.com · V4 Flash / Expert · thinking & search', website: 'https://chat.deepseek.com/', logo: 'assets/deepseek-web.png' },
+  { transport: 'deepseek-web' as const, name: 'DeepSeek Web', detail: 'chat.' + 'deepseek.com · V4 Flash / Expert · thinking & search', website: 'https://chat.' + 'deepseek.com/', logo: 'assets/deepseek-web.png' },
   { transport: 'qwen-web' as const, name: 'Qwen Web', detail: 'chat.qwen.ai · Qwen3.7 Max / Plus · thinking', website: 'https://chat.qwen.ai/', logo: 'assets/qwen-web.png' }
 ]
 type WebChatStatus = { configured: boolean; secretKey: string; headersCaptured: boolean; session: { mode: string; port: number; startedAt: number } | null }

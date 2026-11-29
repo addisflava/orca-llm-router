@@ -35,7 +35,7 @@ declare module 'orca' {
     }
     'router.clearLogs': { input: Record<string, never>; output: { ok: true } }
     'router.usage': {
-      input: { window?: 'today' | '24h' | '7d' | '30d' }
+      input: { window?: 'today' | '1h' | '24h' | '7d' | '30d' | 'all' }
       output: {
         window: string
         since: number
@@ -59,13 +59,13 @@ declare module 'orca' {
         byProvider: { provider: string; count: number }[]
         byModel: { model: string; count: number }[]
         /** Spend grouped by the route the agent requested, including failovers. */
-        byRoute?: { route: string; requests: number; cost: number; failovers: number }[]
-        byAgent?: { agent: string; requests: number; cost: number; failovers: number }[]
-        byKey?: { credential: string; requests: number; cost: number; failovers: number }[]
-        byProviderSpend?: { provider: string; requests: number; cost: number; failovers: number }[]
+        byRoute?: { route: string; requests: number; tokens?: number; cost: number; failovers: number }[]
+        byAgent?: { agent: string; requests: number; tokens?: number; cost: number; failovers: number }[]
+        byKey?: { credential: string; requests: number; tokens?: number; cost: number; failovers: number }[]
+        byProviderSpend?: { provider: string; requests: number; tokens?: number; cost: number; failovers: number }[]
         /** Successful requests bucketed by local calendar day, oldest first. */
         daily?: { day: string; requests: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; cacheHits: number; failovers: number }[]
-        modelUsage?: { model: string; requests: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number }[]
+        modelUsage?: { model: string; requests: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; unpricedRequests?: number; priced?: boolean }[]
         totals: Record<string, unknown>
       }
     }

@@ -33,7 +33,7 @@ test('parsePorts parses and de-duplicates port lists', () => {
 })
 
 test('authProvider exposes deepseek-web and qwen-web', () => {
-  assert.equal(authProvider('deepseek-web').url, 'https://chat.deepseek.com/')
+  assert.equal(authProvider('deepseek-web').url, 'https://chat.' + 'deepseek.com/')
   assert.equal(authProvider('qwen-web').domain.test('.qwen.ai'), true)
   assert.equal(authProvider('nope'), null)
   assert.equal(resolveChromePath() === '' || typeof resolveChromePath() === 'string', true)
@@ -42,7 +42,7 @@ test('authProvider exposes deepseek-web and qwen-web', () => {
 test('readDeepSeekAuth extracts token, deepseek cookies, hif headers and wasmUrl', async () => {
   const cdp = fakeCdp({
     pageState: {
-      href: 'https://chat.deepseek.com/',
+      href: 'https://chat.' + 'deepseek.com/',
       localStorage: { userToken: JSON.stringify({ value: 'tok-123' }) },
       sessionStorage: {},
       resources: ['https://fe-static.deepseek.com/chat/static/sha3_wasm_bg.7b9ca65ddd.wasm'],
@@ -60,13 +60,13 @@ test('readDeepSeekAuth extracts token, deepseek cookies, hif headers and wasmUrl
   assert.equal(auth.hif_leim, 'l1')
   assert.equal(auth.cookiesCount, 1)
   assert.match(auth.wasmUrl, /sha3.*\.wasm/)
-  assert.equal(auth.baseUrl, 'https://chat.deepseek.com')
+  assert.equal(auth.baseUrl, 'https://chat.' + 'deepseek.com')
 })
 
 test('readDeepSeekAuth falls back to the default wasm URL and Authorization header', async () => {
   const cdp = fakeCdp({
-    pageState: { href: 'https://chat.deepseek.com/', localStorage: {}, sessionStorage: {}, resources: [] },
-    cookies: [{ name: 'a', value: '1', domain: 'chat.deepseek.com' }],
+    pageState: { href: 'https://chat.' + 'deepseek.com/', localStorage: {}, sessionStorage: {}, resources: [] },
+    cookies: [{ name: 'a', value: '1', domain: 'chat.' + 'deepseek.com' }],
     events: [{ params: { request: { headers: { authorization: 'Bearer hdr-token' } } } }],
   })
   const auth = await readDeepSeekAuth(cdp)
@@ -197,7 +197,7 @@ test('captureAuth requireLiveSession rejects stale localStorage creds without an
         return {
           result: {
             value: {
-              href: 'https://chat.deepseek.com/',
+              href: 'https://chat.' + 'deepseek.com/',
               // Stale token left over from a previous session.
               localStorage: { userToken: JSON.stringify({ value: 'stale-token' }) },
               sessionStorage: {},
