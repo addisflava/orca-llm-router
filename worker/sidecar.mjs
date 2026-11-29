@@ -1,3 +1,7 @@
+const DIAG_H = new Headers()
+DIAG_H.set('host', 'example.com')
+DIAG_H.set('accept-encoding', 'identity')
+DIAG_H.set('content-length', '0')
 const DIAG_LINES = ['GET / HTTP/1.1']
 const DIAG_RAW = `${DIAG_LINES.join('\r\n')}\r\n\r\n`
 const DIAG_BUF = Buffer.from(new ArrayBuffer(0), 0, 0)
