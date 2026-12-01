@@ -60,6 +60,13 @@ import {
 } from './sidecar.mjs'
 import { normalizeVpnServer } from './proxy.mjs'
 import {
+  createFetchObserver,
+  createFailureLogger,
+  createStallProbe,
+  describeActiveHandles,
+  describeFetch
+} from './diagnostics.mjs'
+import {
   AUTH_PROVIDERS,
   startAuthBrowser,
   captureAuth,
@@ -101,6 +108,26 @@ const authSessions = new Map() // webchat transport -> auth session state
 const KEY_USAGE_TTL_MS = 60_000
 let boundAddress = null
 let installedAgentsCache = null
+
+// Diagnostics only: nothing here changes routing or timeouts. They record what
+// the gateway and its network stack were doing when something goes wrong, so a
+// recurrence can be diagnosed from `orca plugin logs` instead of a restart.
+const diagnosticsLog = (level, message) => {
+  const line = `[llm-router] ${message}`
+  try {
+    if (level === 'warn' || level === 'error') console.warn(line)
+    else console.info(line)
+  } catch {
+    /* logging must never break a request */
+  }
+}
+const providerFetch = (url, init) => globalThis.fetch(url, init)
+const observedFetch = createFetchObserver({
+  fetchImpl: providerFetch,
+  log: diagnosticsLog,
+  probe: createStallProbe({ fetchImpl: providerFetch })
+})
+const logRequestFailure = createFailureLogger({ log: diagnosticsLog })
 
 // --- Orca agent list --------------------------------------------------------
 // The agent ids Orca launches (and this plugin toggles) live in orca-agents.mjs.
@@ -1088,9 +1115,11 @@ async function ensureRunning(orca) {
   }
   try {
     boundAddress = await sidecar.start(settings.bindHost, settings.port)
+    diagnosticsLog('info', `gateway listening on http://${boundAddress.host}:${boundAddress.port}`)
     await announce(orca, true, boundAddress.port)
     await syncGlobalAgentConfig(orca, config)
   } catch (error) {
+    diagnosticsLog('error', `sidecar failed to start: ${error?.message ?? error}`)
     // The sidecar is down, so the global writes must not be left behind.
     await syncGlobalAgentConfig(orca, config).catch(() => {})
     await hostCall(orca, 'notifications.show', {
@@ -1102,6 +1131,7 @@ async function ensureRunning(orca) {
 
 async function stopSidecar(orca) {
   await sidecar?.stop?.().catch(() => {})
+  diagnosticsLog('info', 'gateway stopped')
   boundAddress = null
   // The sidecar is stopped now, so this always takes the restore path.
   await syncGlobalAgentConfig(orca, config)
@@ -1250,6 +1280,7 @@ export default async function activate(orca) {
   if (stored.ok) await orca.storage.set(CONFIG_KEY, config).catch(() => {})
   await refreshSettings(orca)
   await refreshSecrets(orca)
+  diagnosticsLog('info', `runtime node=${process.versions.node} electron=${process.versions.electron ?? '-'} fetch=${describeFetch(globalThis.fetch)} timeoutMs=${config.timeoutMs} retries=${config.retries} vpnServers=${config.vpnServers?.length ?? 0} handles=${describeActiveHandles()}`)
 
   // Older versions added a web-chat provider as soon as "Add provider" was
   // pressed, even with no credentials. Drop those orphans so the provider list
@@ -1284,6 +1315,7 @@ export default async function activate(orca) {
   sidecar = createSidecar({
     getConfig: effectiveConfig,
     getSecret: (secretKey) => secretsCache.get(secretKey) ?? null,
+    fetchImpl: observedFetch.fetch,
     initialState: storedRuntime.ok ? storedRuntime.value : null,
     persistState: (snapshot) => persistRuntime(orca, snapshot),
     onLog: (entry) => {
@@ -1294,6 +1326,7 @@ export default async function activate(orca) {
         /* no panel open */
       }
       rememberLog(entry)
+      logRequestFailure(entry)
     }
   })
   // A periodic flush catches the tail of a burst; deactivate() flushes the

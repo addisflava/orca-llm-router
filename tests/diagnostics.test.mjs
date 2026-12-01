@@ -1,0 +1,262 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import {
+  fetchTargetLabel,
+  describeFetch,
+  describeActiveHandles,
+  createFetchObserver,
+  createStallProbe,
+  createFailureLogger
+} from '../worker/diagnostics.mjs'
+
+function fakeTimers() {
+  const entries = new Map()
+  let nextId = 1
+  const add = (fn, ms, repeat) => {
+    const id = nextId++
+    entries.set(id, { fn, ms, repeat })
+    return { id, unref() {} }
+  }
+  return {
+    timers: {
+      setTimeout: (fn, ms) => add(fn, ms, false),
+      clearTimeout: (handle) => entries.delete(handle?.id),
+      setInterval: (fn, ms) => add(fn, ms, true),
+      clearInterval: (handle) => entries.delete(handle?.id)
+    },
+    fire(ms) {
+      for (const [id, entry] of [...entries]) {
+        if (entry.ms !== ms) continue
+        if (!entry.repeat) entries.delete(id)
+        entry.fn()
+      }
+    },
+    count: () => entries.size
+  }
+}
+
+function socketStub({ outcome = 'connect', code } = {}) {
+  const socket = new EventEmitter()
+  socket.destroyed = false
+  socket.destroy = () => { socket.destroyed = true }
+  queueMicrotask(() => {
+    if (outcome === 'connect') socket.emit('connect')
+    else if (outcome === 'error') socket.emit('error', Object.assign(new Error('boom'), { code: code ?? 'ECONNREFUSED' }))
+  })
+  return socket
+}
+
+test('fetchTargetLabel keeps only the host and port', () => {
+  assert.equal(fetchTargetLabel('https://api.example.com:8443/v1/chat?token=secret'), 'api.example.com:8443')
+  assert.equal(fetchTargetLabel('http://127.0.0.1:8787/v1'), '127.0.0.1:8787')
+  assert.equal(fetchTargetLabel('not a url'), 'invalid-url')
+})
+
+test('describeFetch names the implementation', () => {
+  function customFetch() {}
+  assert.equal(describeFetch(customFetch), 'customFetch')
+  assert.equal(describeFetch(undefined), 'missing (undefined)')
+})
+
+test('describeActiveHandles counts handles by type', () => {
+  class Socket {}
+  class Timeout {}
+  assert.equal(describeActiveHandles([new Socket(), new Socket(), new Timeout()]), 'Socket:2,Timeout:1')
+  assert.equal(describeActiveHandles([]), 'none')
+  assert.equal(describeActiveHandles(null, () => { throw new Error('no') }), 'unavailable')
+})
+
+test('a fast successful fetch stays quiet', async () => {
+  const lines = []
+  const observer = createFetchObserver({
+    fetchImpl: async () => new Response('ok', { status: 200 }),
+    log: (level, message) => lines.push(`${level} ${message}`),
+    timers: fakeTimers().timers,
+    slowAfterMs: 50,
+    stallAfterMs: 100
+  })
+  const response = await observer.fetch('https://api.example.com/v1/chat', { method: 'POST' })
+  assert.equal(response.status, 200)
+  assert.deepEqual(lines, [])
+})
+
+test('a slow but successful fetch is logged', async () => {
+  const lines = []
+  let clock = 1000
+  const observer = createFetchObserver({
+    fetchImpl: async () => {
+      clock += 7_000
+      return new Response('ok', { status: 200 })
+    },
+    log: (level, message) => lines.push(`${level} ${message}`),
+    now: () => clock,
+    timers: fakeTimers().timers,
+    slowAfterMs: 5_000,
+    stallAfterMs: 10_000
+  })
+  await observer.fetch('https://api.example.com/v1/chat')
+  assert.deepEqual(lines, ['info fetch:slow GET api.example.com 200 7000ms'])
+})
+
+test('a failed fetch is logged with its code and rethrown', async () => {
+  const lines = []
+  const observer = createFetchObserver({
+    fetchImpl: async () => { throw Object.assign(new Error('nope'), { code: 'ECONNRESET' }) },
+    log: (level, message) => lines.push(`${level} ${message}`),
+    timers: fakeTimers().timers
+  })
+  await assert.rejects(observer.fetch('https://api.example.com/v1/chat'), /nope/)
+  assert.deepEqual(lines, ['warn fetch:failed GET api.example.com ECONNRESET 0ms'])
+})
+
+test('a stalled fetch logs once, probes the failure layer, and clears on settle', async () => {
+  const clock = fakeTimers()
+  const lines = []
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const probes = []
+  const observer = createFetchObserver({
+    fetchImpl: async () => { await gate; return new Response('ok') },
+    log: (level, message) => lines.push(`${level} ${message}`),
+    timers: clock.timers,
+    stallAfterMs: 30_000,
+    probeCooldownMs: 60_000,
+    probe: async ({ host }) => { probes.push(host); return 'dns:ok tcp:ok sameHost:timeout neutral:ok' },
+    snapshot: () => 'Socket:0,Timeout:3'
+  })
+  const pending = observer.fetch('https://api.example.com/v1/chat')
+  clock.fire(30_000)
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.deepEqual(probes, ['api.example.com'])
+  assert.equal(lines.length, 2)
+  assert.match(lines[0], /fetch:stalled GET api\.example\.com 30s pending=1 handles=Socket:0,Timeout:3/)
+  assert.match(lines[1], /fetch:probe api\.example\.com dns:ok tcp:ok sameHost:timeout neutral:ok/)
+  release()
+  await pending
+  assert.equal(observer.pending(), 0)
+})
+
+test('a stalled fetch does not re-probe the same host inside the cooldown', async () => {
+  const clock = fakeTimers()
+  let probes = 0
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const observer = createFetchObserver({
+    fetchImpl: async () => { await gate; return new Response('ok') },
+    log: () => {},
+    timers: clock.timers,
+    stallAfterMs: 10_000,
+    probeCooldownMs: 60_000,
+    probe: async () => { probes += 1; return 'dns:ok tcp:ok' }
+  })
+  const first = observer.fetch('https://api.example.com/a')
+  const second = observer.fetch('https://api.example.com/b')
+  clock.fire(10_000)
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
+  release()
+  await Promise.all([first, second])
+  assert.equal(probes, 1)
+})
+
+test('pending requests are reported on an interval', async () => {
+  const clock = fakeTimers()
+  const lines = []
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const observer = createFetchObserver({
+    fetchImpl: async () => { await gate; return new Response('ok') },
+    log: (level, message) => lines.push(`${level} ${message}`),
+    timers: clock.timers,
+    stallAfterMs: 60_000,
+    reportEveryMs: 5_000
+  })
+  const pending = observer.fetch('https://api.example.com/v1')
+  clock.fire(5_000)
+  assert.deepEqual(lines, ['warn fetch:pending 1 request(s), oldest 0s, api.example.com'])
+  release()
+  await pending
+  clock.fire(5_000)
+  assert.equal(lines.length, 1, 'nothing is reported once the gateway is idle again')
+})
+
+test('the stall probe separates DNS, TCP, same-host and neutral fetch results', async () => {
+  const probe = createStallProbe({
+    fetchImpl: async (url) => (String(url).startsWith('https://example.com/') ? new Response('ok', { status: 200 }) : new Response('no', { status: 401 })),
+    lookup: async () => [{ address: '203.0.113.7' }],
+    connect: () => socketStub({ outcome: 'connect' }),
+    timeoutMs: 50
+  })
+  const text = await probe({ host: 'api.example.com:443', url: 'https://api.example.com/v1/chat' })
+  assert.match(text, /dns:ok\(1addr\)/)
+  assert.match(text, /tcp:ok/)
+  assert.match(text, /sameHost:ok\(401\)/)
+  assert.match(text, /neutral:ok\(200\)/)
+})
+
+test('the stall probe reports a refused socket and a hanging fetch', async () => {
+  const probe = createStallProbe({
+    fetchImpl: () => new Promise(() => {}),
+    lookup: async () => [{ address: '203.0.113.7' }],
+    connect: () => socketStub({ outcome: 'error', code: 'ECONNREFUSED' }),
+    timeoutMs: 20
+  })
+  const text = await probe({ host: '127.0.0.1:8787', url: 'http://127.0.0.1:8787/v1' })
+  assert.match(text, /tcp:ECONNREFUSED/)
+  assert.match(text, /sameHost:timeout/)
+  assert.match(text, /neutral:timeout/)
+})
+
+test('the failure logger throttles alike failures and reports the gap', async () => {
+  const lines = []
+  let clock = 0
+  const logFailure = createFailureLogger({
+    log: (level, message) => lines.push(`${level} ${message}`),
+    now: () => clock,
+    minIntervalMs: 5_000
+  })
+  const entry = {
+    status: 502,
+    protocol: 'openai',
+    requestModel: 'aliyun/deepseek-v4.1-flash-1017',
+    attempts: ['aliyun/deepseek-v4.1-flash-1017#timeout'],
+    failures: [{ provider: 'aliyun', model: 'deepseek-v4.1-flash-1017', status: 502 }]
+  }
+  logFailure(entry)
+  clock = 1000
+  logFailure(entry)
+  logFailure(entry)
+  clock = 10_000
+  logFailure(entry)
+  assert.equal(lines.length, 2)
+  assert.match(lines[0], /request failed 502 openai aliyun\/deepseek-v4\.1-flash-1017/)
+  assert.match(lines[1], /\(\+2 similar suppressed\)/)
+})
+
+test('the failure logger ignores client mistakes and success', () => {
+  const lines = []
+  const logFailure = createFailureLogger({ log: (level, message) => lines.push(message) })
+  logFailure({ status: 200 })
+  logFailure({ status: 404 })
+  logFailure({ status: 420 })
+  assert.deepEqual(lines, [])
+})
+
+test('diagnostics never copy request paths, queries or headers into the log', async () => {
+  const lines = []
+  const observer = createFetchObserver({
+    fetchImpl: async () => { throw Object.assign(new Error('nope'), { code: 'ETIMEDOUT' }) },
+    log: (level, message) => lines.push(`${level} ${message}`),
+    timers: fakeTimers().timers
+  })
+  await assert.rejects(observer.fetch('https://api.example.com/v1/chat?token=super-secret', {
+    method: 'POST',
+    headers: { authorization: 'Bearer super-secret' },
+    body: '{"secret":"super-secret"}'
+  }))
+  assert.equal(lines.length, 1)
+  assert.doesNotMatch(lines[0], /super-secret/)
+  assert.doesNotMatch(lines[0], /authorization/i)
+  assert.doesNotMatch(lines[0], /secret/)
+})
