@@ -207,7 +207,7 @@ export function createFetchObserver({
       return response
     } catch (error) {
       const elapsed = now() - startedAt
-      const code = error?.code ?? error?.name ?? 'error'
+      const code = error?.code ?? error?.cause?.code ?? error?.name ?? 'error'
       log('warn', `fetch:failed ${method} ${host} ${code} ${elapsed}ms`)
       throw error
     } finally {

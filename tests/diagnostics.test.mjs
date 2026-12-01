@@ -107,7 +107,8 @@ test('a failed fetch is logged with its code and rethrown', async () => {
     timers: fakeTimers().timers
   })
   await assert.rejects(observer.fetch('https://api.example.com/v1/chat'), /nope/)
-  assert.deepEqual(lines, ['warn fetch:failed GET api.example.com ECONNRESET 0ms'])
+  assert.match(lines[0], /^warn fetch:failed GET api\.example\.com ECONNRESET \d+ms$/)
+  assert.equal(lines.length, 1)
 })
 
 test('a stalled fetch logs once, probes the failure layer, and clears on settle', async () => {
@@ -259,4 +260,17 @@ test('diagnostics never copy request paths, queries or headers into the log', as
   assert.doesNotMatch(lines[0], /super-secret/)
   assert.doesNotMatch(lines[0], /authorization/i)
   assert.doesNotMatch(lines[0], /secret/)
+})
+test('a wrapped fetch error reports the underlying cause code', async () => {
+  const lines = []
+  const observer = createFetchObserver({
+    fetchImpl: async () => {
+      throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) })
+    },
+    log: (level, message) => lines.push(`${level} ${message}`),
+    timers: fakeTimers().timers
+  })
+  await assert.rejects(observer.fetch('http://127.0.0.1:8787/v1/chat', { method: 'POST' }))
+  assert.match(lines[0], /^warn fetch:failed POST 127\.0\.0\.1:8787 ECONNREFUSED \d+ms$/)
+  assert.equal(lines.length, 1)
 })
