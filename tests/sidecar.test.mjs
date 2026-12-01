@@ -76,6 +76,7 @@ import {
   normalizeContextRelay,
   relayChatBody
 } from '../worker/transforms.mjs'
+import { currentRequestContext } from '../worker/request-context.mjs'
 import {
   canonicalCacheKey,
   cosineSimilarity,
@@ -4268,3 +4269,26 @@ test('modelsDevWindowsForConfig matches base URL and dated model ids', () => {
   assert.equal(windows[`url:${baseUrl}\u0000glm-5.3`], undefined)
 })
 
+
+
+test('the upstream fetch runs inside the request context', async () => {
+  const config = testConfig({ retries: 0 })
+  let seen = null
+  await withSidecar(config, async () => {
+    seen = currentRequestContext()
+    return new Response(JSON.stringify({ id: 'r', choices: [{ message: { content: 'ok' } }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })
+  }, async (base) => {
+    const response = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'deepseek/deepseek-chat', messages: [{ role: 'user', content: 'hi' }] })
+    })
+    assert.equal(response.status, 200)
+  })
+  assert.ok(seen, 'fetch ran without a request context')
+  assert.match(seen.id, /^r-/)
+  assert.equal(seen.model, 'deepseek/deepseek-chat')
+})

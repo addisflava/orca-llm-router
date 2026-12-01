@@ -15,12 +15,15 @@
 
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { connect as netConnect } from 'node:net'
+import { requestLabel } from './request-context.mjs'
 
 const DEFAULT_SLOW_MS = 5_000
 const DEFAULT_STALL_MS = 30_000
 const DEFAULT_REPORT_MS = 60_000
 const DEFAULT_PROBE_COOLDOWN_MS = 300_000
 const DEFAULT_PROBE_TIMEOUT_MS = 5_000
+const EXCERPT_LIMIT = 200
+const TOKEN_PATTERN = /\b(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/=-]+)/gi
 
 const realTimers = { setTimeout, clearTimeout, setInterval, clearInterval }
 
@@ -33,6 +36,27 @@ export function fetchTargetLabel(url) {
   } catch {
     return 'invalid-url'
   }
+}
+
+// The upstream error body (already sanitized by the sidecar) explains why a
+// provider said 502. Flatten it, drop obvious credentials, cap the length.
+function summarizeBody(raw, limit = EXCERPT_LIMIT) {
+  if (raw == null) return ''
+  let text = raw
+  if (typeof raw !== 'string') {
+    try { text = JSON.stringify(raw) } catch { return '' }
+  }
+  if (typeof text !== 'string') return ''
+  const flat = text.replace(/\s+/g, ' ').trim()
+  if (!flat) return ''
+  const redacted = flat.replace(TOKEN_PATTERN, '[redacted]')
+  const capped = redacted.length > limit ? `${redacted.slice(0, limit)}\u2026` : redacted
+  return capped.replace(/"/g, `'`)
+}
+
+function contextSuffix() {
+  const label = requestLabel()
+  return label ? ` ${label}` : ''
 }
 
 export function describeFetch(fn) {
@@ -185,7 +209,7 @@ export function createFetchObserver({
       return
     }
     Promise.resolve(result)
-      .then((text) => { if (text) log('warn', `fetch:probe ${host} ${text}`) })
+      .then((text) => { if (text) log('warn', `fetch:probe ${host} ${text}${contextSuffix()}`) })
       .catch((error) => log('warn', `fetch:probe ${host} failed ${error?.code ?? error?.name ?? 'error'}`))
   }
 
@@ -196,19 +220,19 @@ export function createFetchObserver({
     const startedAt = now()
     pending.set(id, { host, method, startedAt })
     const stall = timers.setTimeout(() => {
-      log('warn', `fetch:stalled ${method} ${host} ${Math.round(stallAfterMs / 1000)}s pending=${pending.size} handles=${snapshot()}`)
+      log('warn', `fetch:stalled ${method} ${host} ${Math.round(stallAfterMs / 1000)}s pending=${pending.size} handles=${snapshot()}${contextSuffix()}`)
       runProbe(host, url)
     }, stallAfterMs)
     stall?.unref?.()
     try {
       const response = await fetchImpl(url, init)
       const elapsed = now() - startedAt
-      if (elapsed >= slowAfterMs) log('info', `fetch:slow ${method} ${host} ${response?.status} ${elapsed}ms`)
+      if (elapsed >= slowAfterMs) log('info', `fetch:slow ${method} ${host} ${response?.status} ${elapsed}ms${contextSuffix()}`)
       return response
     } catch (error) {
       const elapsed = now() - startedAt
       const code = error?.code ?? error?.cause?.code ?? error?.name ?? 'error'
-      log('warn', `fetch:failed ${method} ${host} ${code} ${elapsed}ms`)
+      log('warn', `fetch:failed ${method} ${host} ${code} ${elapsed}ms${contextSuffix()}`)
       throw error
     } finally {
       pending.delete(id)
@@ -243,7 +267,8 @@ export function createFailureLogger({ log = () => {}, now = Date.now, minInterva
       ? ` failures=${entry.failures.map((failure) => `${failure?.provider ?? '?'}/${failure?.model ?? '?'}#${failure?.status ?? failure?.error ?? '?'}`).join(' ')}`
       : ''
     const gap = suppressed ? ` (+${suppressed} similar suppressed)` : ''
-    log('warn', `request failed ${status} ${entry?.protocol ?? ''} ${entry?.requestModel ?? ''}${attempts}${failures}${gap}`)
+    const excerpt = summarizeBody(entry?.responseBody)
+    log('warn', `request failed ${status} ${entry?.protocol ?? ''} ${entry?.requestModel ?? ''}${attempts}${failures}${gap}${contextSuffix()}${excerpt ? ` error="${excerpt}"` : ''}`)
     lastAt = at
     suppressed = 0
   }

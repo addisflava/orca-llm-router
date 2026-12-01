@@ -9,6 +9,7 @@ import {
   createStallProbe,
   createFailureLogger
 } from '../worker/diagnostics.mjs'
+import { withRequestContext } from '../worker/request-context.mjs'
 
 function fakeTimers() {
   const entries = new Map()
@@ -273,4 +274,58 @@ test('a wrapped fetch error reports the underlying cause code', async () => {
   await assert.rejects(observer.fetch('http://127.0.0.1:8787/v1/chat', { method: 'POST' }))
   assert.match(lines[0], /^warn fetch:failed POST 127\.0\.0\.1:8787 ECONNREFUSED \d+ms$/)
   assert.equal(lines.length, 1)
+})
+
+test('fetch logs carry the request id and model while a request is in flight', async () => {
+  const lines = []
+  const observer = createFetchObserver({
+    fetchImpl: async () => { throw Object.assign(new Error('nope'), { code: 'ETIMEDOUT' }) },
+    log: (level, message) => lines.push(`${level} ${message}`),
+    timers: fakeTimers().timers
+  })
+  await withRequestContext({ id: 'r-ab12', model: 'aliyun/m' }, async () => {
+    await assert.rejects(observer.fetch('https://api.example.com/v1/chat'))
+  })
+  assert.match(lines[0], /req=r-ab12 model=aliyun\/m$/)
+})
+
+test('a failed request logs a redacted upstream error excerpt', () => {
+  const lines = []
+  const logFailure = createFailureLogger({ log: (level, message) => lines.push(message), now: () => 1000 })
+  withRequestContext({ id: 'r-fail' }, () => {
+    logFailure({
+      status: 502,
+      protocol: 'openai',
+      requestModel: 'aliyun/m',
+      attempts: ['aliyun/m#502'],
+      failures: [{ provider: 'aliyun', model: 'm', status: 502 }],
+      responseBody: '{"error":{"message":"invalid api key sk-abcdef123456","type":"invalid_request_error"}}'
+    })
+  })
+  assert.match(lines[0], /req=r-fail/)
+  assert.match(lines[0], /error="/)
+  assert.match(lines[0], /invalid api key/)
+  assert.match(lines[0], /\[redacted\]/)
+  assert.doesNotMatch(lines[0], /sk-abcdef123456/)
+})
+
+test('the upstream error excerpt is capped', () => {
+  const lines = []
+  const logFailure = createFailureLogger({ log: (level, message) => lines.push(message), now: () => 2000 })
+  logFailure({ status: 500, requestModel: 'm', responseBody: 'x'.repeat(500) })
+  const excerpt = lines[0].split('error="')[1]
+  assert.ok(excerpt && excerpt.length <= 204, `excerpt too long: ${excerpt?.length}`)
+})
+
+test('a JSON error body is summarized too', () => {
+  const lines = []
+  const logFailure = createFailureLogger({ log: (level, message) => lines.push(message), now: () => 3000 })
+  logFailure({
+    status: 502,
+    protocol: 'openai',
+    requestModel: 'm',
+    responseBody: { error: { message: 'upstream overloaded', type: 'server_error' } }
+  })
+  assert.match(lines[0], /error="/)
+  assert.match(lines[0], /upstream overloaded/)
 })

@@ -25,7 +25,8 @@ Core goals:
 - `worker/cache.mjs` — canonical cache keys, cosine similarity, and the in-memory response cache.
 - `worker/scheduler.mjs` — pure credential scheduler, circuit-breaker normalization, and `Retry-After` parsing.
 - `worker/proxy.mjs` — dependency-free HTTP CONNECT / SOCKS5 tunneling used by routes with a VPN server attached.
-- `worker/diagnostics.mjs` — always-on observability: fetch call/settle/stall tracking, a stall probe that separates DNS, raw TCP, same-host fetch and neutral fetch, active-handle snapshots, and a throttled 5xx request log. It never records paths, queries, headers, or bodies.
+- `worker/diagnostics.mjs` — always-on observability: fetch call/settle/stall tracking, a stall probe that separates DNS, raw TCP, same-host fetch and neutral fetch, active-handle snapshots, and a throttled 5xx request log. Per-request lines carry `req=`/`model=` from `worker/request-context.mjs`, and 5xx lines append a capped, token-redacted excerpt of the upstream error body. It never records paths, queries or request headers.
+- `worker/request-context.mjs` — AsyncLocalStorage scope per gateway request (id, model, route) so a stall reported later still names the request that caused it.
 - `worker/orca-agents.mjs` — Orca agent registry and launch integration.
 - `worker/webchat/` — native web-chat transports for free DeepSeek/Qwen web subscriptions. `index.mjs` composes a transport with recovery; `auth.mjs` drives Chrome via CDP and captures credentials; `deepseek.mjs` / `qwen.mjs` implement the two upstream protocols; `pow.mjs`, `models.mjs`, `prompt.mjs`, `tools.mjs`, `session.mjs`, `recovery.mjs` hold pure helpers; `sidecar.mjs` builds synthetic OpenAI responses; `errors.mjs` defines typed upstream errors.
 - `tests/sidecar.test.mjs` — Node test suite for sidecar, scheduler, imports, routing, and protocol translation.
@@ -66,7 +67,7 @@ orca plugin restart local.llm-router
 - Never write provider secrets to config, logs, tests, fixtures, or screenshots. Config stores secret names; values come from Orca's secret store.
 - The panel may read a secret only for an explicit user action such as copying or editing a key.
 - Keep routing and scheduler logic deterministic and testable without a live HTTP server.
-- Logs must be able to name a failure's layer after the fact. A stalled fetch logs `fetch:stalled` once per request (with pending count and active handles), then a `fetch:probe` line whose `dns/tcp/sameHost/neutral` results separate resolver, network, one-origin pool, and global fetch failures; `fetch:pending` repeats while anything is in flight. All of it goes to `orca plugin logs` (stdout/stderr), not only the panel's in-memory log.
+- Logs must be able to name a failure's layer after the fact. A stalled fetch logs `fetch:stalled` once per request (with pending count and active handles), then a `fetch:probe` line whose `dns/tcp/sameHost/neutral` results separate resolver, network, one-origin pool, and global fetch failures; `fetch:pending` repeats while anything is in flight. Per-request lines carry `req=`/`model=` from `worker/request-context.mjs`; `request failed` 5xx lines add a capped, token-redacted upstream error excerpt and are throttled. All of it goes to `orca plugin logs` (stdout/stderr), not only the panel's in-memory log.
 - Preserve existing user config when changing defaults. Normalize missing fields instead of requiring migration.
 - Add tests for behavior changes. Use pure functions or injected `fetch` mocks; tests must not require network access.
 - Keep panel state compatible with Orca components. Do not introduce custom HTML controls when an Orca component exists.

@@ -22,7 +22,8 @@
 //     fallback?: {mode:'off'|'retry'|'model-chain'|'provider-chain', models?, retryCount?} }
 
 import { createServer } from 'node:http'
-import { createDecipheriv, scryptSync, createHash } from 'node:crypto'
+import { createDecipheriv, scryptSync, createHash, randomUUID } from 'node:crypto'
+import { withRequestContext, currentRequestContext } from './request-context.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -4121,6 +4122,11 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
     // The matched route name is recorded on every log entry so the request log
     // shows which route a request came through and which model it selected.
     const routeName = matchedRoute?.name ?? null
+    const requestStore = currentRequestContext()
+    if (requestStore) {
+      requestStore.model = effectiveModel
+      requestStore.route = routeName
+    }
     // A policy may point at a route or a raw provider/model target. A raw
     // provider/model primary is never given extra failover targets: it is a
     // single target with retries.
@@ -4792,7 +4798,11 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
       return new Promise((resolve, reject) => {
         if (server) return resolve(bound)
         server = createServer((req, res) => {
-          pipe(req, res).catch((error) => {
+          // One diagnostics context per request: the model and route are filled
+          // in once routing resolves, so a stall reported 30 s later can still
+          // name the request that caused it.
+          const store = { id: `r-${randomUUID().slice(0, 8)}`, model: '', route: null }
+          withRequestContext(store, () => pipe(req, res)).catch((error) => {
             res.writeHead(500, { 'content-type': 'application/json' })
             res.end(JSON.stringify({ error: { message: String(error?.message ?? error) } }))
           })
