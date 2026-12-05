@@ -1804,7 +1804,6 @@ export default async function activate(orca) {
     if (existing) Object.assign(existing, metadata)
     else target.keys.push(metadata)
     await persistConfig(orca, next)
-    sidecar?.clearKeyCooldown?.(secretKey)
     return { ok: true, id: metadata.id, secretKey }
   })
   orca.panels.handle('router.key.update', async ({ provider: name, secretKey, id, enabled, priority, weight, limits, value }) => {
@@ -1830,13 +1829,14 @@ export default async function activate(orca) {
         throw error
       }
       await orca.secrets.set(key.secretKey, value.trim())
+      // A replaced secret is a different credential: the old verdict is void.
+      sidecar?.clearKeyBlock?.(name, key.secretKey)
     }
+    if (enabled === true) sidecar?.clearKeyBlock?.(name, key.secretKey)
     if (Number.isFinite(Number(priority))) key.priority = Number(priority)
     if (typeof weight !== 'undefined' && Number.isFinite(Number(weight))) key.weight = Number(weight)
     if (limits && typeof limits === 'object' && !Array.isArray(limits)) key.limits = limits
     await persistConfig(orca, next)
-    // An explicit edit (re-enable, new limit) should get a fresh try.
-    if (key.secretKey) sidecar?.clearKeyCooldown?.(key.secretKey)
     return { ok: true }
   })
   orca.panels.handle('router.key.remove', async ({ provider: name, secretKey, id }) => {
@@ -1851,10 +1851,16 @@ export default async function activate(orca) {
     provider.keys = (provider.keys ?? []).filter((item) => !(item.secretKey === secretKey || (id && item.id === id)))
     for (const key of removed) {
       if (key.secretKey) await orca.secrets.delete(key.secretKey).catch(() => {})
-      sidecar?.clearKeyCooldown?.(key.secretKey)
+      if (key.secretKey) sidecar?.clearKeyBlock?.(name, key.secretKey)
     }
     await persistConfig(orca, next, { preserveMissingKeys: false })
     return { ok: true }
+  })
+  // Escape hatch for a credential that was topped up outside Orca: the mark is
+  // a lease, but the person who paid should not have to wait for it.
+  orca.panels.handle('router.keyBlock.clear', async ({ provider: name, secretKey, id }) => {
+    const cleared = sidecar?.clearKeyBlock?.(name, secretKey ?? id) ?? false
+    return { ok: true, cleared }
   })
   orca.panels.handle('router.clientKeys.create', async ({ name, expiresAt, limits }) => {
     const id = `key-${Date.now().toString(36)}`
@@ -1944,6 +1950,16 @@ export default async function activate(orca) {
         return { provider: provider.name, keys: [], reason: 'error' }
       }
     }))
+    // A provider-reported meter is fresher than a lease: if it says the balance
+    // or the window has headroom again, the mark has done its job.
+    for (const result of results) {
+      for (const key of result?.keys ?? []) {
+        const meters = (key.meters ?? []).filter((meter) => meter.kind === 'quota' || meter.kind === 'balance')
+        if (!meters.length) continue
+        const stillEmpty = meters.some((meter) => meter.remaining != null && Number(meter.remaining) <= 0)
+        if (!stillEmpty) sidecar?.clearKeyBlock?.(result.provider, key.secretKey)
+      }
+    }
     return { providers: results }
   })
   orca.panels.handle('router.usageProbe', async ({ provider: name } = {}) => {
@@ -2135,7 +2151,13 @@ export default async function activate(orca) {
       }
       env.KILO_CONFIG = KILO_CONFIG_FILE
     }
-    orca.log(`route ${event.agent} via ${base}${model ? ` as ${model}` : ''}`)
+    const tabId = event.env?.ORCA_TAB_ID
+    const tabContext = [
+      event.terminalId ? `terminal=${event.terminalId}` : '',
+      tabId ? `tab=${tabId}` : '',
+      event.workspaceKind ? `workspace=${event.workspaceKind}` : ''
+    ].filter(Boolean).join(' ')
+    orca.log(`route ${event.agent} via ${base}${model ? ` as ${model}` : ''}${tabContext ? ` ${tabContext}` : ''}`)
     return next(update)
   })
 

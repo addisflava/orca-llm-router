@@ -7,7 +7,9 @@ import {
   describeActiveHandles,
   createFetchObserver,
   createStallProbe,
-  createFailureLogger
+  createFailureLogger,
+  describeUpstreamError,
+  pickRateLimitHeaders
 } from '../worker/diagnostics.mjs'
 import { withRequestContext } from '../worker/request-context.mjs'
 
@@ -236,13 +238,107 @@ test('the failure logger throttles alike failures and reports the gap', async ()
   assert.match(lines[1], /\(\+2 similar suppressed\)/)
 })
 
-test('the failure logger ignores client mistakes and success', () => {
+test('the failure logger ignores success and non-rate-limit client mistakes', () => {
   const lines = []
   const logFailure = createFailureLogger({ log: (level, message) => lines.push(message) })
   logFailure({ status: 200 })
   logFailure({ status: 404 })
-  logFailure({ status: 420 })
   assert.deepEqual(lines, [])
+})
+
+test('the failure logger keeps 429 and legacy 420 with the key and Retry-After', () => {
+  const lines = []
+  let clock = 0
+  const logFailure = createFailureLogger({
+    log: (level, message) => lines.push(`${level} ${message}`),
+    now: () => clock,
+    minIntervalMs: 5_000
+  })
+  const failure = {
+    provider: 'bailian',
+    model: 'glm-5.3',
+    status: 429,
+    credential: 'key-2'
+  }
+  logFailure({
+    status: 429,
+    protocol: 'openai',
+    requestModel: 'bailian/glm-5.3',
+    attempts: ['bailian/glm-5.3#429'],
+    failures: [failure],
+    retryAfter: '20',
+    responseBody: '{"error":{"message":"rate limit exceeded"}}'
+  })
+  clock = 6_000
+  logFailure({ status: 420, protocol: 'openai', requestModel: 'bailian/glm-5.3' })
+  assert.equal(lines.length, 2)
+  assert.match(lines[0], /request failed 429 openai bailian\/glm-5\.3/)
+  assert.match(lines[0], /bailian\/glm-5\.3#429@key-2/)
+  assert.match(lines[0], /retry-after=20s/)
+  assert.match(lines[0], /rate limit exceeded/)
+  assert.match(lines[1], /request failed 420 openai bailian\/glm-5\.3/)
+})
+
+test('describeUpstreamError reads the reason from each provider shape', () => {
+  assert.deepEqual(
+    describeUpstreamError(JSON.stringify({ error: { message: 'You exceeded your current quota', type: 'insufficient_quota', code: 'insufficient_quota' } })),
+    { code: 'insufficient_quota', type: 'insufficient_quota' }
+  )
+  assert.deepEqual(
+    describeUpstreamError(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', details: { error_code: 'enforced_spend_limit_reached' } } })),
+    { code: 'enforced_spend_limit_reached', type: 'rate_limit_error' }
+  )
+  assert.deepEqual(
+    describeUpstreamError(JSON.stringify({ code: 'Throttling.AllocationQuota', message: 'quota exhausted', request_id: 'r1' })),
+    { code: 'Throttling.AllocationQuota' }
+  )
+  assert.deepEqual(
+    describeUpstreamError(JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', details: [{ reason: 'RATE_LIMIT_EXCEEDED' }] } })),
+    { status: 'RESOURCE_EXHAUSTED', reason: 'RATE_LIMIT_EXCEEDED' }
+  )
+  // Nothing machine-readable: the caller must keep treating it as unknown.
+  assert.equal(describeUpstreamError('slow down'), null)
+  assert.equal(describeUpstreamError('{"error":{"message":"nope"}}'), null)
+  assert.equal(describeUpstreamError(''), null)
+  assert.equal(describeUpstreamError(null), null)
+})
+
+test('pickRateLimitHeaders copies only the allowlisted limit headers', () => {
+  const headers = new Headers({
+    'x-ratelimit-remaining-requests': '0',
+    'x-ratelimit-reset-requests': '20s',
+    'anthropic-ratelimit-tokens-reset': '2026-12-05T11:24:08Z',
+    authorization: 'Bearer super-secret',
+    'set-cookie': 'session=super-secret'
+  })
+  const picked = pickRateLimitHeaders(headers)
+  assert.deepEqual(picked, {
+    'x-ratelimit-remaining-requests': '0',
+    'x-ratelimit-reset-requests': '20s',
+    'anthropic-ratelimit-tokens-reset': '2026-12-05T11:24:08Z'
+  })
+  assert.equal(JSON.stringify(picked).includes('super-secret'), false)
+  assert.deepEqual(pickRateLimitHeaders(null), {})
+})
+
+test('the failure logger names the provider error code and limit headers', () => {
+  const lines = []
+  const logFailure = createFailureLogger({ log: (level, message) => lines.push(message) })
+  logFailure({
+    status: 429,
+    protocol: 'openai',
+    requestModel: 'bailian/deepseek-v3',
+    failures: [{ provider: 'bailian', model: 'deepseek-v3', status: 429, credential: 'key-2' }],
+    retryAfter: '20',
+    upstreamError: { code: 'Throttling.AllocationQuota' },
+    upstreamRateHeaders: { 'x-ratelimit-remaining-requests': '0', 'retry-after': '20' },
+    responseBody: '{"code":"Throttling.AllocationQuota"}'
+  })
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /code=Throttling\.AllocationQuota/)
+  assert.match(lines[0], /limits="x-ratelimit-remaining-requests=0"/)
+  assert.doesNotMatch(lines[0], /limits="[^"]*retry-after/)
+  assert.match(lines[0], /retry-after=20s/)
 })
 
 test('diagnostics never copy request paths, queries or headers into the log', async () => {

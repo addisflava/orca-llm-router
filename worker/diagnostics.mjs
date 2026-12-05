@@ -25,6 +25,20 @@ const DEFAULT_PROBE_TIMEOUT_MS = 5_000
 const EXCERPT_LIMIT = 200
 const TOKEN_PATTERN = /\b(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/=-]+)/gi
 
+// Rate-limit / quota headers worth keeping. A provider that says 429 usually
+// also says which limit it was and when it resets; that is the difference
+// between a transient throttle and an exhausted balance.
+export const RATE_LIMIT_HEADERS = [
+  'x-ratelimit-remaining-requests',
+  'x-ratelimit-remaining-tokens',
+  'x-ratelimit-reset-requests',
+  'x-ratelimit-reset-tokens',
+  'anthropic-ratelimit-requests-remaining',
+  'anthropic-ratelimit-tokens-remaining',
+  'anthropic-ratelimit-requests-reset',
+  'anthropic-ratelimit-tokens-reset'
+]
+
 const realTimers = { setTimeout, clearTimeout, setInterval, clearInterval }
 
 // 'https://api.example.com:8443/v1/chat?token=…' -> 'api.example.com:8443'.
@@ -57,6 +71,60 @@ function summarizeBody(raw, limit = EXCERPT_LIMIT) {
 function contextSuffix() {
   const label = requestLabel()
   return label ? ` ${label}` : ''
+}
+
+const asObject = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : null)
+const asText = (value) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 120) : '')
+
+// Every provider buries the machine-readable reason somewhere else:
+//   OpenAI      { error: { type: 'insufficient_quota', code: 'insufficient_quota' } }
+//   Anthropic   { type: 'error', error: { type: 'rate_limit_error', details: { error_code } } }
+//   DashScope   { code: 'Throttling.AllocationQuota', message, request_id }
+//   Gemini      { error: { code: 429, status: 'RESOURCE_EXHAUSTED', details: [{ reason }] } }
+// Return the fields we can actually branch on, and nothing invented: an
+// unrecognized body yields null so the caller keeps treating it as unknown.
+export function describeUpstreamError(raw) {
+  if (raw == null) return null
+  let body = raw
+  if (typeof raw === 'string') {
+    const text = raw.trim()
+    if (!text) return null
+    try { body = JSON.parse(text) } catch { return null }
+  }
+  const root = asObject(body)
+  if (!root) return null
+  const error = asObject(root.error)
+  const details = asObject(error?.details)
+  const detailList = Array.isArray(error?.details) ? error.details : []
+  const reason = detailList.map((item) => asText(asObject(item)?.reason)).find(Boolean) ?? ''
+  const code = asText(error?.code) || asText(root.code) || asText(details?.error_code)
+  // `status` is Gemini's RESOURCE_EXHAUSTED/INVALID_ARGUMENT enum; on other
+  // providers it is an HTTP number that adds nothing to the log line.
+  const statusEnum = typeof error?.status === 'string' ? asText(error.status) : ''
+  const type = asText(error?.type)
+  if (!code && !type && !statusEnum && !reason) return null
+  return {
+    ...(code ? { code } : {}),
+    ...(type ? { type } : {}),
+    ...(statusEnum ? { status: statusEnum } : {}),
+    ...(reason ? { reason } : {})
+  }
+}
+
+// Header allowlist only: never copy an authorization or cookie header into a
+// log line. Values are short by nature; cap them anyway.
+export function pickRateLimitHeaders(headers, { max = 8 } = {}) {
+  const picked = {}
+  if (!headers || typeof headers.get !== 'function') return picked
+  let count = 0
+  for (const name of RATE_LIMIT_HEADERS) {
+    if (count >= max) break
+    const value = headers.get(name)
+    if (value == null || value === '') continue
+    picked[name] = String(value).slice(0, 64)
+    count += 1
+  }
+  return picked
 }
 
 export function describeFetch(fn) {
@@ -251,12 +319,21 @@ export function createFetchObserver({
 // disappears with the worker. Mirror 5xx requests into the durable plugin log,
 // throttled, so an incident survives a restart. Entry fields are already
 // sanitized by the sidecar (no headers or bodies).
-export function createFailureLogger({ log = () => {}, now = Date.now, minIntervalMs = 5_000, statusFrom = 500 } = {}) {
+export function createFailureLogger({
+  log = () => {},
+  now = Date.now,
+  minIntervalMs = 5_000,
+  statusFrom = 500,
+  // 429 and the legacy 420 are request-level outcomes the agent sees; keep
+  // them in the durable plugin log so a rate-limit incident does not die with
+  // the panel's in-memory log.
+  includeStatuses = [429, 420]
+} = {}) {
   let lastAt = -Infinity
   let suppressed = 0
   return function logFailure(entry) {
     const status = Number(entry?.status ?? 0)
-    if (!(status >= statusFrom)) return
+    if (!(status >= statusFrom || includeStatuses.includes(status))) return
     const at = now()
     if (at - lastAt < minIntervalMs) {
       suppressed += 1
@@ -264,11 +341,26 @@ export function createFailureLogger({ log = () => {}, now = Date.now, minInterva
     }
     const attempts = Array.isArray(entry.attempts) && entry.attempts.length ? ` attempts=${entry.attempts.join(' ')}` : ''
     const failures = Array.isArray(entry.failures) && entry.failures.length
-      ? ` failures=${entry.failures.map((failure) => `${failure?.provider ?? '?'}/${failure?.model ?? '?'}#${failure?.status ?? failure?.error ?? '?'}`).join(' ')}`
+      ? ` failures=${entry.failures.map((failure) => {
+          const credential = failure?.credential ? `@${failure.credential}` : ''
+          return `${failure?.provider ?? '?'}/${failure?.model ?? '?'}#${failure?.status ?? failure?.error ?? '?'}${credential}`
+        }).join(' ')}`
       : ''
+    const retryAfter = Number(entry?.retryAfter) > 0 ? ` retry-after=${Number(entry.retryAfter)}s` : ''
+    // The status alone cannot say whether a 429 was a transient throttle, a
+    // spend cap, or an empty balance. Print the provider's own words.
+    const described = entry?.upstreamError ?? {}
+    const errorCode = ['code', 'type', 'status', 'reason']
+      .filter((field) => asText(described[field]))
+      .map((field) => `${field}=${asText(described[field])}`)
+      .join(' ')
+    const limits = Object.entries(entry?.upstreamRateHeaders ?? {})
+      .filter(([name]) => name !== 'retry-after')
+      .map(([name, value]) => `${name}=${value}`)
+      .join(' ')
     const gap = suppressed ? ` (+${suppressed} similar suppressed)` : ''
     const excerpt = summarizeBody(entry?.responseBody)
-    log('warn', `request failed ${status} ${entry?.protocol ?? ''} ${entry?.requestModel ?? ''}${attempts}${failures}${gap}${contextSuffix()}${excerpt ? ` error="${excerpt}"` : ''}`)
+    log('warn', `request failed ${status} ${entry?.protocol ?? ''} ${entry?.requestModel ?? ''}${attempts}${failures}${retryAfter}${errorCode ? ` ${errorCode}` : ''}${limits ? ` limits="${limits}"` : ''}${gap}${contextSuffix()}${excerpt ? ` error="${excerpt}"` : ''}`)
     lastAt = at
     suppressed = 0
   }

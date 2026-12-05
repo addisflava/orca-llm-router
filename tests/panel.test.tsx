@@ -490,6 +490,64 @@ test('provider key rows show rolling usage and the tightest quota meter', async 
   }
 })
 
+test('a held key shows why it is out and can be cleared from the row', async () => {
+  const keyedConfig: RouterConfig = {
+    ...config,
+    providers: [{
+      ...config.providers[0],
+      keys: [{ id: 'primary', secretKey: 'KEY_1' }]
+    }]
+  }
+  const blockedStatus = {
+    ...status,
+    providers: [{
+      ...status.providers[0],
+      keyCount: 1,
+      keyUsage: [{
+        id: 'primary',
+        secretKey: 'KEY_1',
+        enabled: true,
+        state: 'quota-exhausted',
+        block: { reason: 'quota', code: 'insufficient_quota', until: Date.now() + 18 * 60_000 },
+        requests: { minute: 0, hour: 0, day: 0 },
+        tokens: { minute: 0, hour: 0, day: 0 },
+        images: { minute: 0, hour: 0, day: 0 },
+        meters: [],
+        utilization: 0
+      }]
+    }]
+  }
+  const cleared: any[] = []
+  const host = mockHost({
+    secrets: { KEY_1: 'sk-ant-existing' },
+    requests: {
+      'router.status': blockedStatus as never,
+      'router.config.get': { config: keyedConfig },
+      'router.usage': usage,
+      'router.presets': { presets: [] },
+      'router.keyUsage': { providers: [] },
+      'router.keyBlock.clear': (input: any) => {
+        cleared.push(input)
+        return { ok: true, cleared: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    assert.ok(app.find({ text: 'quota exhausted · insufficient_quota' }), 'the row names the reason and the code')
+    assert.ok(app.find({ text: 'retry in 18m' }), 'the row says when it comes back')
+    await app.press({ text: 'Clear mark' })
+    await app.settled()
+    assert.equal(cleared.length, 1)
+    assert.equal(cleared[0].provider, 'anthropic')
+    assert.equal(cleared[0].secretKey, 'KEY_1')
+  } finally {
+    await app.unmount()
+  }
+})
+
 test('the provider Usage button probes, shows a detected quota, and can save it', async () => {
   const keyedConfig: RouterConfig = {
     ...config,

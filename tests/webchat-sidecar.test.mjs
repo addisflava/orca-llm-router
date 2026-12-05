@@ -201,7 +201,7 @@ test('qwen-web resolves its canonical model id to the correct upstream model', a
   }
 })
 
-test('web-chat key exhaustion uses the router_exhausted contract with Retry-After', async () => {
+test('web-chat key exhaustion uses the router_exhausted contract', async () => {
   const nowValue = 10_000_000
   const config = {
     version: 3,
@@ -211,7 +211,7 @@ test('web-chat key exhaustion uses the router_exhausted contract with Retry-Afte
       transport: 'deepseek-web',
       protocols: ['openai'],
       models: [{ id: 'deepseek-chat' }],
-      keys: [{ id: 'k1', secretKey: 'ds-auth', enabled: true }],
+      keys: [{ id: 'k1', secretKey: 'ds-auth', enabled: true, limits: { rpm: 1 } }],
     }],
     routes: [],
     aliases: {},
@@ -225,7 +225,7 @@ test('web-chat key exhaustion uses the router_exhausted contract with Retry-Afte
     initialState: {
       version: 1,
       savedAt: nowValue,
-      keyCooldowns: [['ds-auth', nowValue + 60_000]],
+      keyStates: [['ds-auth', { requests: [nowValue - 1000], tokens: [], images: [] }]],
     },
   })
   const addr = await sidecar.start('127.0.0.1', 0)
@@ -235,8 +235,8 @@ test('web-chat key exhaustion uses the router_exhausted contract with Retry-Afte
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ model: 'deepseek-chat', messages: [{ role: 'user', content: 'hi' }] }),
     })
-    assert.equal(res.status, 420)
-    assert.equal(res.headers.get('retry-after'), '60')
+    assert.equal(res.status, 429)
+    assert.equal(res.headers.get('retry-after'), null)
     const json = await res.json()
     assert.equal(json.error.type, 'router_exhausted')
     assert.equal(json.error.code, 'all_keys_exhausted')
