@@ -209,7 +209,11 @@ export function resetHeaderMs(value, timestamp = Date.now()) {
 //
 // Anything else (a plain 429 with no code and no reset time, a 5xx, a timeout)
 // returns null: the caller forwards the response and remembers nothing.
-const QUOTA_ERROR_PATTERN = /insufficient_quota|credit_balance_exhausted|insufficient_balance|allocationquota|quota_exceeded|spend_limit|spend_cap|billing_hard_limit|budget_exceeded|payment_required/i
+// Only codes that unambiguously mean "this account cannot pay". DashScope's
+// `Throttling.AllocationQuota` is deliberately absent: public docs describe it
+// both as a purchased-quota limit and as a per-minute consumption limit, so it
+// stays a plain 429 (forwarded, remembered as nothing) until the body is clear.
+const QUOTA_ERROR_PATTERN = /insufficient_quota|credit_balance_exhausted|insufficient_balance|quota_exceeded|spend_limit|spend_cap|billing_hard_limit|budget_exceeded|payment_required/i
 const AUTH_ERROR_PATTERN = /invalid.*(api.?key|token|credential)|authentication_error|unauthorized/i
 export const KEY_BLOCK_LEASE_MS = 30 * 60_000
 
@@ -224,11 +228,16 @@ export function classifyKeyFailure({
   leaseMs = KEY_BLOCK_LEASE_MS
 } = {}) {
   const described = `${code} ${type} ${reason}`
+  // `Retry-After` is the provider's explicit "do not come back before" and wins
+  // over a per-counter reset header. Among counters, take the earliest reset:
+  // hiding a usable key costs a failed request, while probing one second early
+  // costs one cheap 429.
+  const retryAfterDelay = retryAfterMs(retryAfter, now)
   const resetAt = resets
     .map((value) => resetHeaderMs(value, now))
     .filter((value) => value > 0)
     .sort((a, b) => a - b)[0] ?? 0
-  const statedReset = resetAt || retryAfterMs(retryAfter, now)
+  const statedReset = retryAfterDelay || resetAt
   if (Number(status) === 402 || QUOTA_ERROR_PATTERN.test(described)) {
     return { reason: 'quota', code: String(code || type || ''), until: now + (statedReset || leaseMs) }
   }

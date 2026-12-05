@@ -132,6 +132,58 @@ test('web-chat provider surfaces a typed 401 upstream failure', async () => {
   })
 })
 
+test('a rejected web-chat credential rotates to the second key in the same request', async () => {
+  const config = {
+    version: 4,
+    token: 'orca-router',
+    providers: [{
+      name: 'deepseek-web',
+      displayName: 'DeepSeek Web',
+      transport: 'deepseek-web',
+      protocols: ['openai'],
+      models: [{ id: 'deepseek-chat' }],
+      keys: [
+        { id: 'k1', secretKey: 'ds-auth', enabled: true },
+        { id: 'k2', secretKey: 'ds-auth-2', enabled: true },
+      ],
+    }],
+    routes: [],
+    aliases: {},
+    retries: 2,
+  }
+  const sidecar = createSidecar({
+    getConfig: () => config,
+    getSecret: (k) => (k === 'ds-auth' || k === 'ds-auth-2' ? { token: `token-${k}`, cookie: 'session=abc' } : null),
+    fetchImpl: async (url) => {
+      if (url.includes('create_pow_challenge')) return jsonResponse({}, 401)
+      throw new Error('should not reach ' + url)
+    },
+    onLog: () => {},
+    solvePOW: async () => 42,
+  })
+  const addr = await sidecar.start('127.0.0.1', 0)
+  try {
+    const res = await fetch(`http://127.0.0.1:${addr.port}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'deepseek-chat', messages: [{ role: 'user', content: 'hi' }] }),
+    })
+    assert.equal(res.status, 401)
+    const credentials = (sidecar.logs.at(-1).failures ?? []).map((failure) => failure.credential)
+    assert.deepEqual(credentials, ['k1', 'k2'], 'the pool rotates instead of retrying one key')
+    // Both keys are rejected, so the second request is answered locally.
+    const blocked = await fetch(`http://127.0.0.1:${addr.port}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'deepseek-chat', messages: [{ role: 'user', content: 'hi' }] }),
+    })
+    assert.equal(blocked.status, 429)
+    assert.match((await blocked.json()).error.message, /re-authenticate/)
+  } finally {
+    await sidecar.stop()
+  }
+})
+
 test('POST /reset-session drops a webchat session', async () => {
   const config = {
     version: 3,

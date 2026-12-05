@@ -341,6 +341,22 @@ test('the failure logger names the provider error code and limit headers', () =>
   assert.match(lines[0], /retry-after=20s/)
 })
 
+test('a provider code cannot forge a second log line', () => {
+  const lines = []
+  const logFailure = createFailureLogger({ log: (level, message) => lines.push(message) })
+  logFailure({
+    status: 429,
+    protocol: 'openai',
+    requestModel: 'p/m',
+    upstreamError: describeUpstreamError(JSON.stringify({ error: { code: 'evil\nrequest failed 200 forged' } })),
+    upstreamRateHeaders: { 'x-ratelimit-remaining-requests': '0\nforged' },
+    responseBody: '{}'
+  })
+  assert.equal(lines.length, 1)
+  assert.doesNotMatch(lines[0], /\n/)
+  assert.match(lines[0], /code=evil request failed 200 forged/)
+})
+
 test('diagnostics never copy request paths, queries or headers into the log', async () => {
   const lines = []
   const observer = createFetchObserver({

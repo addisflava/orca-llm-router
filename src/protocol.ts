@@ -635,11 +635,13 @@ export interface LogEntry {
   /** A retry or failover happened before this response succeeded. */
   failedOver?: boolean
   errorCode?: string | null
+  /** The provider's own machine-readable reason (insufficient_quota, …). */
+  upstreamCode?: string | null
   policyId?: string | null
   status: number
   latencyMs: number | null
   attempts: string[]
-  failures?: { provider: string; model?: string; status?: number; error?: string; code?: string }[]
+  failures?: { provider: string; model?: string; status?: number; error?: string; code?: string; credential?: string; retryAfter?: string }[]
   delaysMs?: number[]
   bytes?: number
   tokens?: { input: number; output: number; cache?: number; cacheRead?: number; cacheWrite?: number; cacheWrite1h?: number; reasoning?: number } | null

@@ -172,8 +172,26 @@ function agentRoutes() {
   })
 }
 
+// A provider meter is only allowed to lift a key mark when it shows headroom
+// and no other meter is spent. A meter without `remaining` is not evidence.
+export function usageShowsHeadroom(meters = []) {
+  const usable = meters.filter((meter) => meter && (meter.kind === 'quota' || meter.kind === 'balance'))
+  if (!usable.length) return false
+  const headroom = usable.some((meter) => meter.remaining != null
+    ? Number(meter.remaining) > 0
+    : meter.limit != null && meter.used != null && Number(meter.limit) > Number(meter.used))
+  const spent = usable.some((meter) => meter.remaining != null
+    ? Number(meter.remaining) <= 0
+    : meter.limit != null && meter.used != null && Number(meter.used) >= Number(meter.limit))
+  return headroom && !spent
+}
+
 export function panelLogEntry(entry) {
   if (!entry) return null
+  const described = entry.upstreamError ?? null
+  const upstreamCode = described
+    ? String(described.code || described.type || described.status || described.reason || '').slice(0, 120) || null
+    : null
   return {
     at: entry.at,
     upstream: entry.upstream ?? null,
@@ -190,6 +208,7 @@ export function panelLogEntry(entry) {
     stream: entry.stream ?? null,
     failedOver: entry.failedOver === true,
     errorCode: entry.errorCode ?? null,
+    upstreamCode,
     policyId: entry.policyId ?? null,
     status: Number(entry.status ?? 0),
     latencyMs: entry.latencyMs ?? null,
@@ -199,7 +218,10 @@ export function panelLogEntry(entry) {
           provider: f.provider,
           model: f.model,
           status: f.status,
-          error: typeof f.error === 'string' ? f.error.slice(0, 200) : undefined
+          error: typeof f.error === 'string' ? f.error.slice(0, 200) : undefined,
+          code: typeof f.code === 'string' ? f.code.slice(0, 80) : undefined,
+          credential: typeof f.credential === 'string' ? f.credential.slice(0, 80) : undefined,
+          retryAfter: typeof f.retryAfter === 'string' ? f.retryAfter.slice(0, 40) : undefined
         }))
       : undefined,
     delaysMs: entry.delaysMs,
@@ -1437,6 +1459,9 @@ export default async function activate(orca) {
     if (session.profileDir) removeProfileSafely(session.profileDir)
   }
   const ensureWebChatKey = async (name, secretKey) => {
+    // Re-authenticating (capture or paste) replaces the credential, so any mark
+    // from the previous one — usually `auth` — has to go with it.
+    sidecar?.clearKeyBlock?.(name, secretKey)
     const next = structuredClone(config)
     const t = next.providers.find((item) => item.name === name)
     if (!t) return
@@ -1790,6 +1815,9 @@ export default async function activate(orca) {
       throw error
     }
     await orca.secrets.set(secretKey, value)
+    // A new value for the same secret name is a new credential; an old verdict
+    // about the previous one must not outlive it.
+    sidecar?.clearKeyBlock?.(name, secretKey)
     const next = structuredClone(config)
     const target = next.providers.find((item) => item.name === name)
     target.keys = target.keys ?? []
@@ -1954,10 +1982,8 @@ export default async function activate(orca) {
     // or the window has headroom again, the mark has done its job.
     for (const result of results) {
       for (const key of result?.keys ?? []) {
-        const meters = (key.meters ?? []).filter((meter) => meter.kind === 'quota' || meter.kind === 'balance')
-        if (!meters.length) continue
-        const stillEmpty = meters.some((meter) => meter.remaining != null && Number(meter.remaining) <= 0)
-        if (!stillEmpty) sidecar?.clearKeyBlock?.(result.provider, key.secretKey)
+        // Only positive evidence clears a mark.
+        if (usageShowsHeadroom(key.meters)) sidecar?.clearKeyBlock?.(result.provider, key.secretKey)
       }
     }
     return { providers: results }

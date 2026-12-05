@@ -15,7 +15,8 @@ import {
   modelsDevIndex,
   modelsDevLimits,
   modelsDevWindowsForConfig,
-  restoreCodexGlobal
+  restoreCodexGlobal,
+  usageShowsHeadroom
 } from '../worker/main.mjs'
 import {
   DEFAULT_CONFIG,
@@ -2288,7 +2289,9 @@ test('classifyKeyFailure reads quota, window, auth and unknown failures apart', 
     classifyKeyFailure({ status: 429, type: 'rate_limit_error', reason: 'enforced_spend_limit_reached', now }),
     { reason: 'quota', code: 'rate_limit_error', until: now + 30 * 60_000 }
   )
-  assert.equal(classifyKeyFailure({ status: 429, code: 'Throttling.AllocationQuota', now }).reason, 'quota')
+  // DashScope's AllocationQuota is documented as both a purchased-quota and a
+  // per-minute limit, so it is deliberately not treated as a spent balance.
+  assert.equal(classifyKeyFailure({ status: 429, code: 'Throttling.AllocationQuota', now }), null)
   // A rolling limit with a stated reset is a window, not a spent balance.
   assert.deepEqual(
     classifyKeyFailure({ status: 429, code: 'Throttling.RateQuota', retryAfter: '20', now }),
@@ -2297,6 +2300,11 @@ test('classifyKeyFailure reads quota, window, auth and unknown failures apart', 
   assert.deepEqual(
     classifyKeyFailure({ status: 429, resets: ['6m0s'], now }),
     { reason: 'window', code: '', until: now + 360_000 }
+  )
+  // An explicit Retry-After outranks a per-counter reset header.
+  assert.deepEqual(
+    classifyKeyFailure({ status: 429, retryAfter: '20', resets: ['1s'], now }),
+    { reason: 'window', code: '', until: now + 20_000 }
   )
   assert.equal(classifyKeyFailure({ status: 402, now }).reason, 'quota')
   assert.deepEqual(
@@ -2913,6 +2921,116 @@ test('every key marked exhausted answers 429 with the earliest reset and no upst
   )
 })
 
+test('a later target that fails does not inherit the previous target exhaustion', async () => {
+  const config = normalizeConfig({
+    version: 4,
+    providers: [
+      { name: 'a', baseUrl: 'https://a.test/v1', protocols: ['openai'], models: [{ id: 'm' }], keys: [{ id: 'k1', secretKey: 'a-1', enabled: true }] },
+      { name: 'b', baseUrl: 'https://b.test/v1', protocols: ['openai'], models: [{ id: 'm' }], keys: [{ id: 'k1', secretKey: 'b-1', enabled: true }] }
+    ],
+    routes: [{ name: 'r', targets: [{ provider: 'a', model: 'm' }, { provider: 'b', model: 'm' }], strategy: 'ordered', retries: 0 }],
+    retries: 0,
+    aliases: {},
+    clientKeys: []
+  })
+  let calls = 0
+  await withSidecar(
+    config,
+    async (url) => {
+      calls++
+      if (String(url).includes('a.test')) {
+        return new Response(JSON.stringify({ error: { code: 'invalid_api_key' } }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+      throw Object.assign(new Error('dns nope'), { name: 'TypeError', code: 'ENOTFOUND' })
+    },
+    async (base) => {
+      const send = () => fetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'r', messages: [] })
+      })
+      // First request: a's 401 marks its key and is passed through.
+      assert.equal((await send()).status, 401)
+      // Second request: a is marked (no upstream call), b fails on the network.
+      const second = await send()
+      assert.equal(second.status, 502, 'a network failure is not a credential verdict')
+      assert.doesNotMatch(await second.text(), /all_keys_exhausted/)
+      assert.equal(calls, 3, 'a, b, then b again; the marked key is never re-called')
+    },
+    { 'a-1': 'sk-a', 'b-1': 'sk-b' }
+  )
+})
+
+test('switching to another key does not wait out the Retry-After of the first', async () => {
+  const config = pooledConfig([
+    { id: 'first', secretKey: 'deepseek-key-1', enabled: true },
+    { id: 'second', secretKey: 'deepseek-key-2', enabled: true }
+  ])
+  config.retries = 1
+  let calls = 0
+  const started = Date.now()
+  await withSidecar(
+    config,
+    async () => {
+      calls++
+      if (calls === 1) {
+        return new Response(JSON.stringify({ error: { code: 'insufficient_quota' } }), {
+          status: 429,
+          headers: { 'content-type': 'application/json', 'retry-after': '5' }
+        })
+      }
+      return new Response(JSON.stringify({ id: 'r', choices: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    },
+    async (base) => {
+      assert.equal((await proxy(base)).status, 200)
+      assert.equal(calls, 2)
+      assert.ok(Date.now() - started < 2000, 'the next credential is tried immediately')
+    },
+    { 'deepseek-key-1': 'sk-first', 'deepseek-key-2': 'sk-second' }
+  )
+})
+
+test('a rejected key says to re-authenticate instead of claiming a reset', async () => {
+  const config = pooledConfig([{ id: 'only', secretKey: 'deepseek-key-1', enabled: true }])
+  config.retries = 0
+  await withSidecar(
+    config,
+    async () => new Response(JSON.stringify({ error: { code: 'invalid_api_key', message: 'no' } }), {
+      status: 401,
+      headers: { 'content-type': 'application/json' }
+    }),
+    async (base) => {
+      assert.equal((await proxy(base)).status, 401)
+      const blocked = await proxy(base)
+      assert.equal(blocked.status, 429)
+      assert.equal(blocked.headers.get('retry-after'), null, 'a rejected key has no reset time')
+      const body = await blocked.json()
+      assert.match(body.error.message, /edit or re-authenticate/)
+      assert.doesNotMatch(body.error.message, /resets/)
+    },
+    { 'deepseek-key-1': 'sk-first' }
+  )
+})
+
+test('usageShowsHeadroom only clears on positive evidence', () => {
+  assert.equal(usageShowsHeadroom([{ kind: 'balance', remaining: 5 }]), true)
+  assert.equal(usageShowsHeadroom([{ kind: 'balance', remaining: 0 }]), false)
+  // limit + used but no remaining still proves a spent balance.
+  assert.equal(usageShowsHeadroom([{ kind: 'balance', limit: 10, used: 10 }]), false)
+  assert.equal(usageShowsHeadroom([{ kind: 'balance', limit: 10, used: 4 }]), true)
+  // A meter with no numbers at all is not evidence of anything.
+  assert.equal(usageShowsHeadroom([{ kind: 'balance', label: 'Balance' }]), false)
+  // One spent meter keeps the key out even if another has headroom.
+  assert.equal(usageShowsHeadroom([{ kind: 'quota', remaining: 10 }, { kind: 'quota', remaining: 0 }]), false)
+  assert.equal(usageShowsHeadroom([{ kind: 'tokens', remaining: 10 }]), false)
+})
+
 test('key blocks survive a runtime snapshot and drop expired ones on restore', async () => {
   const config = pooledConfig([
     { id: 'first', secretKey: 'deepseek-key-1', enabled: true },
@@ -2967,6 +3085,30 @@ test('key blocks survive a runtime snapshot and drop expired ones on restore', a
     }
   })
   assert.deepEqual(stale.keyBlocks(), [])
+  // A corrupt expiry is a broken snapshot, not a permanent verdict.
+  const corrupt = createSidecar({
+    getConfig: () => config,
+    getSecret: () => 'sk-first',
+    fetchImpl: async () => new Response('{}'),
+    onLog: () => {},
+    initialState: {
+      ...snapshot,
+      keyBlocks: [['deepseek-key-1', { reason: 'auth', code: 'x', until: 'soon' }]]
+    }
+  })
+  assert.deepEqual(corrupt.keyBlocks(), [])
+  // An auth mark (until: null) is legitimate and must survive.
+  const authOnly = createSidecar({
+    getConfig: () => config,
+    getSecret: () => 'sk-first',
+    fetchImpl: async () => new Response('{}'),
+    onLog: () => {},
+    initialState: {
+      ...snapshot,
+      keyBlocks: [['deepseek-key-1', { reason: 'auth', code: 'invalid_api_key', until: null }]]
+    }
+  })
+  assert.equal(authOnly.keyBlocks()[0].reason, 'auth')
 })
 
 test('multi-key all 429 returns the last upstream response verbatim', async () => {

@@ -3164,6 +3164,9 @@ function logStatusTone(entry: LogEntry): Tone {
 function logStatusLabel(entry: LogEntry) {
   if (entry.status < 400) return 'Success'
   if (entry.errorCode) return entry.errorCode.replaceAll('_', ' ')
+  // Without a router code the provider's own reason is the useful label; a
+  // bare "HTTP 429" hides whether it was a throttle or an empty balance.
+  if (entry.upstreamCode) return entry.upstreamCode
   return `HTTP ${entry.status}`
 }
 
@@ -3171,7 +3174,7 @@ function logSearchText(entry: LogEntry) {
   return [
     entry.route, entry.requestModel, entry.resolvedModel, entry.model,
     entry.resolvedProvider, entry.upstream, entry.credential,
-    entry.protocol, entry.errorCode, entry.error, entry.policyId,
+    entry.protocol, entry.errorCode, entry.upstreamCode, entry.error, entry.policyId,
     entry.status ? String(entry.status) : null
   ].filter(Boolean).join(' ').toLowerCase()
 }

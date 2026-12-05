@@ -74,7 +74,9 @@ function contextSuffix() {
 }
 
 const asObject = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : null)
-const asText = (value) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 120) : '')
+// Collapse whitespace: these values are spliced into a single log line, and a
+// crafted error body must not be able to forge a second line.
+const asText = (value) => (typeof value === 'string' && value.trim() ? value.replace(/\s+/g, ' ').trim().slice(0, 120) : '')
 
 // Every provider buries the machine-readable reason somewhere else:
 //   OpenAI      { error: { type: 'insufficient_quota', code: 'insufficient_quota' } }
@@ -121,7 +123,7 @@ export function pickRateLimitHeaders(headers, { max = 8 } = {}) {
     if (count >= max) break
     const value = headers.get(name)
     if (value == null || value === '') continue
-    picked[name] = String(value).slice(0, 64)
+    picked[name] = String(value).replace(/\s+/g, ' ').trim().slice(0, 64)
     count += 1
   }
   return picked
@@ -356,7 +358,8 @@ export function createFailureLogger({
       .join(' ')
     const limits = Object.entries(entry?.upstreamRateHeaders ?? {})
       .filter(([name]) => name !== 'retry-after')
-      .map(([name, value]) => `${name}=${value}`)
+      // Sanitize here too: this line must stay one line whatever the source.
+      .map(([name, value]) => `${name}=${String(value).replace(/\s+/g, ' ').slice(0, 64)}`)
       .join(' ')
     const gap = suppressed ? ` (+${suppressed} similar suppressed)` : ''
     const excerpt = summarizeBody(entry?.responseBody)
