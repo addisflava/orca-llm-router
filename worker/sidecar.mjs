@@ -4903,7 +4903,11 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
       if (upstreamRes.status < 400) return
       if (!entry.upstreamError) entry.upstreamError = describeUpstreamError(raw)
       if (!entry.upstreamRateHeaders) entry.upstreamRateHeaders = pickRateLimitHeaders(upstreamRes.headers)
-      if (!entry.keyBlock) entry.keyBlock = markKeyFromFailure(key, upstreamRes.status, upstreamRes.headers, entry.upstreamError ?? describeUpstreamError(raw) ?? {})
+      // Only the statuses that can carry a verdict are worth parsing, and the
+      // mark itself lives in `keyBlocks`; nothing reads it back off the record.
+      if (KEY_VERDICT_STATUSES.has(upstreamRes.status)) {
+        markKeyFromFailure(key, upstreamRes.status, upstreamRes.headers, entry.upstreamError ?? describeUpstreamError(raw) ?? {})
+      }
     }
 
     // Non-chat passthrough: stream bytes without translation/usage parsing.
