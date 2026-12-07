@@ -4563,10 +4563,11 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
             // Keep the buffered body available to the normal response path.
             upstreamRes = new Response(bodyText, { status, headers: upstreamRes.headers })
             const block = markKeyFromFailure(key, status, upstreamRes.headers, bodyText)
-            // An invalid credential rotates straight away. A 429 rotates only
-            // when the provider said this credential is unusable for a while;
-            // a plain throttle is the agent's to retry, not ours to mask.
-            const keyUnusable = status !== 429 || Boolean(block)
+            // Rotate for a 401 even without a verdict (a rejected credential is
+            // worth one more key), and for anything the classifier marked. A
+            // plain 429, and a 403, stay put: the first is the agent's to
+            // retry, the second can be a model or region permission.
+            const keyUnusable = Boolean(block) || status === 401
             const identity = keyIdentity(key)
             const triedAfter = triedKeys.size + (triedKeys.has(identity) ? 0 : 1)
             if (keyUnusable && moreAttemptsHere && enabledKeyCount > triedAfter) {
@@ -4768,8 +4769,9 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
         compression: compressionInfo,
         relay: relayUsed ? relayInfo : null,
         cache: null,
-        errorCode: 'upstream_passthrough',
-        error: 'all keys were tried; returning the last upstream response',
+        // No router-owned code here: the panel label should fall through to the
+        // provider's own reason, which is the whole point of this log line.
+        error: 'returning the last upstream response',
         requestBody: routedBody,
         requestHeaders: redactValue(req.headers),
         responseBody: lastUpstream.body,

@@ -16,6 +16,7 @@ import {
   modelsDevLimits,
   modelsDevWindowsForConfig,
   restoreCodexGlobal,
+  usageMayClearMark,
   usageShowsHeadroom
 } from '../worker/main.mjs'
 import {
@@ -2313,6 +2314,12 @@ test('classifyKeyFailure reads quota, window, auth and unknown failures apart', 
     { reason: 'window', code: '', until: now + 20_000 }
   )
   assert.equal(classifyKeyFailure({ status: 402, now }).reason, 'quota')
+  // A 5xx that merely relays a quota error must not hide a working key, and a
+  // 400/403 that mentions quota is not a balance verdict either.
+  assert.equal(classifyKeyFailure({ status: 502, code: 'insufficient_quota', now }), null)
+  assert.equal(classifyKeyFailure({ status: 500, code: 'spend_limit_exceeded', now }), null)
+  assert.equal(classifyKeyFailure({ status: 400, code: 'quota_exceeded', now }), null)
+  assert.equal(classifyKeyFailure({ status: 403, code: 'insufficient_quota', now }), null)
   assert.deepEqual(
     classifyKeyFailure({ status: 401, code: 'invalid_api_key', now }),
     { reason: 'auth', code: 'invalid_api_key', until: null }
@@ -3033,6 +3040,56 @@ test('a route returns an exhausted balance immediately, not after a retry delay'
   )
 })
 
+test('a 5xx that relays a quota body does not hide the key', async () => {
+  const config = pooledConfig([{ id: 'only', secretKey: 'deepseek-key-1', enabled: true }])
+  config.retries = 0
+  let calls = 0
+  await withSidecar(
+    config,
+    async () => {
+      calls++
+      return new Response(JSON.stringify({ error: { type: 'insufficient_quota', message: 'quota' } }), {
+        status: 502,
+        headers: { 'content-type': 'application/json' }
+      })
+    },
+    async (base, sidecar) => {
+      assert.equal((await proxy(base)).status, 502)
+      assert.deepEqual(sidecar.keyBlocks(), [], 'a relayed body is not a verdict about the credential')
+      assert.equal((await proxy(base)).status, 502)
+      assert.equal(calls, 2, 'the next request still reaches upstream instead of a synthesized 429')
+    },
+    { 'deepseek-key-1': 'sk-first' }
+  )
+})
+
+test('a 403 is forwarded instead of burning one call per key', async () => {
+  const config = pooledConfig([
+    { id: 'k1', secretKey: 'deepseek-key-1', enabled: true },
+    { id: 'k2', secretKey: 'deepseek-key-2', enabled: true },
+    { id: 'k3', secretKey: 'deepseek-key-3', enabled: true }
+  ])
+  config.retries = 2
+  let calls = 0
+  await withSidecar(
+    config,
+    async () => {
+      calls++
+      return new Response(JSON.stringify({ error: { code: 'permission_denied', message: 'model not enabled for this region' } }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' }
+      })
+    },
+    async (base, sidecar) => {
+      const res = await proxy(base)
+      assert.equal(res.status, 403)
+      assert.equal(calls, 1, 'a permission error is not a reason to try every credential')
+      assert.deepEqual(sidecar.keyBlocks(), [])
+    },
+    { 'deepseek-key-1': 'a', 'deepseek-key-2': 'b', 'deepseek-key-3': 'c' }
+  )
+})
+
 test('a route fails over on 429 without waiting it out or rotating keys', async () => {
   const build = () => normalizeConfig({
     version: 4,
@@ -3176,7 +3233,8 @@ test('the last-upstream path counts the failover it stands for', async () => {
     await sidecar.stop()
   }
   assert.equal(emitted.length, 1)
-  assert.equal(emitted[0].errorCode, 'upstream_passthrough')
+  assert.equal(emitted[0].errorCode, undefined, 'no router code, so the panel can show the provider reason')
+  assert.equal(emitted[0].upstreamError?.code, 'insufficient_quota')
   assert.equal(sidecar.stats.routeFailovers.r, 1, 'a request answered from the reserve is still a failover')
   assert.equal(sidecar.stats.routeRequests.r, 1)
 })
@@ -3324,6 +3382,16 @@ test('a rejected key says to re-authenticate instead of claiming a reset', async
     },
     { 'deepseek-key-1': 'sk-first' }
   )
+})
+
+test('usageMayClearMark leaves a rejected credential alone', () => {
+  const headroom = [{ kind: 'balance', remaining: 5 }]
+  assert.equal(usageMayClearMark({ reason: 'quota' }, headroom), true)
+  assert.equal(usageMayClearMark({ reason: 'window' }, headroom), true)
+  // A positive balance says nothing about a revoked key.
+  assert.equal(usageMayClearMark({ reason: 'auth' }, headroom), false)
+  assert.equal(usageMayClearMark(undefined, headroom), false)
+  assert.equal(usageMayClearMark({ reason: 'quota' }, [{ kind: 'balance', remaining: 0 }]), false)
 })
 
 test('usageShowsHeadroom only clears on positive evidence', () => {

@@ -186,6 +186,15 @@ export function usageShowsHeadroom(meters = []) {
   return headroom && !spent
 }
 
+// A balance meter says how much money is left, not whether the credential is
+// still accepted. An `auth` mark therefore ignores it: a revoked key with a
+// positive balance would otherwise be un-marked on every poll and cost one more
+// 401 per cycle.
+export function usageMayClearMark(block, meters = []) {
+  if (!block || block.reason === 'auth') return false
+  return usageShowsHeadroom(meters)
+}
+
 export function panelLogEntry(entry) {
   if (!entry) return null
   const described = entry.upstreamError ?? null
@@ -1983,10 +1992,13 @@ export default async function activate(orca) {
     }))
     // A provider-reported meter is fresher than a lease: if it says the balance
     // or the window has headroom again, the mark has done its job.
+    const blocked = new Map((sidecar?.keyBlocks?.() ?? []).map((block) => [block.credential, block]))
     for (const result of results) {
       for (const key of result?.keys ?? []) {
         // Only positive evidence clears a mark.
-        if (usageShowsHeadroom(key.meters)) sidecar?.clearKeyBlock?.(result.provider, key.secretKey)
+        if (usageMayClearMark(blocked.get(key.secretKey), key.meters)) {
+          sidecar?.clearKeyBlock?.(result.provider, key.secretKey)
+        }
       }
     }
     return { providers: results }

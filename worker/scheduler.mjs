@@ -239,7 +239,12 @@ export function classifyKeyFailure({
     .filter((value) => value > 0)
     .sort((a, b) => a - b)[0] ?? 0
   const statedReset = retryAfterDelay || resetAt
-  if (Number(status) === 402 || QUOTA_ERROR_PATTERN.test(described)) {
+  // A spent balance is only a verdict on 402 (payment required) and 429. A 5xx
+  // whose body happens to quote an old quota error does not say the credential
+  // is out — a gateway or load balancer can relay that text — and treating it
+  // as one would hide a working key for the whole lease.
+  const quotaStatus = Number(status) === 402 || Number(status) === 429
+  if (quotaStatus && (Number(status) === 402 || QUOTA_ERROR_PATTERN.test(described))) {
     return { reason: 'quota', code: String(code || type || ''), until: now + (statedReset || leaseMs) }
   }
   // 401 only: some gateways answer with nothing but `{"error":{"message":
