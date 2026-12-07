@@ -28,7 +28,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
-import { createSchedulerState, classifyKeyFailure, normalizeCircuitBreaker, normalizeProviderHealth, normalizeScheduler, rankProviderTargets, retryAfterMs, selectScheduledKey } from './scheduler.mjs'
+import { createSchedulerState, classifyKeyFailure, looksLikeCredentialRejection, normalizeCircuitBreaker, normalizeProviderHealth, normalizeScheduler, rankProviderTargets, retryAfterMs, selectScheduledKey } from './scheduler.mjs'
 import { COMPRESSION_MODES, bodyCharLength, compressChatBody, normalizeCompression, normalizeContextRelay, relayChatBody } from './transforms.mjs'
 import { canonicalCacheKey, createResponseCache, extractPromptText, normalizeResponseCache, semanticParamsKey, shouldCacheRequest, stableStringify } from './cache.mjs'
 import { SAMPLE_VPN_SERVER, createProxyFetch, findVpnServer, normalizeVpnServers } from './proxy.mjs'
@@ -57,7 +57,7 @@ const PROVIDER_FAILURE_STATUSES = new Set([408, 409, 500, 502, 503, 504])
 // Statuses whose error body may carry a verdict about the credential itself.
 // The body decides whether another key is worth trying; the status alone does
 // not (a 429 can be a one-minute throttle or a spent balance).
-const KEY_VERDICT_STATUSES = new Set([401, 403, 429])
+const KEY_VERDICT_STATUSES = new Set([401, 402, 403, 429])
 const MAX_KEY_ATTEMPTS = 8
 const KEY_LIMIT_WINDOWS = [
   ['rpm', 60_000, 'requests'], ['rph', 3_600_000, 'requests'], ['rpd', 86_400_000, 'requests'],
@@ -3461,10 +3461,9 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
     ['anthropic-ratelimit-requests-remaining', 'anthropic-ratelimit-requests-reset'],
     ['anthropic-ratelimit-tokens-remaining', 'anthropic-ratelimit-tokens-reset']
   ]
-  const markKeyFromFailure = (key, status, headers, bodyText) => {
+  const markKeyFromFailure = (key, status, headers, described = {}) => {
     const id = keyIdentity(key)
     if (!id) return null
-    const described = describeUpstreamError(bodyText) ?? {}
     const spent = []
     const all = []
     let sawRemaining = false
@@ -4562,12 +4561,16 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
             bodyText = await upstreamRes.text().catch(() => '')
             // Keep the buffered body available to the normal response path.
             upstreamRes = new Response(bodyText, { status, headers: upstreamRes.headers })
-            const block = markKeyFromFailure(key, status, upstreamRes.headers, bodyText)
+            const described = describeUpstreamError(bodyText) ?? {}
+            const block = markKeyFromFailure(key, status, upstreamRes.headers, described)
             // Rotate for a 401 even without a verdict (a rejected credential is
             // worth one more key), and for anything the classifier marked. A
-            // plain 429, and a 403, stay put: the first is the agent's to
-            // retry, the second can be a model or region permission.
-            const keyUnusable = Boolean(block) || status === 401
+            // plain 429 stays put — that is the agent's to retry. A 403 only
+            // rotates when its own words say the credential was rejected;
+            // "permission denied" for a model or region must not burn the pool,
+            // and it never writes a mark either way.
+            const rejectedCredential = status === 403 && looksLikeCredentialRejection(described)
+            const keyUnusable = Boolean(block) || status === 401 || rejectedCredential
             const identity = keyIdentity(key)
             const triedAfter = triedKeys.size + (triedKeys.has(identity) ? 0 : 1)
             if (keyUnusable && moreAttemptsHere && enabledKeyCount > triedAfter) {
@@ -4900,7 +4903,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
       if (upstreamRes.status < 400) return
       if (!entry.upstreamError) entry.upstreamError = describeUpstreamError(raw)
       if (!entry.upstreamRateHeaders) entry.upstreamRateHeaders = pickRateLimitHeaders(upstreamRes.headers)
-      if (!entry.keyBlock) entry.keyBlock = markKeyFromFailure(key, upstreamRes.status, upstreamRes.headers, raw)
+      if (!entry.keyBlock) entry.keyBlock = markKeyFromFailure(key, upstreamRes.status, upstreamRes.headers, entry.upstreamError ?? describeUpstreamError(raw) ?? {})
     }
 
     // Non-chat passthrough: stream bytes without translation/usage parsing.

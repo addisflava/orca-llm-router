@@ -214,7 +214,21 @@ export function resetHeaderMs(value, timestamp = Date.now()) {
 // both as a purchased-quota limit and as a per-minute consumption limit, so it
 // stays a plain 429 (forwarded, remembered as nothing) until the body is clear.
 const QUOTA_ERROR_PATTERN = /insufficient_quota|credit_balance_exhausted|insufficient_balance|quota_exceeded|spend_limit|spend_cap|billing_hard_limit|budget_exceeded|payment_required/i
-const AUTH_ERROR_PATTERN = /invalid.*(api.?key|token|credential)|authentication_error|unauthorized/i
+// Providers word a rejected credential differently: `invalid_api_key`,
+// `API_KEY_INVALID`, "Invalid API key provided", and Gemini's "API key not
+// valid. Please pass a valid API key." Pair the subject with the verdict in
+// either order so all of those match without catching "permission denied".
+const AUTH_SUBJECT = '(?:api[\\s_-]?key|token|credential|secret)'
+const AUTH_VERDICT = '(?:invalid|not\\s+valid|incorrect|expired|revoked|disabled)'
+export const AUTH_ERROR_PATTERN = new RegExp(
+  `${AUTH_SUBJECT}.{0,40}?${AUTH_VERDICT}|${AUTH_VERDICT}.{0,40}?${AUTH_SUBJECT}|authentication_error|unauthorized`,
+  'is'
+)
+/** True when a provider's own words say the credential was rejected. */
+export function looksLikeCredentialRejection({ code = '', type = '', reason = '', message = '' } = {}) {
+  const described = `${code} ${type} ${reason}`
+  return AUTH_ERROR_PATTERN.test(described) || AUTH_ERROR_PATTERN.test(message)
+}
 export const KEY_BLOCK_LEASE_MS = 30 * 60_000
 
 export function classifyKeyFailure({
@@ -250,7 +264,7 @@ export function classifyKeyFailure({
   // 401 only: some gateways answer with nothing but `{"error":{"message":
   // "Invalid API key"}}`. That is still a rejected credential. 403 stays out —
   // it can mean a model or region permission, which is not a key verdict.
-  if (Number(status) === 401 && (AUTH_ERROR_PATTERN.test(described) || AUTH_ERROR_PATTERN.test(message))) {
+  if (Number(status) === 401 && looksLikeCredentialRejection({ code, type, reason, message })) {
     return { reason: 'auth', code: String(code || type || ''), until: null }
   }
   if (Number(status) === 429 && statedReset) {

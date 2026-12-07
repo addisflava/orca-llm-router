@@ -192,7 +192,12 @@ export function usageShowsHeadroom(meters = []) {
 // 401 per cycle.
 export function usageMayClearMark(block, meters = []) {
   if (!block || block.reason === 'auth') return false
-  return usageShowsHeadroom(meters)
+  // A balance cannot prove a rolling window has reset, so a `window` mark only
+  // listens to quota meters; a `quota` mark accepts either kind.
+  const relevant = (meters ?? []).filter((meter) => meter && (
+    block.reason === 'quota' ? meter.kind === 'quota' || meter.kind === 'balance' : meter.kind === 'quota'
+  ))
+  return usageShowsHeadroom(relevant)
 }
 
 export function panelLogEntry(entry) {

@@ -2331,6 +2331,12 @@ test('classifyKeyFailure reads quota, window, auth and unknown failures apart', 
   )
   // 403 can mean a model or region permission, so a message there is not a key verdict.
   assert.equal(classifyKeyFailure({ status: 403, message: 'Invalid API key provided', now }), null)
+  assert.equal(classifyKeyFailure({ status: 403, code: 'API_KEY_INVALID', message: 'API key not valid. Please pass a valid API key.', now }), null)
+  // The same Gemini wording on a 401 is a rejected credential.
+  assert.equal(
+    classifyKeyFailure({ status: 401, code: 'API_KEY_INVALID', message: 'API key not valid. Please pass a valid API key.', now }).reason,
+    'auth'
+  )
   // Nothing to act on: forwarded as-is, remembered as nothing.
   assert.equal(classifyKeyFailure({ status: 429, now }), null)
   assert.equal(classifyKeyFailure({ status: 429, code: 'rate_limit_error', now }), null)
@@ -3063,6 +3069,104 @@ test('a 5xx that relays a quota body does not hide the key', async () => {
   )
 })
 
+test('a 403 that names a rejected credential still moves to the next key', async () => {
+  const config = pooledConfig([
+    { id: 'bad', secretKey: 'deepseek-key-1', enabled: true },
+    { id: 'good', secretKey: 'deepseek-key-2', enabled: true }
+  ])
+  config.retries = 1
+  let calls = 0
+  await withSidecar(
+    config,
+    async () => {
+      calls++
+      if (calls === 1) {
+        return new Response(JSON.stringify({ error: { message: 'Invalid API key provided', type: 'permission_error' } }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+      return new Response(JSON.stringify({ id: 'r', choices: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    },
+    async (base, sidecar) => {
+      assert.equal((await proxy(base)).status, 200, 'the second credential serves it')
+      assert.equal(calls, 2)
+      assert.deepEqual(sidecar.keyBlocks(), [], 'a 403 still writes no mark')
+    },
+    { 'deepseek-key-1': 'a', 'deepseek-key-2': 'b' }
+  )
+})
+
+test('a Gemini-style 403 saying the key is not valid rotates too', async () => {
+  const config = pooledConfig([
+    { id: 'bad', secretKey: 'deepseek-key-1', enabled: true },
+    { id: 'good', secretKey: 'deepseek-key-2', enabled: true }
+  ])
+  config.retries = 1
+  const gemini = JSON.stringify({
+    error: {
+      code: 403,
+      message: 'API key not valid. Please pass a valid API key.',
+      status: 'PERMISSION_DENIED',
+      details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'API_KEY_INVALID' }]
+    }
+  })
+  let calls = 0
+  await withSidecar(
+    config,
+    async () => {
+      calls++
+      if (calls === 1) {
+        return new Response(gemini, { status: 403, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ id: 'r', choices: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    },
+    async (base, sidecar) => {
+      assert.equal((await proxy(base)).status, 200)
+      assert.equal(calls, 2)
+      assert.deepEqual(sidecar.keyBlocks(), [])
+    },
+    { 'deepseek-key-1': 'a', 'deepseek-key-2': 'b' }
+  )
+})
+
+test('a 402 payment-required rotates to the next key in the same request', async () => {
+  const config = pooledConfig([
+    { id: 'broke', secretKey: 'deepseek-key-1', enabled: true },
+    { id: 'funded', secretKey: 'deepseek-key-2', enabled: true }
+  ])
+  config.retries = 1
+  let calls = 0
+  await withSidecar(
+    config,
+    async () => {
+      calls++
+      if (calls === 1) {
+        return new Response(JSON.stringify({ error: { message: 'Payment required', code: 'payment_required' } }), {
+          status: 402,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+      return new Response(JSON.stringify({ id: 'r', choices: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    },
+    async (base, sidecar) => {
+      assert.equal((await proxy(base)).status, 200, 'the funded key serves it without a second request')
+      assert.equal(calls, 2)
+      assert.equal(sidecar.keyBlocks()[0].reason, 'quota')
+    },
+    { 'deepseek-key-1': 'a', 'deepseek-key-2': 'b' }
+  )
+})
+
 test('a 403 is forwarded instead of burning one call per key', async () => {
   const config = pooledConfig([
     { id: 'k1', secretKey: 'deepseek-key-1', enabled: true },
@@ -3384,14 +3488,16 @@ test('a rejected key says to re-authenticate instead of claiming a reset', async
   )
 })
 
-test('usageMayClearMark leaves a rejected credential alone', () => {
-  const headroom = [{ kind: 'balance', remaining: 5 }]
-  assert.equal(usageMayClearMark({ reason: 'quota' }, headroom), true)
-  assert.equal(usageMayClearMark({ reason: 'window' }, headroom), true)
-  // A positive balance says nothing about a revoked key.
-  assert.equal(usageMayClearMark({ reason: 'auth' }, headroom), false)
-  assert.equal(usageMayClearMark(undefined, headroom), false)
+test('usageMayClearMark only lifts the mark a meter can speak for', () => {
+  const balance = [{ kind: 'balance', remaining: 5 }]
+  assert.equal(usageMayClearMark({ reason: 'quota' }, balance), true)
   assert.equal(usageMayClearMark({ reason: 'quota' }, [{ kind: 'balance', remaining: 0 }]), false)
+  // A balance says nothing about a rolling window; only a quota meter does.
+  assert.equal(usageMayClearMark({ reason: 'window' }, balance), false)
+  assert.equal(usageMayClearMark({ reason: 'window' }, [{ kind: 'quota', remaining: 40 }]), true)
+  // A positive balance says nothing about a revoked key.
+  assert.equal(usageMayClearMark({ reason: 'auth' }, balance), false)
+  assert.equal(usageMayClearMark(undefined, balance), false)
 })
 
 test('usageShowsHeadroom only clears on positive evidence', () => {
