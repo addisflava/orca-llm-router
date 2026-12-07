@@ -2337,6 +2337,13 @@ test('classifyKeyFailure reads quota, window, auth and unknown failures apart', 
     classifyKeyFailure({ status: 401, code: 'API_KEY_INVALID', message: 'API key not valid. Please pass a valid API key.', now }).reason,
     'auth'
   )
+  assert.equal(classifyKeyFailure({ status: 401, message: 'Your API token has expired', now }).reason, 'auth')
+  // Project- and service-level prose at 401 is not a verdict about the key; a
+  // match here would mean a permanent mark for the whole pool.
+  assert.equal(classifyKeyFailure({ status: 401, message: 'The token exchange failed because the service is disabled', now }), null)
+  assert.equal(classifyKeyFailure({ status: 401, message: 'The Secret Manager API is disabled for this project', now }), null)
+  assert.equal(classifyKeyFailure({ status: 401, message: 'Invalid request: token budget exceeded for this organization', now }), null)
+  assert.equal(classifyKeyFailure({ status: 401, message: 'model not enabled for this region', now }), null)
   // Nothing to act on: forwarded as-is, remembered as nothing.
   assert.equal(classifyKeyFailure({ status: 429, now }), null)
   assert.equal(classifyKeyFailure({ status: 429, code: 'rate_limit_error', now }), null)
@@ -3066,6 +3073,31 @@ test('a 5xx that relays a quota body does not hide the key', async () => {
       assert.equal(calls, 2, 'the next request still reaches upstream instead of a synthesized 429')
     },
     { 'deepseek-key-1': 'sk-first' }
+  )
+})
+
+test('a 401 about a disabled service does not lock the pool', async () => {
+  const config = pooledConfig([
+    { id: 'k1', secretKey: 'deepseek-key-1', enabled: true },
+    { id: 'k2', secretKey: 'deepseek-key-2', enabled: true }
+  ])
+  config.retries = 1
+  let calls = 0
+  const body = JSON.stringify({ error: { code: 401, message: 'The token exchange failed because the service is disabled' } })
+  await withSidecar(
+    config,
+    async () => {
+      calls++
+      return new Response(body, { status: 401, headers: { 'content-type': 'application/json' } })
+    },
+    async (base, sidecar) => {
+      assert.equal((await proxy(base)).status, 401)
+      assert.equal(calls, 2, 'both keys are tried once in the request')
+      assert.deepEqual(sidecar.keyBlocks(), [], 'a service-level 401 is not a credential verdict')
+      assert.equal((await proxy(base)).status, 401)
+      assert.equal(calls, 4, 'the next request reaches upstream instead of all_keys_exhausted')
+    },
+    { 'deepseek-key-1': 'a', 'deepseek-key-2': 'b' }
   )
 })
 

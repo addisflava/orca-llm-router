@@ -215,13 +215,28 @@ export function resetHeaderMs(value, timestamp = Date.now()) {
 // stays a plain 429 (forwarded, remembered as nothing) until the body is clear.
 const QUOTA_ERROR_PATTERN = /insufficient_quota|credit_balance_exhausted|insufficient_balance|quota_exceeded|spend_limit|spend_cap|billing_hard_limit|budget_exceeded|payment_required/i
 // Providers word a rejected credential differently: `invalid_api_key`,
-// `API_KEY_INVALID`, "Invalid API key provided", and Gemini's "API key not
-// valid. Please pass a valid API key." Pair the subject with the verdict in
-// either order so all of those match without catching "permission denied".
-const AUTH_SUBJECT = '(?:api[\\s_-]?key|token|credential|secret)'
-const AUTH_VERDICT = '(?:invalid|not\\s+valid|incorrect|expired|revoked|disabled)'
+// `API_KEY_INVALID`, "Invalid API key provided", "Your API token has expired",
+// and Gemini's "API key not valid. Please pass a valid API key."
+//
+// The subject and the verdict must be adjacent — only a copula may sit between
+// them — because a loose gap turns project- and service-level prose into a
+// permanent auth verdict: "the token exchange failed because the service is
+// disabled", "the Secret Manager API is disabled for this project", "token
+// budget exceeded". Those are 401s that do not mean the credential is dead.
+const AUTH_CREDENTIAL = '(?:api[\\s_-]?key|subscription[\\s_-]?key|credential|secret)'
+const AUTH_TOKEN = 'token'
+const AUTH_VERDICT = '(?:invalid|not[\\s_-]?valid|incorrect|expired|revoked|disabled)'
+const AUTH_COPULA = '(?:(?:is|are|was|were|has|have|been|to|be)\\s+)*'
 export const AUTH_ERROR_PATTERN = new RegExp(
-  `${AUTH_SUBJECT}.{0,40}?${AUTH_VERDICT}|${AUTH_VERDICT}.{0,40}?${AUTH_SUBJECT}|authentication_error|unauthorized`,
+  [
+    `${AUTH_CREDENTIAL}[\\s_-]*${AUTH_COPULA}${AUTH_VERDICT}`,
+    `${AUTH_TOKEN}[\\s_-]*${AUTH_COPULA}${AUTH_VERDICT}`,
+    `${AUTH_VERDICT}[\\s_-]+${AUTH_CREDENTIAL}`,
+    `${AUTH_CREDENTIAL}[_-]+${AUTH_VERDICT}`,
+    `${AUTH_VERDICT}[_-]+(?:${AUTH_CREDENTIAL}|${AUTH_TOKEN})`,
+    'authentication_error',
+    'unauthorized'
+  ].join('|'),
   'is'
 )
 /** True when a provider's own words say the credential was rejected. */

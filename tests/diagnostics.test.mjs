@@ -72,9 +72,16 @@ test('describeActiveHandles counts handles by type', () => {
 
 test('a fast successful fetch stays quiet', async () => {
   const lines = []
+  // A controllable clock: the assertion is about the observer's arithmetic, not
+  // about how busy the machine is when the test runs.
+  let clock = 1000
   const observer = createFetchObserver({
-    fetchImpl: async () => new Response('ok', { status: 200 }),
+    fetchImpl: async () => {
+      clock += 10
+      return new Response('ok', { status: 200 })
+    },
     log: (level, message) => lines.push(`${level} ${message}`),
+    now: () => clock,
     timers: fakeTimers().timers,
     slowAfterMs: 50,
     stallAfterMs: 100
