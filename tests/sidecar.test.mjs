@@ -3033,6 +3033,69 @@ test('a route returns an exhausted balance immediately, not after a retry delay'
   )
 })
 
+test('a route fails over on 429 without waiting it out or rotating keys', async () => {
+  const build = () => normalizeConfig({
+    version: 4,
+    providers: [
+      { name: 'a', baseUrl: 'https://a.test/v1', protocols: ['openai'], models: [{ id: 'm' }], keys: [{ id: 'a1', secretKey: 'a-1', enabled: true }] },
+      { name: 'b', baseUrl: 'https://b.test/v1', protocols: ['openai'], models: [{ id: 'm' }], keys: [{ id: 'b1', secretKey: 'b-1', enabled: true }] }
+    ],
+    routes: [{ name: 'r', targets: [{ provider: 'a', model: 'm' }, { provider: 'b', model: 'm' }], strategy: 'ordered', retries: 2 }],
+    retries: 2,
+    aliases: [],
+    clientKeys: []
+  })
+  const run = async (retryAfter) => {
+    let calls = 0
+    let status = 0
+    let blocks = []
+    let failovers = null
+    const started = Date.now()
+    await withSidecar(
+      build(),
+      async (url) => {
+        calls++
+        if (String(url).includes('a.test')) {
+          return new Response(JSON.stringify({ error: { message: 'slow down' } }), {
+            status: 429,
+            headers: { 'content-type': 'application/json', ...(retryAfter ? { 'retry-after': retryAfter } : {}) }
+          })
+        }
+        return new Response(JSON.stringify({ id: 'r', choices: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      },
+      async (base, sidecar) => {
+        const res = await fetch(`${base}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'r', messages: [] })
+        })
+        status = res.status
+        await res.text()
+        blocks = sidecar.keyBlocks()
+        failovers = sidecar.stats.routeFailovers.r ?? 0
+      },
+      { 'a-1': 'sk-a', 'b-1': 'sk-b' }
+    )
+    return { status, calls, blocks, failovers, elapsed: Date.now() - started }
+  }
+
+  const plain = await run('')
+  assert.equal(plain.status, 200, 'the next target serves it')
+  assert.equal(plain.calls, 2)
+  assert.deepEqual(plain.blocks, [], 'a transient throttle leaves no mark behind')
+  assert.equal(plain.failovers, 1)
+  assert.ok(plain.elapsed < 1000, 'nothing to sleep out')
+
+  const timed = await run('3')
+  assert.equal(timed.status, 200)
+  assert.equal(timed.calls, 2)
+  assert.equal(timed.blocks[0]?.reason, 'window', 'the provider stated a reset, so the key is held')
+  assert.ok(timed.elapsed < 1000, 'a failover never waits out the previous target')
+})
+
 test('a route that tries every key counts one request and one failover', async () => {
   const config = routeConfig([
     { id: 'k1', secretKey: 'p-1', enabled: true },
