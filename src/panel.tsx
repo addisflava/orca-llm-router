@@ -3999,23 +3999,33 @@ function KeyBadges({ usage, quota, onClear }: { usage?: ProviderKeyUsage; quota?
   const limited = usage?.state === 'limited'
   const quotaUnavailable = Boolean(quota) && !keyProviderItems(quota).length
   if (!block && !limited && !quotaUnavailable) return null
+  // The row is narrow, so a held key is one small icon. Hovering (or focusing)
+  // it spells out the reason, the provider's code and the countdown; pressing
+  // it is the "use this key now" escape hatch, e.g. right after a top-up.
+  const blockSummary = block
+    ? [
+        block.reason === 'quota' ? 'Quota exhausted' : block.reason === 'window' ? 'Rate limited' : 'Key rejected',
+        block.code,
+        formatBlockUntil(block.until)
+      ].filter(Boolean).join(' · ')
+    : ''
+  // One framed icon. `outline` draws the neutral border; Orca turns the same
+  // button red only for `tone: "danger"` (it resolves to `destructive-chip`,
+  // which shares the outline's shape), so red means the key needs a person
+  // and a neutral frame means it is waiting out a rolling limit.
+  const blockIcon = !block ? 'error' : block.reason === 'window' ? 'warning' : block.reason === 'auth' ? 'plug' : 'error'
   return (
     <Row gap="xs" align="center" wrap>
       {block ? (
-        <>
-          <Text size="xs" tone={block.reason === 'quota' ? 'danger' : 'warning'}>
-            {block.reason === 'quota' ? 'quota exhausted' : block.reason === 'window' ? 'rate limited' : 'key rejected'}
-            {block.code ? ` · ${block.code}` : ''}
-          </Text>
-          <Text muted size="xs">
-            {formatBlockUntil(block.until)}
-          </Text>
-          {onClear ? (
-            <Button size="xs" variant="ghost" tooltip="Use this key now, for example after a top-up" onPress={onClear}>
-              Clear mark
-            </Button>
-          ) : null}
-        </>
+        <IconButton
+          size="xs"
+          variant="outline"
+          icon={blockIcon}
+          {...(block.reason === 'window' ? {} : { tone: 'danger' })}
+          label={blockSummary}
+          tooltip={onClear ? `${blockSummary} — press to use this key now` : blockSummary}
+          {...(onClear ? { onPress: onClear } : {})}
+        />
       ) : null}
       {limited ? (
         <Text size="xs" tone="danger">

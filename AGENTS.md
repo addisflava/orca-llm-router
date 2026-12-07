@@ -167,6 +167,7 @@ Do not add these unless a task explicitly changes the scope:
 - Key copy, remove, and edit actions live under **Options**. The row itself stays compact.
 - **Edit key** loads the existing secret into a visible editable field. Saving replaces the stored value without deleting the pool entry.
 - Only non-default key priority, weight, and limit metadata is shown in the row.
+- A held key (quota / window / auth mark) is one **framed** icon in the row — `error` for a spent balance, `warning` for a rolling limit, `plug` for a rejected credential — with the reason, the provider's code and the countdown in its tooltip. Pressing it clears the mark: the "use this key now" escape hatch after a top-up. The frame comes from `variant: "outline"`; `tone: "danger"` is added for quota and auth, which Orca resolves to `destructive-chip` (same shape, red border and tint), while a rolling limit keeps the neutral frame because amber is not available.
 - Request logs identify the provider credential used for each request.
 - Route targets are edited with a searchable multi-select with a resolved-order preview. A provider target with a blank model is a warning and blocks saving instead of being dropped silently. Bare model/alias targets remain valid.
 
