@@ -1,7 +1,7 @@
 // Credential scheduling for one provider's key pool.
 //
-// The sidecar computes which keys are currently eligible (enabled, not
-// cooling, within their limits); this module decides which eligible key gets
+// The sidecar computes which keys are currently eligible (enabled, within
+// their limits); this module decides which eligible key gets
 // the next request. Keeping the choice pure makes weighted rotation and
 // priority spillover deterministic and testable without an HTTP server.
 
@@ -16,10 +16,10 @@ export const DEFAULT_SCHEDULER = Object.freeze({
   // headroom. This is a preference, not a hard exclusion.
   utilizationAware: true,
   utilizationThreshold: 0.8,
-  // What to do when every enabled key is cooling or over its configured
+  // What to do when every enabled key is over its configured
   // limit. "error" returns the configured exhausted status.
   allKeysExhausted: 'error',
-  exhaustedStatus: 420,
+  exhaustedStatus: 429,
   // Reuse the credential that served a session or prompt before, so prompt
   // caches stay warm. The sidecar supplies a stable affinity token.
   cacheAffinity: true,
@@ -58,7 +58,10 @@ export function normalizeScheduler(input = {}) {
       ? Math.min(1, Math.max(0, threshold))
       : DEFAULT_SCHEDULER.utilizationThreshold,
     allKeysExhausted: source.allKeysExhausted === 'overflow' ? 'overflow' : 'error',
-    exhaustedStatus: status === 429 ? 429 : 420,
+    // 429 is the agent-friendly default: clients retry it. 420 stays as an
+    // explicit legacy opt-in for callers that distinguish router exhaustion
+    // from an upstream rate limit.
+    exhaustedStatus: status === 420 ? 420 : DEFAULT_SCHEDULER.exhaustedStatus,
     cacheAffinity: source.cacheAffinity !== false,
     cacheAffinityTtlMs: Number.isFinite(affinityTtl)
       ? Math.max(10_000, Math.min(86_400_000, affinityTtl))
@@ -170,14 +173,119 @@ export function createSchedulerState() {
   }
 }
 
-// Parse Retry-After as either delta-seconds or an HTTP date. Used both for the
-// retry sleep and for how long a credential stays cooling.
+// Parse Retry-After as either delta-seconds or an HTTP date. Used for the
+// retry sleep inside one request.
 export function retryAfterMs(value, timestamp = Date.now()) {
   if (value == null || value === '') return 0
   const seconds = Number(value)
   if (Number.isFinite(seconds) && seconds > 0) return Math.round(seconds * 1000)
   const at = Date.parse(String(value))
   return Number.isFinite(at) ? Math.max(0, at - timestamp) : 0
+}
+
+// `Retry-After` is either delta-seconds or an HTTP date. The `x-ratelimit-reset-*`
+// family uses a duration string instead ("20ms", "1s", "6m0s", "1h2m"), which
+// `retryAfterMs` deliberately rejects. Parse it there rather than guessing.
+export function resetHeaderMs(value, timestamp = Date.now()) {
+  if (value == null || value === '') return 0
+  const text = String(value).trim()
+  const parts = text.match(/^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?$/i)
+  if (parts && (parts[1] || parts[2] || parts[3] || parts[4])) {
+    const [, h, m, s, ms] = parts
+    const total = Number(h ?? 0) * 3_600_000 + Number(m ?? 0) * 60_000 + Number(s ?? 0) * 1000 + Number(ms ?? 0)
+    return total > 0 ? Math.round(total) : 0
+  }
+  return retryAfterMs(text, timestamp)
+}
+
+// A key block is the only cross-request memory this router keeps about a
+// credential. It is written only when the provider says the credential itself
+// is unusable for a measurable time, and it expires on its own.
+//
+//   quota  — balance, credit or a spend cap is spent; the provider usually
+//            does not say when it comes back, so fall back to a short lease.
+//   window — a rolling limit with a stated reset (Retry-After, x-ratelimit-reset-*).
+//   auth   — the credential itself is rejected; only editing it can fix that.
+//
+// Anything else (a plain 429 with no code and no reset time, a 5xx, a timeout)
+// returns null: the caller forwards the response and remembers nothing.
+// Only codes that unambiguously mean "this account cannot pay". DashScope's
+// `Throttling.AllocationQuota` is deliberately absent: public docs describe it
+// both as a purchased-quota limit and as a per-minute consumption limit, so it
+// stays a plain 429 (forwarded, remembered as nothing) until the body is clear.
+const QUOTA_ERROR_PATTERN = /insufficient_quota|credit_balance_exhausted|insufficient_balance|quota_exceeded|spend_limit|spend_cap|billing_hard_limit|budget_exceeded|payment_required/i
+// Providers word a rejected credential differently: `invalid_api_key`,
+// `API_KEY_INVALID`, "Invalid API key provided", "Your API token has expired",
+// and Gemini's "API key not valid. Please pass a valid API key."
+//
+// The subject and the verdict must be adjacent — only a copula may sit between
+// them — because a loose gap turns project- and service-level prose into a
+// permanent auth verdict: "the token exchange failed because the service is
+// disabled", "the Secret Manager API is disabled for this project", "token
+// budget exceeded". Those are 401s that do not mean the credential is dead.
+const AUTH_CREDENTIAL = '(?:api[\\s_-]?key|subscription[\\s_-]?key|credential|secret)'
+const AUTH_TOKEN = 'token'
+const AUTH_VERDICT = '(?:invalid|not[\\s_-]?valid|incorrect|expired|revoked|disabled)'
+const AUTH_COPULA = '(?:(?:is|are|was|were|has|have|been|to|be)\\s+)*'
+export const AUTH_ERROR_PATTERN = new RegExp(
+  [
+    `${AUTH_CREDENTIAL}[\\s_-]*${AUTH_COPULA}${AUTH_VERDICT}`,
+    `${AUTH_TOKEN}[\\s_-]*${AUTH_COPULA}${AUTH_VERDICT}`,
+    `${AUTH_VERDICT}[\\s_-]+${AUTH_CREDENTIAL}`,
+    `${AUTH_CREDENTIAL}[_-]+${AUTH_VERDICT}`,
+    `${AUTH_VERDICT}[_-]+(?:${AUTH_CREDENTIAL}|${AUTH_TOKEN})`,
+    'authentication_error',
+    'unauthorized'
+  ].join('|'),
+  'is'
+)
+/** True when a provider's own words say the credential was rejected. */
+export function looksLikeCredentialRejection({ code = '', type = '', reason = '', message = '' } = {}) {
+  const described = `${code} ${type} ${reason}`
+  return AUTH_ERROR_PATTERN.test(described) || AUTH_ERROR_PATTERN.test(message)
+}
+export const KEY_BLOCK_LEASE_MS = 30 * 60_000
+
+export function classifyKeyFailure({
+  status,
+  code = '',
+  type = '',
+  reason = '',
+  message = '',
+  retryAfter = '',
+  resets = [],
+  now = Date.now(),
+  leaseMs = KEY_BLOCK_LEASE_MS
+} = {}) {
+  const described = `${code} ${type} ${reason}`
+  // `Retry-After` is the provider's explicit "do not come back before" and wins
+  // over a per-counter reset header. Among counters, take the earliest reset:
+  // hiding a usable key costs a failed request, while probing one second early
+  // costs one cheap 429.
+  const retryAfterDelay = retryAfterMs(retryAfter, now)
+  const resetAt = resets
+    .map((value) => resetHeaderMs(value, now))
+    .filter((value) => value > 0)
+    .sort((a, b) => a - b)[0] ?? 0
+  const statedReset = retryAfterDelay || resetAt
+  // A spent balance is only a verdict on 402 (payment required) and 429. A 5xx
+  // whose body happens to quote an old quota error does not say the credential
+  // is out — a gateway or load balancer can relay that text — and treating it
+  // as one would hide a working key for the whole lease.
+  const quotaStatus = Number(status) === 402 || Number(status) === 429
+  if (quotaStatus && (Number(status) === 402 || QUOTA_ERROR_PATTERN.test(described))) {
+    return { reason: 'quota', code: String(code || type || ''), until: now + (statedReset || leaseMs) }
+  }
+  // 401 only: some gateways answer with nothing but `{"error":{"message":
+  // "Invalid API key"}}`. That is still a rejected credential. 403 stays out —
+  // it can mean a model or region permission, which is not a key verdict.
+  if (Number(status) === 401 && looksLikeCredentialRejection({ code, type, reason, message })) {
+    return { reason: 'auth', code: String(code || type || ''), until: null }
+  }
+  if (Number(status) === 429 && statedReset) {
+    return { reason: 'window', code: String(code || type || ''), until: now + statedReset }
+  }
+  return null
 }
 
 function clampWeight(value) {

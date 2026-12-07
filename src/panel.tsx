@@ -860,6 +860,22 @@ async function removeProviderKey(providerName: string, secretKey: string) {
   }
 }
 
+async function clearKeyBlock(providerName: string, key: { secretKey?: string; id?: string }) {
+  set(error, '')
+  set(message, '')
+  try {
+    const result = await plugin.request('router.keyBlock.clear', {
+      provider: providerName,
+      secretKey: key.secretKey,
+      id: key.id
+    })
+    if (result.cleared) set(message, `Cleared the mark on ${key.id ?? key.secretKey ?? 'key'}`)
+    await refresh()
+  } catch (cause) {
+    set(error, `Clear mark failed: ${(cause as Error).message}`)
+  }
+}
+
 function startKeyEdit(providerName: string, key: { secretKey?: string; id?: string; priority?: number; weight?: number; limits?: Record<string, unknown> }) {
   const id = key.secretKey || key.id || ''
   set(keyEditFor, `key-edit:${providerName}:${id}`)
@@ -3148,6 +3164,9 @@ function logStatusTone(entry: LogEntry): Tone {
 function logStatusLabel(entry: LogEntry) {
   if (entry.status < 400) return 'Success'
   if (entry.errorCode) return entry.errorCode.replaceAll('_', ' ')
+  // Without a router code the provider's own reason is the useful label; a
+  // bare "HTTP 429" hides whether it was a throttle or an empty balance.
+  if (entry.upstreamCode) return entry.upstreamCode
   return `HTTP ${entry.status}`
 }
 
@@ -3155,7 +3174,7 @@ function logSearchText(entry: LogEntry) {
   return [
     entry.route, entry.requestModel, entry.resolvedModel, entry.model,
     entry.resolvedProvider, entry.upstream, entry.credential,
-    entry.protocol, entry.errorCode, entry.error, entry.policyId,
+    entry.protocol, entry.errorCode, entry.upstreamCode, entry.error, entry.policyId,
     entry.status ? String(entry.status) : null
   ].filter(Boolean).join(' ').toLowerCase()
 }
@@ -3963,17 +3982,50 @@ function keyProviderItems(quota?: KeyProviderUsage) {
     .filter(({ meter, progress }) => progress || meter.limit != null || meter.remaining != null || meter.used != null)
 }
 
-function KeyBadges({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyProviderUsage }) {
-  const cooling = (usage?.cooldownUntil ?? 0) > Date.now()
-  const limited = !cooling && usage?.state === 'limited'
+// A held credential comes back on its own; the badge says when, so nobody has
+// to guess whether it needs a manual clear.
+function formatBlockUntil(until: number | null | undefined) {
+  if (until == null) return 'until the key is edited'
+  const remaining = until - Date.now()
+  if (remaining <= 0) return 'retrying now'
+  if (remaining < 60_000) return `retry in ${Math.ceil(remaining / 1000)}s`
+  if (remaining < 3_600_000) return `retry in ${Math.ceil(remaining / 60_000)}m`
+  if (remaining < 86_400_000) return `retry in ${Math.round(remaining / 3_600_000)}h`
+  return `retry in ${Math.round(remaining / 86_400_000)}d`
+}
+
+function KeyBadges({ usage, quota, onClear }: { usage?: ProviderKeyUsage; quota?: KeyProviderUsage; onClear?: () => void }) {
+  const block = usage?.block
+  const limited = usage?.state === 'limited'
   const quotaUnavailable = Boolean(quota) && !keyProviderItems(quota).length
-  if (!cooling && !limited && !quotaUnavailable) return null
+  if (!block && !limited && !quotaUnavailable) return null
+  // The row is narrow, so a held key is one small icon. Hovering (or focusing)
+  // it spells out the reason, the provider's code and the countdown; pressing
+  // it is the "use this key now" escape hatch, e.g. right after a top-up.
+  const blockSummary = block
+    ? [
+        block.reason === 'quota' ? 'Quota exhausted' : block.reason === 'window' ? 'Rate limited' : 'Key rejected',
+        block.code,
+        formatBlockUntil(block.until)
+      ].filter(Boolean).join(' · ')
+    : ''
+  // One framed icon. `outline` draws the neutral border; Orca turns the same
+  // button red only for `tone: "danger"` (it resolves to `destructive-chip`,
+  // which shares the outline's shape), so red means the key needs a person
+  // and a neutral frame means it is waiting out a rolling limit.
+  const blockIcon = !block ? 'error' : block.reason === 'window' ? 'warning' : block.reason === 'auth' ? 'plug' : 'error'
   return (
     <Row gap="xs" align="center" wrap>
-      {cooling ? (
-        <Text size="xs" tone="warning">
-          cooling
-        </Text>
+      {block ? (
+        <IconButton
+          size="xs"
+          variant="outline"
+          icon={blockIcon}
+          {...(block.reason === 'window' ? {} : { tone: 'danger' })}
+          label={blockSummary}
+          tooltip={onClear ? `${blockSummary} — press to use this key now` : blockSummary}
+          {...(onClear ? { onPress: onClear } : {})}
+        />
       ) : null}
       {limited ? (
         <Text size="xs" tone="danger">
@@ -4526,7 +4578,11 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                           onChange={(checked) => void updateProviderKey(provider.name, key.secretKey, { enabled: checked })}
                         />
                       </Box>
-                      <KeyBadges usage={keyUsageEntry} quota={keyQuotaEntry} />
+                      <KeyBadges
+                        usage={keyUsageEntry}
+                        quota={keyQuotaEntry}
+                        onClear={keyUsageEntry?.block ? () => void clearKeyBlock(provider.name, key) : undefined}
+                      />
                     </Row>
                   </Box>
                   {rateLines.length ? (
@@ -4871,8 +4927,8 @@ function SchedulerSettings() {
           onChange={(checked) => saveScheduler({ priorityTiers: checked })}
         />
         <Text muted size="xs">
-          Lower priority numbers go first. Higher tiers are used only when the preferred tier is cooling, exhausted,
-          or has no headroom left.
+          Lower priority numbers go first. Higher tiers are used only when the preferred tier is exhausted or has no
+          headroom left.
         </Text>
         <Switch
           label="Prefer keys with headroom"
@@ -4904,8 +4960,10 @@ function SchedulerSettings() {
           cooldown.
         </Text>
         <Text muted size="xs">
-          When every key is cooling or over its limit, requests return HTTP 420 with code{' '}
-          <Code>all_keys_exhausted</Code>.
+          When every key is over its limit, requests return HTTP 429 with code{' '}
+          <Code>all_keys_exhausted</Code>. Real upstream responses, including 429 and <Code>Retry-After</Code>, are
+          passed through unchanged; the router keeps no cross-request key cooldowns. The legacy <Code>420</Code> status
+          is only used when <Code>exhaustedStatus: 420</Code> is configured explicitly.
         </Text>
       </Stack>
     </Card>
