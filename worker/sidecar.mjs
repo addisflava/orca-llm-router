@@ -3483,6 +3483,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
       code: described.code ?? '',
       type: described.type ?? '',
       reason: described.reason ?? '',
+      message: described.message ?? '',
       retryAfter: headers?.get?.('retry-after') ?? '',
       resets,
       now: now()
@@ -4494,7 +4495,9 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
           )
           if (forwarded?.error) {
             const errorStatus = forwarded.error.status ?? 502
-            attempts.push(`${attemptKey}#${errorStatus}`)
+            // No upstream call was made, so this is not a hop with a status;
+            // keep `attempts` countable as upstream attempts.
+            attempts.push(`${attemptKey}#${forwarded.error.code === 'all_keys_exhausted' ? 'exhausted' : 'local'}`)
             if (forwarded.error.code === 'all_keys_exhausted') {
               recordProviderOutcome(target.provider, 'neutral', config)
               if (forwarded.error.reason === 'attempted' && lastUpstream) {
@@ -4546,30 +4549,36 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
           const moreAttemptsHere = attempt < targetAttempts - 1
           const moreChain = chainIndex < orderedChain.length - 1
           const upstreamRetryAfter = upstreamRes.headers.get('retry-after')
-          const moreAttempts = moreAttemptsHere || moreChain
           const canFallback = !!chainRoute && DOWNSTREAM_FALLBACK_STATUSES(status)
-          // 5xx/408/409 retry the same target and a route may fail over. A 429
-          // is decided separately: whether another credential is worth trying
-          // depends on what the provider said, so read the body first.
-          let willRetry = moreAttempts && status !== 200
-            && ((RETRYABLE_STATUSES.has(status) && status !== 429) || canFallback)
+          // Retrying the same target is only for transport/server failures.
+          // A 429 is a verdict about a credential, decided below once the body
+          // is read, and "the route has another target" must never turn into
+          // "retry this target with another key".
+          let willRetry = moreAttemptsHere && status !== 200
+            && RETRYABLE_STATUSES.has(status) && status !== 429
           let bodyText = null
           let rotatingKey = false
-          if (moreAttempts && key && KEY_VERDICT_STATUSES.has(status)) {
+          if (key && KEY_VERDICT_STATUSES.has(status)) {
             bodyText = await upstreamRes.text().catch(() => '')
             // Keep the buffered body available to the normal response path.
             upstreamRes = new Response(bodyText, { status, headers: upstreamRes.headers })
             const block = markKeyFromFailure(key, status, upstreamRes.headers, bodyText)
-            triedKeys.add(keyIdentity(key))
             // An invalid credential rotates straight away. A 429 rotates only
             // when the provider said this credential is unusable for a while;
             // a plain throttle is the agent's to retry, not ours to mask.
-            if (enabledKeyCount > triedKeys.size && (status !== 429 || block)) {
+            const keyUnusable = status !== 429 || Boolean(block)
+            const identity = keyIdentity(key)
+            const triedAfter = triedKeys.size + (triedKeys.has(identity) ? 0 : 1)
+            if (keyUnusable && moreAttemptsHere && enabledKeyCount > triedAfter) {
+              triedKeys.add(identity)
               willRetry = true
               rotatingKey = true
             }
           }
-          if (willRetry) {
+          // A route's next target is a different provider; moving to it never
+          // waits out the wait this credential was told about.
+          const willFailover = canFallback && moreChain
+          if (willRetry || willFailover) {
             const failure = `${attemptKey}#${status}`
             attempts.push(failure)
             failures.push({
@@ -4597,7 +4606,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
             }
             lastErrorBody = bodyText
             lastStatus = status
-            if (moreAttemptsHere) {
+            if (willRetry && moreAttemptsHere) {
               // Another credential does not need to wait out the wait this one
               // was told about; only a retry of the same key does.
               const delay = rotatingKey ? 0 : retryDelayMs(upstreamRetryAfter, config.baseDelayMs ?? 200, attempt)
@@ -4729,6 +4738,10 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
     // had no credential left" without adding router-owned fields to the body.
     if (lastUpstream && !allCircuitOpen) forwardLastUpstream = true
     if (forwardLastUpstream && lastUpstream) {
+      // This response stands in for a request that used more than one hop, so
+      // the route's failover count has to move here too — `log()` below only
+      // counts the request itself.
+      if (routeName) stats.routeFailovers[routeName] = (stats.routeFailovers[routeName] ?? 0) + 1
       log({
         upstream: lastUpstream.provider,
         resolvedProvider: lastUpstream.provider,

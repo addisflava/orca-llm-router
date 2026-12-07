@@ -222,6 +222,7 @@ export function classifyKeyFailure({
   code = '',
   type = '',
   reason = '',
+  message = '',
   retryAfter = '',
   resets = [],
   now = Date.now(),
@@ -241,7 +242,10 @@ export function classifyKeyFailure({
   if (Number(status) === 402 || QUOTA_ERROR_PATTERN.test(described)) {
     return { reason: 'quota', code: String(code || type || ''), until: now + (statedReset || leaseMs) }
   }
-  if (Number(status) === 401 && AUTH_ERROR_PATTERN.test(described)) {
+  // 401 only: some gateways answer with nothing but `{"error":{"message":
+  // "Invalid API key"}}`. That is still a rejected credential. 403 stays out —
+  // it can mean a model or region permission, which is not a key verdict.
+  if (Number(status) === 401 && (AUTH_ERROR_PATTERN.test(described) || AUTH_ERROR_PATTERN.test(message))) {
     return { reason: 'auth', code: String(code || type || ''), until: null }
   }
   if (Number(status) === 429 && statedReset) {

@@ -282,7 +282,7 @@ test('the failure logger keeps 429 and legacy 420 with the key and Retry-After',
 test('describeUpstreamError reads the reason from each provider shape', () => {
   assert.deepEqual(
     describeUpstreamError(JSON.stringify({ error: { message: 'You exceeded your current quota', type: 'insufficient_quota', code: 'insufficient_quota' } })),
-    { code: 'insufficient_quota', type: 'insufficient_quota' }
+    { code: 'insufficient_quota', type: 'insufficient_quota', message: 'You exceeded your current quota' }
   )
   assert.deepEqual(
     describeUpstreamError(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', details: { error_code: 'enforced_spend_limit_reached' } } })),
@@ -290,7 +290,7 @@ test('describeUpstreamError reads the reason from each provider shape', () => {
   )
   assert.deepEqual(
     describeUpstreamError(JSON.stringify({ code: 'Throttling.AllocationQuota', message: 'quota exhausted', request_id: 'r1' })),
-    { code: 'Throttling.AllocationQuota' }
+    { code: 'Throttling.AllocationQuota', message: 'quota exhausted' }
   )
   assert.deepEqual(
     describeUpstreamError(JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', details: [{ reason: 'RATE_LIMIT_EXCEEDED' }] } })),
@@ -298,7 +298,9 @@ test('describeUpstreamError reads the reason from each provider shape', () => {
   )
   // Nothing machine-readable: the caller must keep treating it as unknown.
   assert.equal(describeUpstreamError('slow down'), null)
-  assert.equal(describeUpstreamError('{"error":{"message":"nope"}}'), null)
+  // A message-only body has no code, but the classifier needs the text to
+  // recognise a rejected credential.
+  assert.deepEqual(describeUpstreamError('{"error":{"message":"nope"}}'), { message: 'nope' })
   assert.equal(describeUpstreamError(''), null)
   assert.equal(describeUpstreamError(null), null)
 })

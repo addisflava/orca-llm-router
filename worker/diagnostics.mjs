@@ -104,12 +104,18 @@ export function describeUpstreamError(raw) {
   // providers it is an HTTP number that adds nothing to the log line.
   const statusEnum = typeof error?.status === 'string' ? asText(error.status) : ''
   const type = asText(error?.type)
-  if (!code && !type && !statusEnum && !reason) return null
+  // A message is not a machine-readable code, but it is the only thing some
+  // gateways send (`{"error":{"message":"Invalid API key"}}`). Keep it so the
+  // classifier can recognise a rejected credential; the log line still prints
+  // only code/type/status/reason.
+  const message = asText(error?.message) || asText(root.message)
+  if (!code && !type && !statusEnum && !reason && !message) return null
   return {
     ...(code ? { code } : {}),
     ...(type ? { type } : {}),
     ...(statusEnum ? { status: statusEnum } : {}),
-    ...(reason ? { reason } : {})
+    ...(reason ? { reason } : {}),
+    ...(message ? { message } : {})
   }
 }
 

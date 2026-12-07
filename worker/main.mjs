@@ -1887,7 +1887,10 @@ export default async function activate(orca) {
   // Escape hatch for a credential that was topped up outside Orca: the mark is
   // a lease, but the person who paid should not have to wait for it.
   orca.panels.handle('router.keyBlock.clear', async ({ provider: name, secretKey, id }) => {
-    const cleared = sidecar?.clearKeyBlock?.(name, secretKey ?? id) ?? false
+    // The panel sends both. A changed key may no longer answer to its old
+    // secret name, so try each reference before giving up.
+    const clear = (ref) => (ref ? sidecar?.clearKeyBlock?.(name, ref) === true : false)
+    const cleared = clear(secretKey) || clear(id)
     return { ok: true, cleared }
   })
   orca.panels.handle('router.clientKeys.create', async ({ name, expiresAt, limits }) => {

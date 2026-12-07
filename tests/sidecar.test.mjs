@@ -2301,6 +2301,12 @@ test('classifyKeyFailure reads quota, window, auth and unknown failures apart', 
     classifyKeyFailure({ status: 429, resets: ['6m0s'], now }),
     { reason: 'window', code: '', until: now + 360_000 }
   )
+  // Several spent counters: the earliest reset wins. Hiding a usable key costs
+  // a failed request; probing early only costs one cheap 429.
+  assert.deepEqual(
+    classifyKeyFailure({ status: 429, resets: ['1s', '60s'], now }),
+    { reason: 'window', code: '', until: now + 1000 }
+  )
   // An explicit Retry-After outranks a per-counter reset header.
   assert.deepEqual(
     classifyKeyFailure({ status: 429, retryAfter: '20', resets: ['1s'], now }),
@@ -2311,6 +2317,13 @@ test('classifyKeyFailure reads quota, window, auth and unknown failures apart', 
     classifyKeyFailure({ status: 401, code: 'invalid_api_key', now }),
     { reason: 'auth', code: 'invalid_api_key', until: null }
   )
+  // Some gateways answer a 401 with nothing but a message.
+  assert.deepEqual(
+    classifyKeyFailure({ status: 401, message: 'Invalid API key provided', now }),
+    { reason: 'auth', code: '', until: null }
+  )
+  // 403 can mean a model or region permission, so a message there is not a key verdict.
+  assert.equal(classifyKeyFailure({ status: 403, message: 'Invalid API key provided', now }), null)
   // Nothing to act on: forwarded as-is, remembered as nothing.
   assert.equal(classifyKeyFailure({ status: 429, now }), null)
   assert.equal(classifyKeyFailure({ status: 429, code: 'rate_limit_error', now }), null)
@@ -2675,7 +2688,7 @@ test('a forwarded 429 keeps the provider error code in the log and its limit hea
       assert.equal(res.headers.get('retry-after'), '20')
       assert.equal(res.headers.get('x-ratelimit-remaining-requests'), '0')
       const record = sidecar.logs.at(-1)
-      assert.deepEqual(record.upstreamError, { code: 'Throttling.AllocationQuota' })
+      assert.deepEqual(record.upstreamError, { code: 'Throttling.AllocationQuota', message: 'You exceeded your current quota' })
       assert.equal(record.upstreamRateHeaders['x-ratelimit-remaining-requests'], '0')
     },
     { 'deepseek-key-1': 'sk-first' }
@@ -2912,6 +2925,8 @@ test('every key marked exhausted answers 429 with the earliest reset and no upst
       assert.match(body.error.message, /marked unusable until its limit resets/)
       const retryAfter = Number(blocked.headers.get('retry-after'))
       assert.ok(retryAfter > 1700 && retryAfter <= 1800, `the lease is the advertised wait (${retryAfter})`)
+      // No upstream call was made, so the trail must not pretend a hop answered 429.
+      assert.deepEqual(sidecar.logs.at(-1).attempts, ['deepseek/deepseek-chat#exhausted'])
       // Clearing the mark (a top-up) makes the key usable again immediately.
       assert.equal(sidecar.clearKeyBlock('deepseek', 'deepseek-key-1'), true)
       assert.equal((await proxy(base)).status, 429)
@@ -2919,6 +2934,236 @@ test('every key marked exhausted answers 429 with the earliest reset and no upst
     },
     { 'deepseek-key-1': 'sk-first' }
   )
+})
+
+// A route is the failover unit: it may move to another *target*, but never
+// retry the same target with another key, and never wait out a wait that only
+// applied to the credential it just left.
+function routeConfig(keys, retries = 2) {
+  return normalizeConfig({
+    version: 4,
+    providers: [{ name: 'p', baseUrl: 'https://p.test/v1', protocols: ['openai'], models: [{ id: 'm' }], keys }],
+    routes: [{ name: 'r', targets: [{ provider: 'p', model: 'm' }], strategy: 'ordered', retries }],
+    retries,
+    aliases: [],
+    clientKeys: []
+  })
+}
+const routeSend = (base) => fetch(`${base}/v1/chat/completions`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ model: 'r', messages: [] })
+})
+
+test('a route does not rotate to another key on a plain 429', async () => {
+  const config = routeConfig([
+    { id: 'k1', secretKey: 'p-1', enabled: true },
+    { id: 'k2', secretKey: 'p-2', enabled: true }
+  ])
+  let calls = 0
+  await withSidecar(
+    config,
+    async () => {
+      calls++
+      return new Response(JSON.stringify({ error: { message: 'slow down' } }), {
+        status: 429,
+        headers: { 'content-type': 'application/json' }
+      })
+    },
+    async (base, sidecar) => {
+      const started = Date.now()
+      const res = await routeSend(base)
+      assert.equal(res.status, 429)
+      assert.equal(calls, 1, 'a transient throttle is the agent\'s to retry')
+      assert.deepEqual(await res.json(), { error: { message: 'slow down' } })
+      assert.deepEqual(sidecar.keyBlocks(), [])
+      assert.ok(Date.now() - started < 1000, 'no retry delay is paid')
+    },
+    { 'p-1': 'sk-1', 'p-2': 'sk-2' }
+  )
+})
+
+test('a route answers a 429 with Retry-After instead of waiting it out', async () => {
+  const config = routeConfig([{ id: 'k1', secretKey: 'p-1', enabled: true }])
+  let calls = 0
+  await withSidecar(
+    config,
+    async () => {
+      calls++
+      return new Response(JSON.stringify({ error: { message: 'slow down' } }), {
+        status: 429,
+        headers: { 'content-type': 'application/json', 'retry-after': '5' }
+      })
+    },
+    async (base, sidecar) => {
+      const started = Date.now()
+      const res = await routeSend(base)
+      assert.equal(res.status, 429)
+      assert.equal(res.headers.get('retry-after'), '5', 'the provider\'s wait reaches the agent')
+      assert.equal(calls, 1)
+      assert.ok(Date.now() - started < 1000, 'the router does not sleep before answering')
+      assert.equal(sidecar.keyBlocks()[0].reason, 'window')
+    },
+    { 'p-1': 'sk-1' }
+  )
+})
+
+test('a route returns an exhausted balance immediately, not after a retry delay', async () => {
+  const config = routeConfig([{ id: 'k1', secretKey: 'p-1', enabled: true }])
+  let calls = 0
+  await withSidecar(
+    config,
+    async () => {
+      calls++
+      return new Response(JSON.stringify({ error: { code: 'insufficient_quota' } }), {
+        status: 429,
+        headers: { 'content-type': 'application/json', 'retry-after': '5' }
+      })
+    },
+    async (base, sidecar) => {
+      const started = Date.now()
+      const res = await routeSend(base)
+      assert.equal(res.status, 429)
+      assert.deepEqual(await res.json(), { error: { code: 'insufficient_quota' } }, 'the provider body is untouched')
+      assert.equal(calls, 1)
+      assert.ok(Date.now() - started < 1000, 'one key, so nothing to rotate to')
+      assert.equal(sidecar.keyBlocks()[0].reason, 'quota')
+    },
+    { 'p-1': 'sk-1' }
+  )
+})
+
+test('a route that tries every key counts one request and one failover', async () => {
+  const config = routeConfig([
+    { id: 'k1', secretKey: 'p-1', enabled: true },
+    { id: 'k2', secretKey: 'p-2', enabled: true }
+  ])
+  const emitted = []
+  let calls = 0
+  const sidecar = createSidecar({
+    getConfig: () => config,
+    getSecret: (k) => `sk-${k}`,
+    fetchImpl: async () => {
+      calls++
+      return new Response(JSON.stringify({ error: { code: 'insufficient_quota' } }), {
+        status: 429,
+        headers: { 'content-type': 'application/json' }
+      })
+    },
+    onLog: (entry) => emitted.push(entry)
+  })
+  const addr = await sidecar.start('127.0.0.1', 0)
+  try {
+    const res = await fetch(`http://127.0.0.1:${addr.port}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'r', messages: [] })
+    })
+    assert.equal(res.status, 429)
+    assert.equal(calls, 2, 'both keys are tried once')
+  } finally {
+    await sidecar.stop()
+  }
+  assert.equal(emitted.length, 1, 'one HTTP request is one log entry')
+  assert.equal(emitted[0].failedOver, true)
+  assert.equal(sidecar.stats.routeRequests.r, 1)
+  assert.equal(sidecar.stats.routeFailovers.r, 1)
+})
+
+test('the last-upstream path counts the failover it stands for', async () => {
+  // Target a returns a real quota 429 (marks its key), then target b has no
+  // usable credential left, so the request is answered with a's response.
+  // That is a failover even though the normal serve path never runs.
+  const config = normalizeConfig({
+    version: 4,
+    providers: [
+      { name: 'a', baseUrl: 'https://a.test/v1', protocols: ['openai'], models: [{ id: 'm' }], keys: [{ id: 'k1', secretKey: 'a-1', enabled: true }] },
+      { name: 'b', baseUrl: 'https://b.test/v1', protocols: ['openai'], models: [{ id: 'm' }], keys: [{ id: 'k1', secretKey: 'b-1', enabled: true }] }
+    ],
+    routes: [{ name: 'r', targets: [{ provider: 'a', model: 'm' }, { provider: 'b', model: 'm' }], strategy: 'ordered', retries: 0 }],
+    retries: 0,
+    aliases: [],
+    clientKeys: []
+  })
+  const quotaResponse = () => new Response(JSON.stringify({ error: { code: 'insufficient_quota' } }), {
+    status: 429,
+    headers: { 'content-type': 'application/json' }
+  })
+  const emitted = []
+  const sidecar = createSidecar({
+    getConfig: () => config,
+    getSecret: (k) => `sk-${k}`,
+    fetchImpl: async () => quotaResponse(),
+    onLog: (entry) => emitted.push(entry)
+  })
+  const addr = await sidecar.start('127.0.0.1', 0)
+  const send = (model) => fetch(`http://127.0.0.1:${addr.port}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model, messages: [] })
+  })
+  try {
+    // Mark b's key directly so the route finds nothing to try there.
+    assert.equal((await send('b/m')).status, 429)
+    emitted.length = 0
+    const res = await send('r')
+    assert.equal(res.status, 429)
+    assert.deepEqual(await res.json(), { error: { code: 'insufficient_quota' } }, "the agent gets a's real body")
+  } finally {
+    await sidecar.stop()
+  }
+  assert.equal(emitted.length, 1)
+  assert.equal(emitted[0].errorCode, 'upstream_passthrough')
+  assert.equal(sidecar.stats.routeFailovers.r, 1, 'a request answered from the reserve is still a failover')
+  assert.equal(sidecar.stats.routeRequests.r, 1)
+})
+
+test('routing headers stay off a synthesized error unless asked for', async () => {
+  // First request reaches upstream and marks the key; the second is answered
+  // locally, which is the only place the fallback headers are built.
+  const check = async (expose) => {
+    const config = normalizeConfig({
+      version: 4,
+      providers: [{ name: 'p', baseUrl: 'https://p.test/v1', protocols: ['openai'], models: [{ id: 'm' }], keys: [{ id: 'k1', secretKey: 'p-1', enabled: true }] }],
+      routes: [],
+      aliases: [],
+      clientKeys: [],
+      retries: 0,
+      exposeRoutingHeaders: expose
+    })
+    let headers = null
+    let status = 0
+    await withSidecar(
+      config,
+      async () => new Response(JSON.stringify({ error: { code: 'insufficient_quota' } }), {
+        status: 429,
+        headers: { 'content-type': 'application/json' }
+      }),
+      async (base) => {
+        await fetch(`${base}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'p/m', messages: [] })
+        })
+        const res = await fetch(`${base}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'p/m', messages: [] })
+        })
+        status = res.status
+        headers = res.headers
+        await res.text()
+      },
+      { 'p-1': 'sk-1' }
+    )
+    return { status, headers }
+  }
+  const off = await check(false)
+  assert.equal(off.status, 429)
+  assert.equal(off.headers.get('x-router-fallback-failures'), null, 'default keeps the agent response clean')
+  const on = await check(true)
+  assert.equal(on.status, 429)
+  assert.ok(on.headers.get('x-router-fallback-failures'), 'the opt-in restores the diagnostic headers')
 })
 
 test('a later target that fails does not inherit the previous target exhaustion', async () => {
