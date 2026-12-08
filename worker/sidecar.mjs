@@ -5109,18 +5109,26 @@ export async function fetchProviderUsage(provider, { getSecret, fetchImpl, secre
         const rawUnit = typeof meter.unit === 'string' && meter.unit.startsWith('$.')
           ? jsonPathValue(meter.unit, payload)
           : meter.unit
+        // Only set the keys that resolved: Orca validates panel handler results
+        // with z.json(), which rejects objects carrying an `undefined` value, so
+        // an unset window/resetAt/limit/used/remaining must be omitted, not
+        // assigned as undefined.
+        const limit = evalMeterExpression(meter.limit, payload)
+        const used = evalMeterExpression(meter.used, payload)
+        let remaining = evalMeterExpression(meter.remaining, payload)
+        if (remaining == null && limit != null && used != null) remaining = limit - used
+        const resetAt = typeof meter.resetAt === 'string' ? jsonPathValue(meter.resetAt, payload) : undefined
         const mapped = {
           id: meter.id,
           kind: meter.kind ?? 'balance',
           label: meter.label ?? meter.id,
           unit: typeof rawUnit === 'string' ? rawUnit : '',
-          window: meter.window,
-          limit: evalMeterExpression(meter.limit, payload),
-          used: evalMeterExpression(meter.used, payload),
-          remaining: evalMeterExpression(meter.remaining, payload),
-          resetAt: typeof meter.resetAt === 'string' ? String(jsonPathValue(meter.resetAt, payload) ?? '') : undefined
+          ...(meter.window != null ? { window: meter.window } : {}),
+          ...(limit != null ? { limit } : {}),
+          ...(used != null ? { used } : {}),
+          ...(remaining != null ? { remaining } : {}),
+          ...(resetAt != null ? { resetAt: String(resetAt) } : {})
         }
-        if (mapped.remaining == null && mapped.limit != null && mapped.used != null) mapped.remaining = mapped.limit - mapped.used
         meters.push(mapped)
       }
     } catch (error) {

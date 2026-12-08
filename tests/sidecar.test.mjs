@@ -1887,13 +1887,43 @@ test('fetchProviderUsage reads configured connectors instead of dropping them', 
     kind: 'balance',
     label: 'usd',
     unit: 'CNY',
-    window: undefined,
     limit: 10,
     used: 3,
-    remaining: 7,
-    resetAt: undefined
+    remaining: 7
   })
   assert.deepEqual(seen, [{ url: 'https://usage.example.test/balance', authorization: 'Bearer sk-metered' }])
+})
+
+test('fetchProviderUsage never emits undefined-valued meter fields', async () => {
+  // Orca's panel bridge parses handler results with z.json(), which rejects an
+  // object that owns an `undefined` value, so unset fields must be omitted.
+  const provider = {
+    name: 'metered',
+    keys: [{ secretKey: 'metered-key' }],
+    usageFetch: {
+      connectors: [{
+        endpoint: 'https://usage.example.test/balance',
+        mapping: {
+          meters: [
+            { id: 'spent', kind: 'balance', used: '$.spent', unit: 'USD' },
+            { id: 'left', kind: 'balance', remaining: '$.left', unit: 'USD' }
+          ]
+        }
+      }]
+    }
+  }
+  const result = await fetchProviderUsage(provider, {
+    getSecret: () => 'sk-metered',
+    fetchImpl: async () => new Response(JSON.stringify({ spent: 3, left: 5 }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })
+  })
+  for (const meter of result.meters) {
+    const undefinedKeys = Object.entries(meter).filter(([, value]) => value === undefined).map(([key]) => key)
+    assert.deepEqual(undefinedKeys, [], `${meter.id} carries undefined fields`)
+    assert.deepEqual(JSON.parse(JSON.stringify(meter)), meter)
+  }
 })
 
 test('fetchProviderUsage targets a specific pool key', async () => {
