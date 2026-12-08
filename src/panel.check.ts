@@ -54,7 +54,9 @@ const providers: ProviderView[] = [
         id: 'k-openai-2',
         secretKey: 'OPENAI_KEY_BACKUP',
         enabled: true,
-        state: 'ready',
+        // A held credential shows why and when it comes back, not just a dot.
+        state: 'quota-exhausted',
+        block: { reason: 'quota', code: 'insufficient_quota', until: Date.now() + 18 * 60_000 },
         requests: { minute: 0, hour: 8, day: 22 },
         tokens: { minute: 0, hour: 12_400, day: 36_800 },
         images: { minute: 0, hour: 0, day: 0 },
@@ -132,13 +134,13 @@ const agentProfiles: AgentProfile[] = [
 ]
 
 const agents: AgentRoute[] = [
-  { agent: 'claude', name: 'Claude', installed: true, enabled: true },
-  { agent: 'codex', name: 'Codex', installed: true, enabled: false },
-  { agent: 'opencode', name: 'OpenCode', installed: true, enabled: true },
-  { agent: 'gemini', name: 'Gemini', installed: true, enabled: true },
-  { agent: 'pi', name: 'Pi', installed: true, enabled: true },
-  { agent: 'cursor', name: 'Cursor', installed: false, enabled: true },
-  { agent: 'qwen-code', name: 'Qwen Code', installed: false, enabled: true }
+  { agent: 'claude', name: 'Claude', installed: true, enabled: true, global: false, globalCapable: false },
+  { agent: 'codex', name: 'Codex', installed: true, enabled: false, global: false, globalCapable: true },
+  { agent: 'opencode', name: 'OpenCode', installed: true, enabled: true, global: true, globalCapable: true },
+  { agent: 'gemini', name: 'Gemini', installed: true, enabled: true, global: true, globalCapable: true },
+  { agent: 'pi', name: 'Pi', installed: true, enabled: true, global: false, globalCapable: false },
+  { agent: 'cursor', name: 'Cursor', installed: false, enabled: true, global: false, globalCapable: false },
+  { agent: 'qwen-code', name: 'Qwen Code', installed: false, enabled: true, global: false, globalCapable: false }
 ]
 
 const logs: LogEntry[] = [

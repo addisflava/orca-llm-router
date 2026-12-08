@@ -490,6 +490,134 @@ test('provider key rows show rolling usage and the tightest quota meter', async 
   }
 })
 
+test('a held key shows why it is out and can be cleared from the row', async () => {
+  const keyedConfig: RouterConfig = {
+    ...config,
+    providers: [{
+      ...config.providers[0],
+      keys: [{ id: 'primary', secretKey: 'KEY_1' }]
+    }]
+  }
+  const blockedStatus = {
+    ...status,
+    providers: [{
+      ...status.providers[0],
+      keyCount: 1,
+      keyUsage: [{
+        id: 'primary',
+        secretKey: 'KEY_1',
+        enabled: true,
+        state: 'quota-exhausted',
+        block: { reason: 'quota', code: 'insufficient_quota', until: Date.now() + 18 * 60_000 },
+        requests: { minute: 0, hour: 0, day: 0 },
+        tokens: { minute: 0, hour: 0, day: 0 },
+        images: { minute: 0, hour: 0, day: 0 },
+        meters: [],
+        utilization: 0
+      }]
+    }]
+  }
+  const cleared: any[] = []
+  const host = mockHost({
+    secrets: { KEY_1: 'sk-ant-existing' },
+    requests: {
+      'router.status': blockedStatus as never,
+      'router.config.get': { config: keyedConfig },
+      'router.usage': usage,
+      'router.presets': { presets: [] },
+      'router.keyUsage': { providers: [] },
+      'router.keyBlock.clear': (input: any) => {
+        cleared.push(input)
+        return { ok: true, cleared: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    const mark = app.find({ label: /Quota exhausted · insufficient_quota · retry in 18m/ })
+    assert.ok(mark, 'the whole mark stays in the icon\'s label and tooltip')
+    assert.equal(app.find({ text: 'quota exhausted · insufficient_quota' }), null, 'the row itself stays compact')
+    assert.equal(app.find({ text: 'Clear mark' }), null, 'clear moved into the mark icon')
+    await app.press({ label: /Quota exhausted/ })
+    await app.settled()
+    assert.equal(cleared.length, 1)
+    assert.equal(cleared[0].provider, 'anthropic')
+    assert.equal(cleared[0].secretKey, 'KEY_1')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('each kind of held key gets its own framed icon', async () => {
+  const threeKeys: RouterConfig = {
+    ...config,
+    providers: [{
+      ...config.providers[0],
+      keys: [
+        { id: 'spent', secretKey: 'KEY_SPENT' },
+        { id: 'windowed', secretKey: 'KEY_WINDOW' },
+        { id: 'rejected', secretKey: 'KEY_AUTH' }
+      ]
+    }]
+  }
+  const key = (id: string, secretKey: string, state: any, block: any) => ({
+    id,
+    secretKey,
+    enabled: true,
+    state,
+    block,
+    requests: { minute: 0, hour: 0, day: 0 },
+    tokens: { minute: 0, hour: 0, day: 0 },
+    images: { minute: 0, hour: 0, day: 0 },
+    meters: [],
+    utilization: 0
+  })
+  const threeStatus = {
+    ...status,
+    providers: [{
+      ...status.providers[0],
+      keyCount: 3,
+      keyUsage: [
+        key('spent', 'KEY_SPENT', 'quota-exhausted', { reason: 'quota', code: 'insufficient_quota', until: Date.now() + 1_200_000 }),
+        key('windowed', 'KEY_WINDOW', 'window-limited', { reason: 'window', code: 'RateQuota', until: Date.now() + 20_000 }),
+        key('rejected', 'KEY_AUTH', 'auth-invalid', { reason: 'auth', code: 'invalid_api_key', until: null })
+      ]
+    }]
+  }
+  const host = mockHost({
+    secrets: { KEY_SPENT: 'a', KEY_WINDOW: 'b', KEY_AUTH: 'c' },
+    requests: {
+      'router.status': threeStatus as never,
+      'router.config.get': { config: threeKeys },
+      'router.usage': usage,
+      'router.presets': { presets: [] },
+      'router.keyUsage': { providers: [] }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    const spent = app.find({ label: /Quota exhausted/ })
+    assert.equal(spent?.props.icon, 'error', 'a spent balance is the error glyph')
+    const windowed = app.find({ label: /Rate limited/ })
+    assert.equal(windowed?.props.icon, 'warning', 'a rolling limit is the warning glyph')
+    const rejected = app.find({ label: /Key rejected/ })
+    assert.equal(rejected?.props.icon, 'plug', 'a rejected credential is the plug glyph')
+    for (const mark of [spent, windowed, rejected]) {
+      assert.equal(mark?.props.variant, 'outline', 'every held key sits in a frame')
+    }
+    assert.equal(spent?.props.tone, 'danger', 'a spent balance frames red')
+    assert.equal(windowed?.props.tone, undefined, 'a rolling limit keeps the neutral frame')
+    assert.equal(rejected?.props.tone, 'danger', 'a rejected credential frames red')
+    assert.match(String(rejected?.label), /until the key is edited/, 'an auth mark has no countdown')
+  } finally {
+    await app.unmount()
+  }
+})
+
 test('the provider Usage button probes, shows a detected quota, and can save it', async () => {
   const keyedConfig: RouterConfig = {
     ...config,
@@ -1357,7 +1485,7 @@ test('VPN servers live in Settings and can be attached to a route', async () => 
   const vpnConfig: RouterConfig = {
     ...config,
     vpnServers: [
-      { id: 'sample-us-proxy', name: 'Free US proxy (sample)', type: 'http', host: '47.85.161.37', port: 3128 },
+      { id: 'vpn-office', name: 'Office HTTP', type: 'http', host: 'proxy.example', port: 3128 },
       { id: 'vpn-main', name: 'Home SOCKS', type: 'socks5', host: '127.0.0.1', port: 1080 }
     ],
     routes: [{ ...config.routes[0], vpn: 'vpn-main' }]
@@ -1381,7 +1509,7 @@ test('VPN servers live in Settings and can be attached to a route', async () => 
   try {
     assert.ok(app.find({ label: 'VPN / proxy servers' }), 'VPN card is under settings')
     assert.ok(app.find({ text: 'Home SOCKS' }), 'configured server is listed')
-    assert.ok(app.find({ text: 'Free US proxy (sample)' }), 'the sample US proxy is listed too')
+    assert.ok(app.find({ text: 'Office HTTP' }), 'the second configured server is listed too')
     await app.press(app.findAll({ text: 'Add VPN server' })[0])
     await app.type({ label: 'Server name' }, 'Work HTTP')
     await app.select({ label: 'Protocol' }, 'http')

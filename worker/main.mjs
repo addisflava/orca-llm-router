@@ -60,18 +60,24 @@ import {
 } from './sidecar.mjs'
 import { normalizeVpnServer } from './proxy.mjs'
 import {
+  createFetchObserver,
+  createFailureLogger,
+  createStallProbe,
+  describeActiveHandles,
+  describeFetch
+} from './diagnostics.mjs'
+import {
   AUTH_PROVIDERS,
   startAuthBrowser,
   captureAuth,
   connectPageTarget,
+  publicAuthSession,
   removeProfileSafely,
-  CDPClient,
-  devtoolsReady,
 } from './webchat/auth.mjs'
 import { DeepSeekWebTransport, normalizeCredential as normalizeDeepSeekCred } from './webchat/deepseek.mjs'
 import { QwenWebTransport, normalizeCredential as normalizeQwenCred } from './webchat/qwen.mjs'
 import { ORCA_AGENTS } from './orca-agents.mjs'
-import { restoreAgentConfigs, writeAgentConfigs, piLaunchInfo, KILO_CONFIG_FILE } from './agent-config.mjs'
+import { AGENT_CONFIG_AGENT_IDS, restoreAgentConfigs, writeAgentConfigs, writeKiloLaunchConfig, writePiLaunchConfig, piLaunchInfo, KILO_CONFIG_FILE } from './agent-config.mjs'
 
 const CONFIG_KEY = 'router.config'
 // Usage counters and provider health are runtime state, not settings. They are
@@ -101,6 +107,26 @@ const authSessions = new Map() // webchat transport -> auth session state
 const KEY_USAGE_TTL_MS = 60_000
 let boundAddress = null
 let installedAgentsCache = null
+
+// Diagnostics only: nothing here changes routing or timeouts. They record what
+// the gateway and its network stack were doing when something goes wrong, so a
+// recurrence can be diagnosed from `orca plugin logs` instead of a restart.
+const diagnosticsLog = (level, message) => {
+  const line = `[llm-router] ${message}`
+  try {
+    if (level === 'warn' || level === 'error') console.warn(line)
+    else console.info(line)
+  } catch {
+    /* logging must never break a request */
+  }
+}
+const providerFetch = (url, init) => globalThis.fetch(url, init)
+const observedFetch = createFetchObserver({
+  fetchImpl: providerFetch,
+  log: diagnosticsLog,
+  probe: createStallProbe({ fetchImpl: providerFetch })
+})
+const logRequestFailure = createFailureLogger({ log: diagnosticsLog })
 
 // --- Orca agent list --------------------------------------------------------
 // The agent ids Orca launches (and this plugin toggles) live in orca-agents.mjs.
@@ -141,12 +167,52 @@ function agentRoutes() {
   const installed = installedAgentIds()
   return ORCA_AGENTS.map((agent) => {
     const profile = agentProfileFor(normalized, agent.id)
-    return { agent: agent.id, name: agent.name, installed: installed.has(agent.id), enabled: profile?.enabled !== false }
+    const ownProfile = profile && canonicalAgentId(profile.agent) === agent.id
+    return {
+      agent: agent.id,
+      name: agent.name,
+      installed: installed.has(agent.id),
+      enabled: profile?.enabled !== false,
+      global: ownProfile ? profilePublishesGlobally(profile) : false,
+      globalCapable: installed.has(agent.id) && agentHasGlobalWriter(agent.id)
+    }
   })
+}
+
+// A provider meter is only allowed to lift a key mark when it shows headroom
+// and no other meter is spent. A meter without `remaining` is not evidence.
+export function usageShowsHeadroom(meters = []) {
+  const usable = meters.filter((meter) => meter && (meter.kind === 'quota' || meter.kind === 'balance'))
+  if (!usable.length) return false
+  const headroom = usable.some((meter) => meter.remaining != null
+    ? Number(meter.remaining) > 0
+    : meter.limit != null && meter.used != null && Number(meter.limit) > Number(meter.used))
+  const spent = usable.some((meter) => meter.remaining != null
+    ? Number(meter.remaining) <= 0
+    : meter.limit != null && meter.used != null && Number(meter.used) >= Number(meter.limit))
+  return headroom && !spent
+}
+
+// A balance meter says how much money is left, not whether the credential is
+// still accepted. An `auth` mark therefore ignores it: a revoked key with a
+// positive balance would otherwise be un-marked on every poll and cost one more
+// 401 per cycle.
+export function usageMayClearMark(block, meters = []) {
+  if (!block || block.reason === 'auth') return false
+  // A balance cannot prove a rolling window has reset, so a `window` mark only
+  // listens to quota meters; a `quota` mark accepts either kind.
+  const relevant = (meters ?? []).filter((meter) => meter && (
+    block.reason === 'quota' ? meter.kind === 'quota' || meter.kind === 'balance' : meter.kind === 'quota'
+  ))
+  return usageShowsHeadroom(relevant)
 }
 
 export function panelLogEntry(entry) {
   if (!entry) return null
+  const described = entry.upstreamError ?? null
+  const upstreamCode = described
+    ? String(described.code || described.type || described.status || described.reason || '').slice(0, 120) || null
+    : null
   return {
     at: entry.at,
     upstream: entry.upstream ?? null,
@@ -163,6 +229,7 @@ export function panelLogEntry(entry) {
     stream: entry.stream ?? null,
     failedOver: entry.failedOver === true,
     errorCode: entry.errorCode ?? null,
+    upstreamCode,
     policyId: entry.policyId ?? null,
     status: Number(entry.status ?? 0),
     latencyMs: entry.latencyMs ?? null,
@@ -172,7 +239,10 @@ export function panelLogEntry(entry) {
           provider: f.provider,
           model: f.model,
           status: f.status,
-          error: typeof f.error === 'string' ? f.error.slice(0, 200) : undefined
+          error: typeof f.error === 'string' ? f.error.slice(0, 200) : undefined,
+          code: typeof f.code === 'string' ? f.code.slice(0, 80) : undefined,
+          credential: typeof f.credential === 'string' ? f.credential.slice(0, 80) : undefined,
+          retryAfter: typeof f.retryAfter === 'string' ? f.retryAfter.slice(0, 40) : undefined
         }))
       : undefined,
     delaysMs: entry.delaysMs,
@@ -629,16 +699,43 @@ export async function restoreGlobalAgentConfig(orca, { codex = true, opencode = 
 // the opt-in for publishing the provider there. `routeOutsideOrca` still forces
 // both on together for plain terminal sessions and older installs.
 export function openCodeProfileRouted(current = config) {
-  const normalized = normalizeConfig(current)
-  const profiles = ['opencode', 'opencode2']
-    .map((agentId) => agentProfileFor(normalized, agentId))
-    .filter(Boolean)
-  return profiles.length ? profiles.some((profile) => profile.enabled !== false) : true
+  return profileEnabled(current, ['opencode', 'opencode2'])
 }
 
 export function codexProfileRouted(current = config) {
-  const profile = agentProfileFor(normalizeConfig(current), 'codex')
-  return profile ? profile.enabled !== false : true
+  return profileEnabled(current, ['codex'])
+}
+
+function profileEnabled(current, ids) {
+  const profiles = normalizeConfig(current).agentProfiles ?? []
+  return profiles.some((profile) => {
+    if (!profilePublishesGlobally(profile)) return false
+    const agent = canonicalAgentId(profile.agent)
+    return ids.includes(agent)
+  })
+}
+
+const AGENT_ID_SYNONYMS = {
+  'claude-code': 'claude',
+  'claude-design': 'claude',
+  qwen: 'qwen-code'
+}
+
+function canonicalAgentId(value) {
+  const id = String(value ?? '').toLowerCase().replace(/^.*[:/]/, '')
+  return AGENT_ID_SYNONYMS[id] ?? id
+}
+
+function agentHasGlobalWriter(agentId) {
+  return ['codex', 'opencode', 'opencode2'].includes(agentId) || AGENT_CONFIG_AGENT_IDS.includes(agentId)
+}
+
+// A profile that predates the explicit global switch had no scope; it was
+// written by the old Agents toggle and is treated as opted in. New launch-only
+// profiles carry `scope: 'router-only'`.
+function profilePublishesGlobally(profile) {
+  if (!profile || profile.enabled === false) return false
+  return profile.scope !== 'router-only'
 }
 
 function codexGlobalActive(current = config) {
@@ -652,19 +749,24 @@ function openCodeGlobalActive(current = config) {
 }
 
 // Every other agent that reads its provider from its own config file is also
-// opt-in: an enabled Agents-tab profile (or routeOutsideOrca) publishes the
-// router catalog to Gemini, Qwen, Crush, Droid and the rest. Without this the
-// config-file agents would only be written when Codex or OpenCode happened to
-// be enabled too.
+// opt-in: only a stored profile with `enabled: true` publishes the router
+// catalog to Gemini, Qwen, Crush, Droid and the rest.
+function enabledAgentIds(current = config) {
+  const profiles = normalizeConfig(current).agentProfiles ?? []
+  const ids = new Set()
+  for (const profile of profiles) {
+    if (!profilePublishesGlobally(profile)) continue
+    const agent = canonicalAgentId(profile.agent)
+    if (!agent || !agentHasGlobalWriter(agent)) continue
+    ids.add(agent)
+  }
+  for (const id of ['codex', 'opencode', 'opencode2']) ids.delete(id)
+  return ids
+}
+
 function otherAgentGlobalActive(current = config) {
   if (!settings.enabled || sidecar?.status().running !== true) return false
-  if (settings.routeOutsideOrca) return true
-  const profiles = normalizeConfig(current).agentProfiles ?? []
-  return profiles.some((profile) => {
-    if (!profile || profile.enabled === false) return false
-    const agent = String(profile.agent ?? '').toLowerCase()
-    return !['codex', 'opencode', 'opencode2'].includes(agent)
-  })
+  return enabledAgentIds(current).size > 0
 }
 
 async function syncGlobalAgentConfig(orca, current) {
@@ -676,6 +778,20 @@ async function syncGlobalAgentConfig(orca, current) {
   if (!opencode) restoreOpenCodeUserConfig()
   if (!codex && !opencode && !others) {
     restoreAgentConfigs()
+    // Pi and Kilo read a generated launch dir, not the user's global config.
+    // Keep those temp artifacts fresh even when every global switch is off.
+    try {
+      writePiLaunchConfig(current, {
+        base: gatewayAddress(),
+        token: current.token || 'orca-router',
+        modelIds: routerModelIds(current)
+      })
+      writeKiloLaunchConfig(current, {
+        base: gatewayAddress(),
+        token: current.token || 'orca-router',
+        modelIds: routerModelIds(current)
+      })
+    } catch { /* launch artifacts are best-effort */ }
     return false
   }
   // Publish a fresh model list to agents that read their provider from their own
@@ -685,7 +801,8 @@ async function syncGlobalAgentConfig(orca, current) {
     writeAgentConfigs(current, {
       base: gatewayAddress(),
       token: current.token || 'orca-router',
-      modelIds: routerModelIds(current)
+      modelIds: routerModelIds(current),
+      agents: [...enabledAgentIds(current)]
     })
   } catch { /* an agent config write must never block routing */ }
   return applyGlobalAgentConfig(orca, current, { codex, opencode })
@@ -1088,9 +1205,11 @@ async function ensureRunning(orca) {
   }
   try {
     boundAddress = await sidecar.start(settings.bindHost, settings.port)
+    diagnosticsLog('info', `gateway listening on http://${boundAddress.host}:${boundAddress.port}`)
     await announce(orca, true, boundAddress.port)
     await syncGlobalAgentConfig(orca, config)
   } catch (error) {
+    diagnosticsLog('error', `sidecar failed to start: ${error?.message ?? error}`)
     // The sidecar is down, so the global writes must not be left behind.
     await syncGlobalAgentConfig(orca, config).catch(() => {})
     await hostCall(orca, 'notifications.show', {
@@ -1102,6 +1221,7 @@ async function ensureRunning(orca) {
 
 async function stopSidecar(orca) {
   await sidecar?.stop?.().catch(() => {})
+  diagnosticsLog('info', 'gateway stopped')
   boundAddress = null
   // The sidecar is stopped now, so this always takes the restore path.
   await syncGlobalAgentConfig(orca, config)
@@ -1250,6 +1370,7 @@ export default async function activate(orca) {
   if (stored.ok) await orca.storage.set(CONFIG_KEY, config).catch(() => {})
   await refreshSettings(orca)
   await refreshSecrets(orca)
+  diagnosticsLog('info', `runtime node=${process.versions.node} electron=${process.versions.electron ?? '-'} fetch=${describeFetch(globalThis.fetch)} timeoutMs=${config.timeoutMs} retries=${config.retries} vpnServers=${config.vpnServers?.length ?? 0} handles=${describeActiveHandles()}`)
 
   // Older versions added a web-chat provider as soon as "Add provider" was
   // pressed, even with no credentials. Drop those orphans so the provider list
@@ -1284,6 +1405,8 @@ export default async function activate(orca) {
   sidecar = createSidecar({
     getConfig: effectiveConfig,
     getSecret: (secretKey) => secretsCache.get(secretKey) ?? null,
+    fetchImpl: observedFetch.fetch,
+    observeFetch: observedFetch.observe,
     initialState: storedRuntime.ok ? storedRuntime.value : null,
     persistState: (snapshot) => persistRuntime(orca, snapshot),
     onLog: (entry) => {
@@ -1294,6 +1417,7 @@ export default async function activate(orca) {
         /* no panel open */
       }
       rememberLog(entry)
+      logRequestFailure(entry)
     }
   })
   // A periodic flush catches the tail of a burst; deactivate() flushes the
@@ -1391,19 +1515,16 @@ export default async function activate(orca) {
     try { session.cdp?.close?.() } catch { /* noop */ }
     session.cdp = null
     if (session.mode === 'attach' || !session.port) return
-    try {
-      const version = await devtoolsReady(session.port)
-      if (version && version.webSocketDebuggerUrl) {
-        const browser = new CDPClient(version.webSocketDebuggerUrl)
-        await browser.ready()
-        try { await browser.send('Browser.close') } catch { /* already closed */ }
-        await new Promise((r) => setTimeout(r, 800))
-        browser.close()
-      }
-    } catch { /* noop */ }
+    // Only the child this plugin spawned may be killed. A port can be reused by
+    // a browser the user started, so never send Browser.close by port.
+    try { session.child?.kill?.('SIGTERM') } catch { /* already gone */ }
+    await new Promise((r) => setTimeout(r, 500))
     if (session.profileDir) removeProfileSafely(session.profileDir)
   }
   const ensureWebChatKey = async (name, secretKey) => {
+    // Re-authenticating (capture or paste) replaces the credential, so any mark
+    // from the previous one — usually `auth` — has to go with it.
+    sidecar?.clearKeyBlock?.(name, secretKey)
     const next = structuredClone(config)
     const t = next.providers.find((item) => item.name === name)
     if (!t) return
@@ -1433,7 +1554,7 @@ export default async function activate(orca) {
     bx: (auth.bx_umidtoken || auth.bx_ua || auth.bx_v) ? 'captured' : 'optional',
   })
 
-  orca.panels.handle('router.webchat.auth.start', async ({ provider: name, port }) => {
+  orca.panels.handle('router.webchat.auth.start', async ({ provider: name }) => {
     const { target, transport } = authTransportFor(name)
     if (!transport) throw new Error(`not a web-chat provider: ${name}`)
     const prior = authSessions.get(transport)
@@ -1443,17 +1564,14 @@ export default async function activate(orca) {
     // the user actually signed in. Auto-capture restores it after a real login.
     // Keep any existing credentials until the new ones are captured AND
     // verified — a failed reconnect must not leave the account disconnected.
-    const started = await startAuthBrowser(transport, {
-      attachPorts: port ? [Number(port)] : [],
-      profileRoot: authProfilesRoot(),
-    })
+    const started = await startAuthBrowser(transport, { profileRoot: authProfilesRoot() })
     // Attach the CDP session NOW, before the user logs in and sends the test
     // message. Network headers (bx-*, x-hif-*) must be observed at that moment;
     // connecting only at capture time would miss them entirely.
     const url = AUTH_PROVIDERS[transport].url
     const { cdp } = await connectPageTarget(started.port, url)
     authSessions.set(transport, { ...started, provider: name, cdp, startedAt: Date.now() })
-    return { ok: true, ...started, secretKey: webchatSecretKey(target) }
+    return { ok: true, ...publicAuthSession(started), secretKey: webchatSecretKey(target) }
   })
 
   orca.panels.handle('router.webchat.auth.status', async ({ provider: name }) => {
@@ -1757,6 +1875,9 @@ export default async function activate(orca) {
       throw error
     }
     await orca.secrets.set(secretKey, value)
+    // A new value for the same secret name is a new credential; an old verdict
+    // about the previous one must not outlive it.
+    sidecar?.clearKeyBlock?.(name, secretKey)
     const next = structuredClone(config)
     const target = next.providers.find((item) => item.name === name)
     target.keys = target.keys ?? []
@@ -1771,7 +1892,6 @@ export default async function activate(orca) {
     if (existing) Object.assign(existing, metadata)
     else target.keys.push(metadata)
     await persistConfig(orca, next)
-    sidecar?.clearKeyCooldown?.(secretKey)
     return { ok: true, id: metadata.id, secretKey }
   })
   orca.panels.handle('router.key.update', async ({ provider: name, secretKey, id, enabled, priority, weight, limits, value }) => {
@@ -1797,13 +1917,14 @@ export default async function activate(orca) {
         throw error
       }
       await orca.secrets.set(key.secretKey, value.trim())
+      // A replaced secret is a different credential: the old verdict is void.
+      sidecar?.clearKeyBlock?.(name, key.secretKey)
     }
+    if (enabled === true) sidecar?.clearKeyBlock?.(name, key.secretKey)
     if (Number.isFinite(Number(priority))) key.priority = Number(priority)
     if (typeof weight !== 'undefined' && Number.isFinite(Number(weight))) key.weight = Number(weight)
     if (limits && typeof limits === 'object' && !Array.isArray(limits)) key.limits = limits
     await persistConfig(orca, next)
-    // An explicit edit (re-enable, new limit) should get a fresh try.
-    if (key.secretKey) sidecar?.clearKeyCooldown?.(key.secretKey)
     return { ok: true }
   })
   orca.panels.handle('router.key.remove', async ({ provider: name, secretKey, id }) => {
@@ -1818,10 +1939,19 @@ export default async function activate(orca) {
     provider.keys = (provider.keys ?? []).filter((item) => !(item.secretKey === secretKey || (id && item.id === id)))
     for (const key of removed) {
       if (key.secretKey) await orca.secrets.delete(key.secretKey).catch(() => {})
-      sidecar?.clearKeyCooldown?.(key.secretKey)
+      if (key.secretKey) sidecar?.clearKeyBlock?.(name, key.secretKey)
     }
     await persistConfig(orca, next, { preserveMissingKeys: false })
     return { ok: true }
+  })
+  // Escape hatch for a credential that was topped up outside Orca: the mark is
+  // a lease, but the person who paid should not have to wait for it.
+  orca.panels.handle('router.keyBlock.clear', async ({ provider: name, secretKey, id }) => {
+    // The panel sends both. A changed key may no longer answer to its old
+    // secret name, so try each reference before giving up.
+    const clear = (ref) => (ref ? sidecar?.clearKeyBlock?.(name, ref) === true : false)
+    const cleared = clear(secretKey) || clear(id)
+    return { ok: true, cleared }
   })
   orca.panels.handle('router.clientKeys.create', async ({ name, expiresAt, limits }) => {
     const id = `key-${Date.now().toString(36)}`
@@ -1911,6 +2041,17 @@ export default async function activate(orca) {
         return { provider: provider.name, keys: [], reason: 'error' }
       }
     }))
+    // A provider-reported meter is fresher than a lease: if it says the balance
+    // or the window has headroom again, the mark has done its job.
+    const blocked = new Map((sidecar?.keyBlocks?.() ?? []).map((block) => [block.credential, block]))
+    for (const result of results) {
+      for (const key of result?.keys ?? []) {
+        // Only positive evidence clears a mark.
+        if (usageMayClearMark(blocked.get(key.secretKey), key.meters)) {
+          sidecar?.clearKeyBlock?.(result.provider, key.secretKey)
+        }
+      }
+    }
     return { providers: results }
   })
   orca.panels.handle('router.usageProbe', async ({ provider: name } = {}) => {
@@ -1982,8 +2123,6 @@ export default async function activate(orca) {
     if (!target) return { ok: true }
     const next = structuredClone(config)
     next.vpnServers = (next.vpnServers ?? []).filter((item) => item.id !== id)
-    // Clearing the last server is an explicit choice: do not re-offer the sample.
-    if (!next.vpnServers.length) next.vpnSampleDismissed = true
     for (const route of next.routes ?? []) {
       if (route.vpn === id) delete route.vpn
     }
@@ -2086,6 +2225,13 @@ export default async function activate(orca) {
     // Pi reads its provider and full model catalog from the coding-agent dir
     // we generate, so point it there for this launch.
     if (agentId === 'pi') {
+      try {
+        writePiLaunchConfig(config, {
+          base,
+          token: config.token || 'orca-router',
+          modelIds: routerModelIds(config)
+        })
+      } catch { /* the launch still works without the generated dir */ }
       Object.assign(env, piLaunchInfo(routerModelIds(config)).env)
     }
     // Kilo is an OpenCode fork: KILO_CONFIG points it at the generated provider
@@ -2093,7 +2239,7 @@ export default async function activate(orca) {
     if (agentId === 'kilo') {
       if (!existsSync(KILO_CONFIG_FILE)) {
         try {
-          writeAgentConfigs(config, {
+          writeKiloLaunchConfig(config, {
             base,
             token: config.token || 'orca-router',
             modelIds: routerModelIds(config)
@@ -2102,7 +2248,13 @@ export default async function activate(orca) {
       }
       env.KILO_CONFIG = KILO_CONFIG_FILE
     }
-    orca.log(`route ${event.agent} via ${base}${model ? ` as ${model}` : ''}`)
+    const tabId = event.env?.ORCA_TAB_ID
+    const tabContext = [
+      event.terminalId ? `terminal=${event.terminalId}` : '',
+      tabId ? `tab=${tabId}` : '',
+      event.workspaceKind ? `workspace=${event.workspaceKind}` : ''
+    ].filter(Boolean).join(' ')
+    orca.log(`route ${event.agent} via ${base}${model ? ` as ${model}` : ''}${tabContext ? ` ${tabContext}` : ''}`)
     return next(update)
   })
 
@@ -2385,15 +2537,7 @@ export async function deactivate() {
   for (const [, session] of authSessions) {
     try { session?.cdp?.close?.() } catch { /* noop */ }
     if (session && session.mode !== 'attach' && session.port) {
-      try {
-        const version = await devtoolsReady(session.port)
-        if (version && version.webSocketDebuggerUrl) {
-          const browser = new CDPClient(version.webSocketDebuggerUrl)
-          await browser.ready()
-          try { await browser.send('Browser.close') } catch { /* noop */ }
-          browser.close()
-        }
-      } catch { /* noop */ }
+      try { session.child?.kill?.('SIGTERM') } catch { /* already gone */ }
       if (session.profileDir) removeProfileSafely(session.profileDir)
     }
   }

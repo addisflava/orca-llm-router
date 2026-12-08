@@ -860,6 +860,22 @@ async function removeProviderKey(providerName: string, secretKey: string) {
   }
 }
 
+async function clearKeyBlock(providerName: string, key: { secretKey?: string; id?: string }) {
+  set(error, '')
+  set(message, '')
+  try {
+    const result = await plugin.request('router.keyBlock.clear', {
+      provider: providerName,
+      secretKey: key.secretKey,
+      id: key.id
+    })
+    if (result.cleared) set(message, `Cleared the mark on ${key.id ?? key.secretKey ?? 'key'}`)
+    await refresh()
+  } catch (cause) {
+    set(error, `Clear mark failed: ${(cause as Error).message}`)
+  }
+}
+
 function startKeyEdit(providerName: string, key: { secretKey?: string; id?: string; priority?: number; weight?: number; limits?: Record<string, unknown> }) {
   const id = key.secretKey || key.id || ''
   set(keyEditFor, `key-edit:${providerName}:${id}`)
@@ -2239,15 +2255,39 @@ async function togglePolicy(index: number, enabled: boolean) {
 // ---------------------------------------------------------------------------
 // An entry exists only when a person turns an agent off. Everything else routes
 // by default, so enabling the gateway covers every agent Orca launches.
+function canonicalAgentId(value: string): string {
+  const id = String(value ?? '').toLowerCase().replace(/^.*[:/]/, '')
+  if (id === 'claude-code' || id === 'claude-design') return 'claude'
+  if (id === 'qwen') return 'qwen-code'
+  return id
+}
+
 async function toggleAgent(route: AgentRoute, enabled: boolean) {
   await saveConfig((next) => {
-    const index = next.agentProfiles.findIndex((profile) => profile.agent === route.agent)
+    const index = next.agentProfiles.findIndex((profile) => canonicalAgentId(profile.agent) === route.agent)
     if (index >= 0) {
-      next.agentProfiles[index].enabled = enabled
+      const profile = next.agentProfiles[index]
+      if (!enabled || profile.enabled === false) profile.scope = 'router-only'
+      profile.enabled = enabled
+      profile.name = profile.name || route.name
+      return
+    }
+    next.agentProfiles.push({ agent: route.agent, name: route.name, model: '', enabled, scope: 'router-only' })
+  })
+}
+
+// The launch switch above controls Orca launches only. Publishing the provider
+// into an agent's own global config is a separate, explicit opt-in.
+async function toggleAgentGlobal(route: AgentRoute, enabled: boolean) {
+  await saveConfig((next) => {
+    const index = next.agentProfiles.findIndex((profile) => canonicalAgentId(profile.agent) === route.agent)
+    if (index >= 0) {
+      next.agentProfiles[index].scope = enabled ? 'system-default' : 'router-only'
       next.agentProfiles[index].name = next.agentProfiles[index].name || route.name
       return
     }
-    next.agentProfiles.push({ agent: route.agent, name: route.name, model: '', enabled })
+    if (!enabled) return
+    next.agentProfiles.push({ agent: route.agent, name: route.name, model: '', enabled: true, scope: 'system-default' })
   })
 }
 
@@ -3148,6 +3188,9 @@ function logStatusTone(entry: LogEntry): Tone {
 function logStatusLabel(entry: LogEntry) {
   if (entry.status < 400) return 'Success'
   if (entry.errorCode) return entry.errorCode.replaceAll('_', ' ')
+  // Without a router code the provider's own reason is the useful label; a
+  // bare "HTTP 429" hides whether it was a throttle or an empty balance.
+  if (entry.upstreamCode) return entry.upstreamCode
   return `HTTP ${entry.status}`
 }
 
@@ -3155,7 +3198,7 @@ function logSearchText(entry: LogEntry) {
   return [
     entry.route, entry.requestModel, entry.resolvedModel, entry.model,
     entry.resolvedProvider, entry.upstream, entry.credential,
-    entry.protocol, entry.errorCode, entry.error, entry.policyId,
+    entry.protocol, entry.errorCode, entry.upstreamCode, entry.error, entry.policyId,
     entry.status ? String(entry.status) : null
   ].filter(Boolean).join(' ').toLowerCase()
 }
@@ -3963,17 +4006,50 @@ function keyProviderItems(quota?: KeyProviderUsage) {
     .filter(({ meter, progress }) => progress || meter.limit != null || meter.remaining != null || meter.used != null)
 }
 
-function KeyBadges({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyProviderUsage }) {
-  const cooling = (usage?.cooldownUntil ?? 0) > Date.now()
-  const limited = !cooling && usage?.state === 'limited'
+// A held credential comes back on its own; the badge says when, so nobody has
+// to guess whether it needs a manual clear.
+function formatBlockUntil(until: number | null | undefined) {
+  if (until == null) return 'until the key is edited'
+  const remaining = until - Date.now()
+  if (remaining <= 0) return 'retrying now'
+  if (remaining < 60_000) return `retry in ${Math.ceil(remaining / 1000)}s`
+  if (remaining < 3_600_000) return `retry in ${Math.ceil(remaining / 60_000)}m`
+  if (remaining < 86_400_000) return `retry in ${Math.round(remaining / 3_600_000)}h`
+  return `retry in ${Math.round(remaining / 86_400_000)}d`
+}
+
+function KeyBadges({ usage, quota, onClear }: { usage?: ProviderKeyUsage; quota?: KeyProviderUsage; onClear?: () => void }) {
+  const block = usage?.block
+  const limited = usage?.state === 'limited'
   const quotaUnavailable = Boolean(quota) && !keyProviderItems(quota).length
-  if (!cooling && !limited && !quotaUnavailable) return null
+  if (!block && !limited && !quotaUnavailable) return null
+  // The row is narrow, so a held key is one small icon. Hovering (or focusing)
+  // it spells out the reason, the provider's code and the countdown; pressing
+  // it is the "use this key now" escape hatch, e.g. right after a top-up.
+  const blockSummary = block
+    ? [
+        block.reason === 'quota' ? 'Quota exhausted' : block.reason === 'window' ? 'Rate limited' : 'Key rejected',
+        block.code,
+        formatBlockUntil(block.until)
+      ].filter(Boolean).join(' · ')
+    : ''
+  // One framed icon. `outline` draws the neutral border; Orca turns the same
+  // button red only for `tone: "danger"` (it resolves to `destructive-chip`,
+  // which shares the outline's shape), so red means the key needs a person
+  // and a neutral frame means it is waiting out a rolling limit.
+  const blockIcon = !block ? 'error' : block.reason === 'window' ? 'warning' : block.reason === 'auth' ? 'plug' : 'error'
   return (
     <Row gap="xs" align="center" wrap>
-      {cooling ? (
-        <Text size="xs" tone="warning">
-          cooling
-        </Text>
+      {block ? (
+        <IconButton
+          size="xs"
+          variant="outline"
+          icon={blockIcon}
+          {...(block.reason === 'window' ? {} : { tone: 'danger' })}
+          label={blockSummary}
+          tooltip={onClear ? `${blockSummary} — press to use this key now` : blockSummary}
+          {...(onClear ? { onPress: onClear } : {})}
+        />
       ) : null}
       {limited ? (
         <Text size="xs" tone="danger">
@@ -4526,7 +4602,11 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                           onChange={(checked) => void updateProviderKey(provider.name, key.secretKey, { enabled: checked })}
                         />
                       </Box>
-                      <KeyBadges usage={keyUsageEntry} quota={keyQuotaEntry} />
+                      <KeyBadges
+                        usage={keyUsageEntry}
+                        quota={keyQuotaEntry}
+                        onClear={keyUsageEntry?.block ? () => void clearKeyBlock(provider.name, key) : undefined}
+                      />
                     </Row>
                   </Box>
                   {rateLines.length ? (
@@ -4757,14 +4837,6 @@ function VpnServersCard() {
       description="Reusable HTTP CONNECT or SOCKS5 servers. Add as many as you like, then attach one to a route under Routing to tunnel that route's traffic through it."
     >
       <Stack gap="sm">
-        {servers.some((server) => server.id === 'sample-us-proxy' || server.name.includes('(sample)')) ? (
-          <Callout tone="warning">
-            <Text size="xs">
-              The sample public proxy is untrusted: its operator can see your prompts and provider keys, and it may stop
-              working at any time. Use it only for a quick test, then replace it with your own VPN.
-            </Text>
-          </Callout>
-        ) : null}
         {servers.length ? (
           <Stack gap="xs">
             {servers.map((server) => (
@@ -4871,8 +4943,8 @@ function SchedulerSettings() {
           onChange={(checked) => saveScheduler({ priorityTiers: checked })}
         />
         <Text muted size="xs">
-          Lower priority numbers go first. Higher tiers are used only when the preferred tier is cooling, exhausted,
-          or has no headroom left.
+          Lower priority numbers go first. Higher tiers are used only when the preferred tier is exhausted or has no
+          headroom left.
         </Text>
         <Switch
           label="Prefer keys with headroom"
@@ -4904,8 +4976,10 @@ function SchedulerSettings() {
           cooldown.
         </Text>
         <Text muted size="xs">
-          When every key is cooling or over its limit, requests return HTTP 420 with code{' '}
-          <Code>all_keys_exhausted</Code>.
+          When every key is over its limit, requests return HTTP 429 with code{' '}
+          <Code>all_keys_exhausted</Code>. Real upstream responses, including 429 and <Code>Retry-After</Code>, are
+          passed through unchanged; the router keeps no cross-request key cooldowns. The legacy <Code>420</Code> status
+          is only used when <Code>exhaustedStatus: 420</Code> is configured explicitly.
         </Text>
       </Stack>
     </Card>
@@ -6697,15 +6771,30 @@ function RequestOptimization() {
 
 function AgentRow({ route }: { route: AgentRoute }) {
   return (
-    <Row justify="between" align="center" gap="sm">
-      <Box grow>
-        <Text size="sm" weight="medium" truncate>
-          {route.name}
-        </Text>
-      </Box>
-      {/* Orca's Switch requires a label; a zero-width space hides it. */}
-      <Switch label={'\u200B'} checked={route.enabled} onChange={(checked) => void toggleAgent(route, checked)} />
-    </Row>
+    <Stack gap="xs">
+      <Row justify="between" align="center" gap="sm">
+        <Box grow>
+          <Text size="sm" weight="medium" truncate>
+            {route.name}
+          </Text>
+        </Box>
+        {/* Orca's Switch requires a label; a zero-width space hides it. */}
+        <Switch label={'\u200B'} checked={route.enabled} onChange={(checked) => void toggleAgent(route, checked)} />
+      </Row>
+      {route.globalCapable ? (
+        <Row justify="between" align="center" gap="sm">
+          <Text size="xs" muted>
+            Write global config
+          </Text>
+          <Switch
+            label={'\u200B'}
+            checked={route.global}
+            disabled={!route.enabled}
+            onChange={(checked) => void toggleAgentGlobal(route, checked)}
+          />
+        </Row>
+      ) : null}
+    </Stack>
   )
 }
 
@@ -6714,6 +6803,7 @@ function Profiles() {
   const installed = agents.filter((agent) => agent.installed)
   const others = agents.filter((agent) => !agent.installed)
   const enabledCount = agents.filter((agent) => agent.enabled).length
+  const globalCount = agents.filter((agent) => agent.globalCapable && agent.global).length
   return (
     <Stack gap="md">
       <InfoBanner
@@ -6724,7 +6814,9 @@ function Profiles() {
         <Text size="sm">
           This is the list of coding agents Orca can launch. While the gateway is running, each enabled agent is pointed
           at it at launch: env-based agents get the gateway address and auth, and OpenCode and Codex also get a
-          generated list of your providers and models. Turn an agent off to leave it on its own settings.
+          generated list of your providers and models. Turn an agent off to leave it on its own settings. The
+          "Write global config" switch is separate and off by default: it publishes the provider into that agent's own
+          config file, so plain terminal sessions outside Orca use it too.
         </Text>
       </InfoBanner>
 
@@ -6767,7 +6859,8 @@ function Profiles() {
 
       {agents.length ? (
         <Text muted size="xs">
-          {enabledCount} of {agents.length} agents routed through the gateway.
+          {enabledCount} of {agents.length} agents routed through the gateway
+          {globalCount ? `; ${globalCount} also publish a global config.` : '.'}
         </Text>
       ) : null}
     </Stack>
@@ -7106,7 +7199,7 @@ function Import() {
 // Web chat mode inside the Add provider dialog — free web subscriptions.
 // ---------------------------------------------------------------------------
 const WEBCHAT_SERVICES = [
-  { transport: 'deepseek-web' as const, name: 'DeepSeek Web', detail: 'chat.' + 'deepseek.com · V4 Flash / Expert · thinking & search', website: 'https://chat.' + 'deepseek.com/', logo: 'assets/deepseek-web.png' },
+  { transport: 'deepseek-web' as const, name: 'DeepSeek Web', detail: 'chat.deepseek.com · V4 Flash / Expert · thinking & search', website: 'https://chat.deepseek.com/', logo: 'assets/deepseek-web.png' },
   { transport: 'qwen-web' as const, name: 'Qwen Web', detail: 'chat.qwen.ai · Qwen3.7 Max / Plus · thinking', website: 'https://chat.qwen.ai/', logo: 'assets/qwen-web.png' }
 ]
 type WebChatStatus = { configured: boolean; secretKey: string; headersCaptured: boolean; session: { mode: string; port: number; startedAt: number } | null }
