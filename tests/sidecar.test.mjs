@@ -2,12 +2,27 @@
 // Run: node --test tests/
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { connect as netConnect } from 'node:net'
-import {
+
+// Activating the worker publishes the global Codex block, the OpenCode
+// provider and the per-agent configs, and deactivating it restores them. Those
+// paths come from HOME/TMPDIR (captured when worker/main.mjs and
+// worker/agent-config.mjs load), so redirect them before the import or a test
+// that activates with `enabled: false` rewrites the developer's own
+// ~/.codex/config.toml and empties the real agent-config backups.
+const sandbox = mkdtempSync(join(tmpdir(), 'orca-sidecar-'))
+const sandboxEnv = ['HOME', 'XDG_CONFIG_HOME', 'TMPDIR', 'CODEX_HOME'].map((key) => [key, process.env[key]])
+process.env.HOME = sandbox
+process.env.XDG_CONFIG_HOME = join(sandbox, 'xdg')
+process.env.TMPDIR = join(sandbox, 'tmp')
+process.env.CODEX_HOME = join(sandbox, 'codex')
+mkdirSync(process.env.TMPDIR, { recursive: true })
+
+const {
   applyCodexGlobal,
   buildCodexManagedConfig,
   injectCodexProvider,
@@ -15,8 +30,9 @@ import {
   modelsDevIndex,
   modelsDevLimits,
   modelsDevWindowsForConfig,
-  restoreCodexGlobal
-} from '../worker/main.mjs'
+  restoreCodexGlobal,
+  default: activate
+} = await import('../worker/main.mjs')
 import {
   DEFAULT_CONFIG,
   PROVIDER_PRESETS,
@@ -83,6 +99,14 @@ import {
   semanticParamsKey,
   shouldCacheRequest
 } from '../worker/cache.mjs'
+
+test.after(() => {
+  for (const [key, value] of sandboxEnv) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  rmSync(sandbox, { recursive: true, force: true })
+})
 
 const anthropicProvider = {
   name: 'anthropic',
@@ -2686,7 +2710,6 @@ test('worker key pool handlers add, update and remove keys without resurrecting 
     events: { on: () => {} },
     log: () => {}
   }
-  const { default: activate } = await import('../worker/main.mjs')
   await activate(orca)
   const call = (name, input) => handlers.get(name)(input)
   const keysOf = async () => {
