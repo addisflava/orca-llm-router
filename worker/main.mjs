@@ -578,6 +578,24 @@ function writeCodexConfigFile(path, text) {
   renameSync(temporary, path)
 }
 
+// Global-config writes are rare, so one line in `orca plugin logs` is what tells
+// a stripped Codex block apart from one that was never written. A failure used
+// to disappear into `.catch(() => {})` and stayed invisible until a resume broke.
+function codexConfigLog(level, message) {
+  try {
+    if (level === 'error') console.warn(`[llm-router] ${message}`)
+    else console.info(`[llm-router] ${message}`)
+  } catch {
+    /* logging must never break routing */
+  }
+}
+
+function reportCodexConfigFailure(action) {
+  return (error) => {
+    codexConfigLog('error', `codex config: ${action} failed: ${error?.message ?? error}`)
+  }
+}
+
 export async function applyCodexGlobal(orca, options) {
   if (!orca || !options?.catalogPath) return null
   const { path, text: current } = readCodexConfigFile()
@@ -633,6 +651,7 @@ export async function applyCodexGlobal(orca, options) {
   const next = buildCodexManagedConfig(current, options)
   if (next === current) return path
   writeCodexConfigFile(path, next)
+  codexConfigLog('info', `codex config: published the managed provider and profile to ${path}`)
   return path
 }
 
@@ -662,6 +681,7 @@ export async function restoreCodexGlobal(orca) {
   writeCodexConfigFile(path, next ? `${next}\n` : '')
   lastCodexBackup = null
   await storageDelete(orca, CODEX_CONFIG_BACKUP_KEY)
+  codexConfigLog('info', `codex config: removed the managed provider and profile from ${path}`)
   return true
 }
 
@@ -684,7 +704,7 @@ export async function applyGlobalAgentConfig(orca, current, { codex = true, open
         catalogPath: catalog.path,
         model: catalog.model,
         reasoningEffort: profile?.reasoningEffort
-      }).catch(() => {})
+      }).catch(reportCodexConfigFailure('publish'))
     }
   }
   if (opencode) {
@@ -697,7 +717,7 @@ export async function applyGlobalAgentConfig(orca, current, { codex = true, open
 }
 
 export async function restoreGlobalAgentConfig(orca, { codex = true, opencode = true } = {}) {
-  if (codex) await restoreCodexGlobal(orca).catch(() => {})
+  if (codex) await restoreCodexGlobal(orca).catch(reportCodexConfigFailure('remove'))
   if (opencode && restoreOpenCodeUserConfig()) reloadOpenCodeConfig()
 }
 
@@ -745,16 +765,6 @@ function profilePublishesGlobally(profile) {
   return profile.scope !== 'router-only'
 }
 
-function codexGlobalActive(current = config) {
-  if (!settings.enabled || sidecar?.status().running !== true) return false
-  return settings.routeOutsideOrca || codexProfileRouted(current)
-}
-
-function openCodeGlobalActive(current = config) {
-  if (!settings.enabled || sidecar?.status().running !== true) return false
-  return settings.routeOutsideOrca || openCodeProfileRouted(current)
-}
-
 // Every other agent that reads its provider from its own config file is also
 // opt-in: only a stored profile with `enabled: true` publishes the router
 // catalog to Gemini, Qwen, Crush, Droid and the rest.
@@ -771,17 +781,10 @@ function enabledAgentIds(current = config) {
   return ids
 }
 
-function otherAgentGlobalActive(current = config) {
-  if (!settings.enabled || sidecar?.status().running !== true) return false
-  return enabledAgentIds(current).size > 0
-}
-
 async function syncGlobalAgentConfig(orca, current) {
   if (!orca) return false
-  const codex = codexGlobalActive(current)
-  const opencode = openCodeGlobalActive(current)
-  const others = otherAgentGlobalActive(current)
-  if (!codex) await restoreCodexGlobal(orca).catch(() => {})
+  const { codex, opencode, others } = globalPublishFlags(current)
+  if (!codex) await restoreCodexGlobal(orca).catch(reportCodexConfigFailure('remove'))
   if (!opencode) restoreOpenCodeUserConfig()
   if (!codex && !opencode && !others) {
     restoreAgentConfigs()
@@ -1252,8 +1255,14 @@ async function ensureRunning(orca) {
     await syncGlobalAgentConfig(orca, config)
   } catch (error) {
     diagnosticsLog('error', `sidecar failed to start: ${error?.message ?? error}`)
-    // The sidecar is down, so the global writes must not be left behind.
-    await syncGlobalAgentConfig(orca, config).catch(() => {})
+    // The gateway never came up, so the global writes must not be left behind.
+    // Taking the restore path directly keeps this from depending on `running`.
+    await restoreGlobalAgentConfig(orca).catch(reportCodexConfigFailure('remove'))
+    restoreAgentConfigs()
+    codexConfigLog(
+      'error',
+      `codex config: gateway failed to start, removed the global blocks: ${error?.message ?? error}`
+    )
     await hostCall(orca, 'notifications.show', {
       title: 'Orca LLM Router',
       body: `Sidecar failed to start: ${error?.message ?? error}`
@@ -1265,8 +1274,10 @@ async function stopSidecar(orca) {
   await sidecar?.stop?.().catch(() => {})
   diagnosticsLog('info', 'gateway stopped')
   boundAddress = null
-  // The sidecar is stopped now, so this always takes the restore path.
-  await syncGlobalAgentConfig(orca, config)
+  // Stopping is explicit: nothing may keep pointing at a closed port, so take
+  // the restore path directly instead of inferring it from the stopped sidecar.
+  await restoreGlobalAgentConfig(orca).catch(() => {})
+  restoreAgentConfigs()
   await announce(orca, false, settings.port)
 }
 
