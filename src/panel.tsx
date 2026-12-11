@@ -46,6 +46,538 @@ import {
 import type { AgentRoute, DetectedRouterInfo, FallbackPolicy, KeyProviderUsage, LogEntry, ModelRoute, ModelTarget, ProviderConfig, ProviderHealthView, ProviderKeyUsage, ProviderKeyUsageReport, ProviderPreset, ProviderUsageMeter, ProviderView, RouterConfig, UsageConnector, UsageMeterMapping, PolicyCondition, PolicyRewrite, RequestPolicy, VpnServerConfig } from './protocol'
 
 // ---------------------------------------------------------------------------
+// Localization (zh-CN). tr() looks up the English source text; anything not in
+// the table, and every string while the language is English, passes through.
+// ---------------------------------------------------------------------------
+const uiLang = atom('uiLang', 'zh', { persist: 'plugin' })
+
+const ZH: Record<string, string> = {
+  "degraded": "降级",
+  "healthy": "健康",
+  "stale": "数据过期",
+  "— backed by one or more": "，背后对应一个或多个",
+  "; the model names your agents send live under": "；Agent 发送的模型名位于",
+  ". The current credentials stay saved until new ones are verified.": "。新凭据验证通过前，当前凭据会一直保留。",
+  ". Their saved models are unchanged.": "。其已保存的模型保持不变。",
+  "A policy fallback runs after the primary target fails. Add routes or raw provider/model targets in the order they should be tried.": "策略回退在主目标失败后执行。按尝试顺序添加路由或原始的 provider/model 目标。",
+  "A route is the model name your agents send — like": "路由就是 Agent 发送的模型名，例如",
+  "Add a key to read provider usage.": "添加一个密钥后才能读取服务商用量。",
+  "Add a policy": "添加策略",
+  "Add a provider": "添加服务商",
+  "Add a provider first": "请先添加服务商",
+  "Add a route": "添加路由",
+  "Add a web account once and every agent can use it through the gateway like any other provider. The router keeps the remote chat per conversation and recovers from empty replies, context overflow and stale sessions. Login opens a private Chrome window in Orca; credentials go straight to Orca's secret vault.": "添加一次网页账号，所有 Agent 都能像使用其他服务商一样通过网关使用它。路由器会为每个对话保留对应的远程聊天，并能从空回复、上下文溢出和失效会话中自动恢复。登录会在 Orca 里打开一个无痕 Chrome 窗口，凭据直接存入 Orca 的密钥库。",
+  "Add another key": "再添加一个密钥",
+  "Add as a provider": "添加为服务商",
+  "Add as many keys as you like; they form the provider's pool. Names are filled in for you, and keys are stored in Orca's secret store.": "可以添加任意多个密钥，它们组成该服务商的密钥池。名称会自动填写，密钥保存在 Orca 的密钥库中。",
+  "Add endpoint": "添加端点",
+  "Add key": "添加密钥",
+  "Add policy": "添加策略",
+  "Add provider": "添加服务商",
+  "Add providers and routes first, or use Edit as text.": "请先添加服务商和路由，或使用“以文本编辑”。",
+  "Add rewrite": "添加改写",
+  "Add route": "添加路由",
+  "Add VPN server": "添加 VPN 服务器",
+  "Agent": "Agent",
+  "Agents": "Agent",
+  "agents routed through the gateway.": "个 Agent 通过网关路由。",
+  "Aggressive — also shortens old turns": "激进：另外缩短旧的对话轮次",
+  "ago": "前",
+  "aliases": "个别名",
+  "All upstream calls for this route — including streams — go through the selected server. Other routes stay direct. Add servers under Settings.": "此路由的所有上游调用（包括流式请求）都经所选服务器转发，其他路由仍直连。服务器在“设置”中添加。",
+  "Always matches": "始终匹配",
+  "An empty target is skipped.": "空目标会被跳过。",
+  "Anthropic base URL": "Anthropic 基础地址",
+  "Anti-bot headers were not captured — reconnect and send a test message in the browser.": "没有捕获到反爬请求头。请重新连接，并在浏览器里发送一条测试消息。",
+  "API key": "API 密钥",
+  "Append to array": "追加到数组末尾",
+  "at limit": "已达上限",
+  "auth": "认证",
+  "Auth": "认证",
+  "Avg latency": "平均延迟",
+  "Base URL": "基础地址",
+  "Base URLs and the protocols each one serves.": "基础地址及各自支持的协议。",
+  "By credential key": "按凭据密钥",
+  "cache": "缓存",
+  "Cache": "缓存",
+  "Cache hits": "缓存命中",
+  "Cache lifetime (seconds)": "缓存有效期（秒）",
+  "Cached": "缓存",
+  "Cancel": "取消",
+  "Cancel login": "取消登录",
+  "Capture credentials": "捕获凭据",
+  "Capturing…": "捕获中…",
+  "Change port": "修改端口",
+  "Changing the port restarts a running gateway; both base URLs above follow it.": "修改端口会重启正在运行的网关，上面两个基础地址会随之更新。",
+  "Checking...": "检查中...",
+  "Choose a provider preset": "选择服务商预设",
+  "Choose an OpenAI-compatible provider": "选择一个兼容 OpenAI 的服务商",
+  "Choose how to reconnect": "选择重新连接的方式",
+  "Circuit breaker": "熔断器",
+  "circuit open": "熔断中",
+  "Claude requests": "Claude 请求",
+  "Clear": "清空",
+  "Clear request log": "清空请求日志",
+  "Client access": "客户端访问",
+  "Close": "关闭",
+  "Close model picker": "关闭模型选择器",
+  "Close model search": "关闭模型搜索",
+  "Closing…": "正在关闭…",
+  "Collapse": "收起",
+  "Collapse details": "收起详情",
+  "Collapse request details": "收起请求详情",
+  "Compress old tool output": "压缩旧的工具输出",
+  "Compress prompts": "压缩提示词",
+  "Compression": "压缩",
+  "Compression mode": "压缩模式",
+  "Config JSON": "配置 JSON",
+  "Configuration": "配置",
+  "connected": "已连接",
+  "Connected": "已连接",
+  "connections ·": "个连接 ·",
+  "contains (deep)": "包含（深度）",
+  "Context relay": "上下文接力",
+  "Context relay on failover": "故障转移时接力上下文",
+  "cooling": "冷却中",
+  "Copy key": "复制密钥",
+  "Copy summary": "复制摘要",
+  "Copy this key now": "请立即复制此密钥",
+  "Copy usage summary": "复制用量摘要",
+  "Cost": "费用",
+  "Cost by day": "每日费用",
+  "Cost saved": "节省的费用",
+  "Couldn't reach": "无法连接",
+  "Create client key": "创建客户端密钥",
+  "Create key": "创建密钥",
+  "Credential": "凭据",
+  "Credentials (optional)": "凭据（可选）",
+  "Credentials captured. The Chrome window stays open — finish logging in or send your test message, then press Done to close it.": "已捕获凭据。Chrome 窗口会保持打开：完成登录或发送测试消息后，点“完成”关闭它。",
+  "Credentials JSON": "凭据 JSON",
+  "Custom provider": "自定义服务商",
+  "Daily activity": "每日活动",
+  "Default model": "默认模型",
+  "Default model (optional)": "默认模型（可选）",
+  "Delete field": "删除字段",
+  "Delete policy": "删除策略",
+  "Delete provider": "删除服务商",
+  "Delete route": "删除路由",
+  "Details": "详情",
+  "Detect local routers": "检测本地路由器",
+  "Detected local routers": "检测到的本地路由器",
+  "Detecting…": "检测中…",
+  "Digest length per turn": "每轮摘要长度",
+  "Direct (no VPN)": "直连（不走 VPN）",
+  "disabled": "已禁用",
+  "Dismiss": "忽略",
+  "Display name": "显示名称",
+  "does not contain": "不包含",
+  "does not equal": "不等于",
+  "Done": "完成",
+  "Each line is one request: the model sent, the provider/model that served it, the key used, status, latency and any failover. Search that text directly, or narrow it with": "每一行是一个请求：发送的模型、实际提供服务的 provider/model、使用的密钥、状态、延迟以及是否发生故障转移。可以直接搜索这些文字，也可以用下面的写法缩小范围：",
+  "Edit": "编辑",
+  "Edit as text": "以文本编辑",
+  "Edit gateway port": "编辑网关端口",
+  "Edit key": "编辑密钥",
+  "Edit key options": "编辑密钥选项",
+  "Edit policy": "编辑策略",
+  "Edit route": "编辑路由",
+  "Edit VPN server": "编辑 VPN 服务器",
+  "Either condition. Also AND, NOT, &&, || and !.": "满足任一条件即可。也支持 AND、NOT、&&、|| 和 !。",
+  "Embedding model": "向量模型",
+  "Embedding provider": "向量模型服务商",
+  "Enabled": "启用",
+  "Endpoint": "端点",
+  "Endpoints": "端点",
+  "equals (loose / numeric)": "等于（宽松/数值）",
+  "Errors": "错误",
+  "Errors only": "只看错误",
+  "Estimated cost": "预估费用",
+  "Estimated spend": "预估支出",
+  "Every request": "每个请求",
+  "Every request the gateway handles shows up here with its route, selected model, status, latency and tokens. Launch an agent to see traffic.": "网关处理的每个请求都会显示在这里，包括路由、选中的模型、状态、延迟和 Token。启动一个 Agent 就能看到流量。",
+  "Everything here is global: it applies to every provider and route. Global Policies are matched in order and can rewrite a request or append a fallback chain. The other cards control request optimization, key scheduling and circuit breaking, client API keys for tools outside Orca, and config import/export.": "这里的所有设置都是全局的，作用于每个服务商和路由。全局策略按顺序匹配，可以改写请求或追加回退链。其他卡片用于请求优化、密钥调度和熔断、给 Orca 之外工具使用的客户端 API 密钥，以及配置的导入导出。",
+  "Exact — canonical request hash": "精确：规范化后的请求哈希",
+  "Expand": "展开",
+  "Expand details": "展开详情",
+  "Expand request details": "展开请求详情",
+  "Expires at": "过期时间",
+  "Export config": "导出配置",
+  "Export CSV": "导出 CSV",
+  "Export request log": "导出请求日志",
+  "Export usage CSV": "导出用量 CSV",
+  "failover": "故障转移",
+  "Failover": "故障转移",
+  "Failover or when the prompt is large": "故障转移时或提示词较大时",
+  "Failover trail": "故障转移记录",
+  "failovers": "次故障转移",
+  "Failovers": "故障转移",
+  "Fallback": "回退",
+  "Fallback chain": "回退链",
+  "Fallback entries": "回退条目",
+  "Fastest available first": "最快可用的优先",
+  "Fastest first ranks targets at request time. Switch to ordered to set a fixed sequence.": "“最快优先”会在请求时对目标排序。切换到“按顺序”可设置固定顺序。",
+  "Fetch all models": "获取全部模型",
+  "Fetch all models from all providers": "从所有服务商获取全部模型",
+  "Fetch models": "获取模型",
+  "Fetch the provider's reported usage": "获取服务商上报的用量",
+  "Fetch usage": "获取用量",
+  "Fetching...": "获取中...",
+  "Fetching…": "获取中…",
+  "Field": "字段",
+  "Fields: provider, route, agent, model, request, target, key, status, error, code, policy, protocol, stream, latency, tokens, input, output, cost, bytes, attempts, cache. Combine with AND / OR / NOT, parentheses and numeric comparisons.": "字段：provider、route、agent、model、request、target、key、status、error、code、policy、protocol、stream、latency、tokens、input、output、cost、bytes、attempts、cache。可以用 AND / OR / NOT、括号和数值比较组合条件。",
+  "Fields: provider, route, agent, model, request, target, key, status, error, code, policy, protocol, stream, latency, tokens, input, output, cost, bytes, attempts, cache. Quote values with spaces, e.g.": "字段：provider、route、agent、model、request、target、key、status、error、code、policy、protocol、stream、latency、tokens、input、output、cost、bytes、attempts、cache。值中含空格时要加引号，例如",
+  "Filter by provider or model": "按服务商或模型筛选",
+  "Filter by route or provider/model": "按路由或 provider/model 筛选",
+  "Filter fallback targets": "筛选回退目标",
+  "Filter models": "筛选模型",
+  "Filter models by name": "按名称筛选模型",
+  "Filter targets": "筛选目标",
+  "finds requests without an error.": "查找没有错误的请求。",
+  "Free web subscriptions, routed natively": "免费网页订阅，原生路由",
+  "From preset": "从预设添加",
+  "Gateway": "网关",
+  "Gateway is not listening": "网关未在监听",
+  "Gateway port": "网关端口",
+  "Global Policies": "全局策略",
+  "Global Policy": "全局策略",
+  "greater than": "大于",
+  "greater than or equal": "大于等于",
+  "Group with parentheses.": "用括号分组。",
+  "Hide options": "隐藏选项",
+  "Hide paste form": "隐藏粘贴表单",
+  "Home": "首页",
+  "Home proxy": "家用代理",
+  "Hostnames are resolved by the proxy, so DNS queries do not leave locally.": "主机名由代理解析，DNS 查询不会从本机发出。",
+  "How each provider's key pool is used, and when a provider is skipped after repeated failures.": "每个服务商的密钥池如何使用，以及连续失败后何时跳过该服务商。",
+  "How routing works": "路由如何工作",
+  "How settings work": "设置如何工作",
+  "How to search the request log": "如何搜索请求日志",
+  "HTTP CONNECT proxy": "HTTP CONNECT 代理",
+  "Import a Claude Code Router or OmniRoute config, export this one, or detect local router data.": "导入 Claude Code Router 或 OmniRoute 配置、导出当前配置，或检测本地的路由器数据。",
+  "Import both (CCR + OmniRoute)": "两个都导入（CCR + OmniRoute）",
+  "Import CCR": "导入 CCR",
+  "Import config": "导入配置",
+  "Import JSON": "导入 JSON",
+  "Import OmniRoute": "导入 OmniRoute",
+  "in ·": "输入 ·",
+  "in order": "按顺序",
+  "In the order selected": "按选择的顺序",
+  "in this window.": "（当前时间范围内）。",
+  "Input": "输入",
+  "Keep sessions on one key": "同一会话固定使用一个密钥",
+  "Key": "密钥",
+  "Key name": "密钥名称",
+  "Key pool": "密钥池",
+  "Key scheduling": "密钥调度",
+  "Keys": "密钥",
+  "keys ·": "个密钥 ·",
+  "Large-prompt threshold (characters)": "大提示词阈值（字符）",
+  "Latency": "延迟",
+  "less than": "小于",
+  "less than or equal": "小于等于",
+  "Limits JSON": "限额 JSON",
+  "Lite — whitespace and ANSI only": "轻度：只处理空白和 ANSI 控制码",
+  "Live": "实时",
+  "Load file": "加载文件",
+  "Loading gateway status": "正在加载网关状态",
+  "Loading usage": "正在加载用量",
+  "Loading…": "加载中…",
+  "Local limits": "本地限额",
+  "Login in progress": "登录中",
+  "Logs": "日志",
+  "Lower priority numbers go first. Higher tiers are used only when the preferred tier is cooling, exhausted, or has no headroom left.": "优先级数字越小越先使用。只有优先层在冷却、耗尽或没有余量时，才会使用更高的层。",
+  "Map JSON fields with paths like $.data.balance. Set limit, used, or remaining; remaining is derived from limit minus used.": "用 $.data.balance 这样的路径映射 JSON 字段。可设置 limit、used 或 remaining；remaining 由 limit 减去 used 得出。",
+  "Match": "匹配",
+  "Match all requests": "匹配所有请求",
+  "Match mode": "匹配模式",
+  "Match source": "匹配来源",
+  "Match value": "匹配值",
+  "matches glob (*)": "匹配通配符（*）",
+  "Merge": "合并",
+  "Merge with current config": "与当前配置合并",
+  "Meters JSON": "计量 JSON",
+  "Migrated failover chains": "已迁移的故障转移链",
+  "Minimum request size (characters)": "最小请求大小（字符）",
+  "Model": "模型",
+  "Model alias": "模型别名",
+  "Model IDs": "模型 ID",
+  "Model IDs, optionally `id | contextWindow | maxOutput`.": "模型 ID，可写成 `id | contextWindow | maxOutput`。",
+  "model name used by agents.": "Agent 使用的模型名。",
+  "Models": "模型",
+  "Move down": "下移",
+  "Move up": "上移",
+  "Name": "名称",
+  "new": "新",
+  "New policy": "新建策略",
+  "New route": "新建路由",
+  "No agent requests recorded in this window.": "此时间范围内没有 Agent 请求记录。",
+  "No agents detected": "未检测到 Agent",
+  "No auth": "无认证",
+  "No client keys yet. These are bearer keys for tools outside Orca — scripts, other editors, shared machines. Orca-launched agents use the internal launch token and need none.": "还没有客户端密钥。这些是给 Orca 之外的工具（脚本、其他编辑器、共享机器）使用的 Bearer 密钥。由 Orca 启动的 Agent 使用内部启动令牌，不需要这些密钥。",
+  "no data": "无数据",
+  "No expiry": "永不过期",
+  "No fallback": "无回退",
+  "no fallback set": "未设置回退",
+  "no key": "无密钥",
+  "No matching requests": "没有匹配的请求",
+  "no models": "无模型",
+  "No models discovered": "未发现模型",
+  "No models match the filter.": "没有符合筛选条件的模型。",
+  "No models match the search.": "没有符合搜索条件的模型。",
+  "No policies yet. Add one to rewrite a request, set a default model, or append a fallback chain.": "还没有策略。添加一条来改写请求、设置默认模型或追加回退链。",
+  "No provider could be resolved for this entry.": "无法为此条目找到服务商。",
+  "No provider models yet.": "还没有服务商模型。",
+  "No provider models yet. Add models under Providers first.": "还没有服务商模型。请先在“服务商”中添加模型。",
+  "No provider returned any models.": "没有服务商返回模型。",
+  "No provider spend recorded in this window.": "此时间范围内没有服务商支出记录。",
+  "No requests yet": "还没有请求",
+  "No requests yet.": "还没有请求。",
+  "No rewrites. The policy can still select a model or attach a fallback.": "没有改写规则。策略仍然可以选择模型或挂接回退。",
+  "No route requests recorded in this window.": "此时间范围内没有路由请求记录。",
+  "No routes or provider models yet.": "还没有路由或服务商模型。",
+  "No servers yet. Add one below, then pick it on a route.": "还没有服务器。在下面添加一个，再到路由里选择它。",
+  "No targets match the filter.": "没有符合筛选条件的目标。",
+  "No usage recorded": "没有用量记录",
+  "No usage recorded yet. Launch an agent and send a request.": "还没有用量记录。启动一个 Agent 并发送请求试试。",
+  "Not signed in": "未登录",
+  "Number of attempts on the same target before moving to the next.": "切换到下一个目标前，在同一目标上尝试的次数。",
+  "Numeric fields take >, >=, < and <=.": "数值字段支持 >、>=、< 和 <=。",
+  "of": "/",
+  "on a request to skip it.": "请求头。",
+  "One local gateway for every coding agent in Orca. Point an agent at it and you can use any provider or subscription you've configured through a single OpenAI-, Anthropic- or Gemini-compatible address. Keys stay in Orca's secret store, are rotated across pools, and protocol and reasoning differences are handled for you — agent code doesn't change.": "为 Orca 里所有编程 Agent 提供一个本地网关。把 Agent 指向它，就能通过一个兼容 OpenAI、Anthropic 或 Gemini 的地址，使用你配置过的任何服务商或订阅。密钥保存在 Orca 的密钥库中，并在密钥池中轮换；协议和推理参数的差异由网关处理，Agent 代码无需改动。",
+  "Only after moving to another target": "只在切换到其他目标后",
+  "Only cache up to temperature": "只缓存不超过此温度的请求",
+  "Open request log": "打开请求日志",
+  "OpenAI base URL": "OpenAI 基础地址",
+  "Opening Chrome…": "正在打开 Chrome…",
+  "Opening…": "正在打开…",
+  "Operation": "操作",
+  "Operator": "运算符",
+  "Opt-in prompt compression, failover context relay, and a response cache. When off, the gateway forwards your payload unchanged.": "可选的提示词压缩、故障转移上下文接力和响应缓存。关闭时，网关原样转发你的请求内容。",
+  "Optimization ROI": "优化收益",
+  "Optional. Requests rpm/rph/rpd, tokens tpm/tph/tpd, images ipm/iph/ipd, or quotas maxRequests / maxTokens.": "可选。请求数 rpm/rph/rpd、Token 数 tpm/tph/tpd、图片数 ipm/iph/ipd，或总额度 maxRequests / maxTokens。",
+  "Options": "选项",
+  "or": "或",
+  "Or import from file path": "或从文件路径导入",
+  "Orca did not find any coding agents on PATH. Install one, restart Orca, and it appears here.": "Orca 没有在 PATH 中找到任何编程 Agent。安装一个后重启 Orca，它就会出现在这里。",
+  "Orca-launched agents use the internal launch token and need none of these.": "由 Orca 启动的 Agent 使用内部启动令牌，不需要这些密钥。",
+  "Order:": "顺序：",
+  "Ordered request matchers. The first one that matches can rewrite the request, set a default model, or append a fallback chain.": "按顺序匹配的请求规则。第一个匹配的规则可以改写请求、设置默认模型或追加回退链。",
+  "Other Orca agents": "其他 Orca Agent",
+  "out": "输出",
+  "Output": "输出",
+  "Overview": "概览",
+  "Pass through": "直接放行",
+  "Paste auth JSON": "粘贴认证 JSON",
+  "Paste config JSON (Claude Code Router, OmniRoute, or native format)": "粘贴配置 JSON（Claude Code Router、OmniRoute 或原生格式）",
+  "Paste the replacement key": "粘贴替换用的密钥",
+  "Path": "路径",
+  "Path to .sqlite or .json file": ".sqlite 或 .json 文件路径",
+  "Paths use dot notation. JSON values such as numbers, booleans and objects are parsed automatically.": "路径使用点号表示法。数字、布尔值和对象等 JSON 值会自动解析。",
+  "Per-provider endpoints, models and keys live under": "各服务商的端点、模型和密钥位于",
+  "Pick a provider preset; it fills in the base URL, protocols and default models.": "选择一个服务商预设，它会自动填好基础地址、协议和默认模型。",
+  "Point agents at these addresses": "让 Agent 指向这些地址",
+  "Policies": "策略",
+  "Policy": "策略",
+  "Policy name": "策略名称",
+  "Port": "端口",
+  "Prefer keys with headroom": "优先使用有余量的密钥",
+  "Prepend to array": "插入到数组开头",
+  "Preset": "预设",
+  "Priority": "优先级",
+  "Priority tiers": "优先级分层",
+  "Probe for a usage source": "探测用量来源",
+  "profiles": "个配置档",
+  "Prompt compression": "提示词压缩",
+  "Protocol": "协议",
+  "Provider": "服务商",
+  "Provider circuit breaker": "服务商熔断",
+  "Provider name": "服务商名称",
+  "Provider quota": "服务商额度",
+  "Provider quotas & balances": "服务商额度与余额",
+  "Providers": "服务商",
+  "providers ·": "个服务商 ·",
+  "Providers are the model services your agents reach through the gateway — OpenAI, Anthropic, Gemini, a local server, a free web-chat account, or any compatible endpoint. Each owns its endpoints, protocols, model list and key pool. Keys are rotated by priority and weight, stored only as names in Orca's secret store, and a provider is skipped while its circuit is open. Use": "服务商是 Agent 通过网关访问的模型服务：OpenAI、Anthropic、Gemini、本地服务、免费网页聊天账号，或任何兼容的端点。每个服务商有自己的端点、协议、模型列表和密钥池。密钥按优先级和权重轮换，在 Orca 密钥库中只以名称保存；服务商熔断期间会被跳过。用",
+  "Proxy password": "代理密码",
+  "Proxy username": "代理用户名",
+  "Pruned chars": "裁剪的字符数",
+  "Quota": "额度",
+  "quota unavailable": "额度不可用",
+  "Recent activity": "最近活动",
+  "Recent turns to leave untouched": "保持不动的最近轮数",
+  "Reconnect": "重新连接",
+  "Reconnect account": "重新连接账号",
+  "Recovered": "已恢复",
+  "Refresh quotas": "刷新额度",
+  "Refresh status": "刷新状态",
+  "Refresh usage": "刷新用量",
+  "Remove": "移除",
+  "Remove endpoint": "移除端点",
+  "Remove from array": "从数组中移除",
+  "Remove key": "移除密钥",
+  "Remove this key": "移除此密钥",
+  "Remove this rewrite": "移除此改写",
+  "Remove usage source": "移除用量来源",
+  "Replace in array": "在数组中替换",
+  "Replay an identical successful response without calling upstream. The cache is scoped by client protocol, stream mode and resolved provider/model. Tools, images and requests above the temperature limit are skipped. Send": "对相同的请求直接重放之前成功的响应，不调用上游。缓存按客户端协议、流式模式和最终的 provider/model 区分。带工具、图片或温度超过上限的请求会被跳过。如需绕过缓存，请发送",
+  "reqs ·": "次请求 ·",
+  "request": "个请求",
+  "Request body": "请求体",
+  "Request header": "请求头",
+  "Request headers": "请求头（全部）",
+  "Request log": "请求日志",
+  "Request optimization": "请求优化",
+  "Requested": "请求的模型",
+  "Requests": "请求数",
+  "Requests above this temperature are treated as non-deterministic and are not cached. Default 0.": "温度高于此值的请求被视为非确定性的，不会缓存。默认 0。",
+  "Requests sent to that provider.": "发往该服务商的请求。",
+  "requests unpriced — cost is a lower bound.": "个请求未定价，费用为下限估计。",
+  "Reset": "重置",
+  "Resolved order": "最终顺序",
+  "Response cache": "响应缓存",
+  "Restart gateway": "重启网关",
+  "Retries per target": "每个目标的重试次数",
+  "Retries the same target": "重试同一目标",
+  "Retry delays": "重试间隔",
+  "Reusable HTTP CONNECT or SOCKS5 servers. Add as many as you like, then attach one to a route under Routing to tunnel that route's traffic through it.": "可复用的 HTTP CONNECT 或 SOCKS5 服务器。可以添加任意多个，然后在“路由”里把某个服务器挂到路由上，让该路由的流量经它转发。",
+  "Reuse the same key for a session header or an identical prompt prefix, keeping upstream prompt caches warm.": "对相同的会话请求头或相同的提示词前缀复用同一个密钥，保持上游提示词缓存处于预热状态。",
+  "Revoke key": "吊销密钥",
+  "Rewrite": "改写",
+  "Rewrites": "改写",
+  "Route": "路由",
+  "Routes": "路由",
+  "Routes, policies and fallback chains decide where each request goes, and warm prompt caches are preserved. Add a provider under": "路由、策略和回退链决定每个请求发往哪里，并保留已预热的提示词缓存。先在",
+  "Routing": "路由",
+  "Running": "运行中",
+  "Save": "保存",
+  "Save changes": "保存修改",
+  "Save credentials": "保存凭据",
+  "Save key": "保存密钥",
+  "Save key options": "保存密钥选项",
+  "Save logs": "保存日志",
+  "Save policy": "保存策略",
+  "Save route": "保存路由",
+  "Save usage source": "保存用量来源",
+  "Save VPN server": "保存 VPN 服务器",
+  "Saved as:": "已保存为：",
+  "Saving...": "保存中...",
+  "Saving…": "保存中…",
+  "Search all providers": "搜索所有服务商",
+  "Search logs .. provider=openrouter AND status=529": "搜索日志，例如 provider=openrouter AND status=529",
+  "Search model name...": "搜索模型名称...",
+  "Search models": "搜索模型",
+  "Search request log": "搜索请求日志",
+  "Select models": "选择模型",
+  "selected": "已选",
+  "Selected target": "选中的目标",
+  "Semantic — also use embeddings": "语义：另外使用向量匹配",
+  "Semantic mode calls the embedding model on a cache miss, then compares against stored prompts for the same target. Higher thresholds mean fewer, safer hits.": "语义模式会在缓存未命中时调用向量模型，再与同一目标下已保存的提示词比较。阈值越高，命中越少但越可靠。",
+  "Server host": "服务器地址",
+  "Server name": "服务器名称",
+  "Server port": "服务器端口",
+  "Set up": "设置",
+  "Set value": "设置值",
+  "Settings": "设置",
+  "Show all": "显示全部",
+  "Show less": "收起",
+  "Similarity threshold (0–1)": "相似度阈值（0–1）",
+  "Skip keys that are close to a configured limit while another key has room. The Weight option controls that key's share of traffic.": "当其他密钥还有余量时，跳过接近限额的密钥。“权重”选项决定该密钥分到的流量比例。",
+  "Skip requests with tools": "跳过带工具的请求",
+  "Something went wrong": "出错了",
+  "Spend attribution": "支出归属",
+  "Standard — also caps old plain-text tool output": "标准：另外限制旧的纯文本工具输出",
+  "Start gateway": "启动网关",
+  "starts with": "开头是",
+  "Status": "状态",
+  "Stop gateway": "停止网关",
+  "Stopped": "已停止",
+  "Stored in Orca's secret store.": "保存在 Orca 的密钥库中。",
+  "Stored in Orca's secret store. Leave blank when editing to keep the current credentials.": "保存在 Orca 的密钥库中。编辑时留空则保留当前凭据。",
+  "Stored in Orca's secret store. Limits: rpm/rph/rpd, tpm/tph/tpd, ipm/iph/ipd.": "保存在 Orca 的密钥库中。限额：rpm/rph/rpd、tpm/tph/tpd、ipm/iph/ipd。",
+  "Stored only as an Orca secret. Revoke it here if it leaks.": "只以 Orca 密钥的形式保存。如果泄露，请在这里吊销。",
+  "Success": "成功率",
+  "Suggested models:": "推荐模型：",
+  "Targets": "目标",
+  "Targets are tried from top to bottom. Use the arrows to reorder.": "目标按从上到下的顺序尝试。用箭头调整顺序。",
+  "targets. Routes are the only way to fail over across providers: if a target fails or is rate-limited, the gateway moves to the next one.": "目标。路由是跨服务商故障转移的唯一方式：某个目标失败或被限流时，网关会切换到下一个。",
+  "Temporarily skip a provider after repeated 5xx or timeout failures, then let one probe through after the cooldown.": "服务商连续出现 5xx 或超时错误后暂时跳过它，冷却结束后放行一个探测请求。",
+  "Test": "测试",
+  "Test all": "全部测试",
+  "Test every provider": "测试所有服务商",
+  "Test providers": "测试服务商",
+  "The endpoint did not return any models.": "该端点没有返回任何模型。",
+  "The latest routed requests": "最近路由的请求",
+  "The proxy receives a CONNECT for each upstream endpoint.": "代理会为每个上游端点收到一个 CONNECT 请求。",
+  "The sample public proxy is untrusted: its operator can see your prompts and provider keys, and it may stop working at any time. Use it only for a quick test, then replace it with your own VPN.": "示例公共代理不可信：运营者能看到你的提示词和服务商密钥，而且随时可能失效。只用于快速测试，之后请换成你自己的 VPN。",
+  "This is the list of coding agents Orca can launch. While the gateway is running, each enabled agent is pointed at it at launch: env-based agents get the gateway address and auth, and OpenCode and Codex also get a generated list of your providers and models. Turn an agent off to leave it on its own settings.": "这里列出的是 Orca 能启动的编程 Agent。网关运行时，每个已启用的 Agent 在启动时都会指向它：通过环境变量配置的 Agent 会拿到网关地址和认证信息，OpenCode 和 Codex 还会拿到自动生成的服务商和模型列表。关闭某个 Agent，它就会使用自己原来的设置。",
+  "This policy applies to every request that reaches it.": "此策略作用于到达它的每个请求。",
+  "This target has no model and no earlier target to reuse; it is skipped.": "此目标没有模型，前面也没有可复用的目标，将被跳过。",
+  "Tick any number of targets. Their order is decided at request time.": "可以勾选任意多个目标，顺序在请求时决定。",
+  "Tick targets to add them, then set their order below.": "勾选目标来添加，然后在下面设置顺序。",
+  "Time": "时间",
+  "to bypass it.": "请求头。",
+  "to check connectivity and": "检查连通性，用",
+  "to get started; this tab then shows the gateway addresses, usage, provider health and recent activity.": "中添加一个服务商即可开始；之后此页会显示网关地址、用量、服务商健康状况和最近活动。",
+  "to pick which models it offers.": "选择它提供哪些模型。",
+  "Today": "今天",
+  "tok": "Token",
+  "tok)": "Token)",
+  "Token usage": "Token 用量",
+  "Token volume": "Token 量",
+  "Tokens": "Token",
+  "Tokens by day": "每日 Token",
+  "Tokens saved": "节省的 Token",
+  "Top models": "热门模型",
+  "Top providers": "热门服务商",
+  "Total tokens": "总 Token",
+  "Trims whitespace, ANSI codes and old tool output before forwarding. Code fences, inline code, URLs, whole JSON payloads and recent turns are left intact. Send": "转发前去掉多余空白、ANSI 控制码和旧的工具输出。代码块、行内代码、URL、完整的 JSON 内容和最近几轮对话保持不变。如果某个请求要跳过压缩，请发送",
+  "Try sequence": "尝试顺序",
+  "Try sequence picks fastest healthy first, by measured latency and circuit state, or the order you selected. A plain model name that isn't a route resolves to one provider/model and retries only that target. To add fallback after it, attach a": "尝试顺序可以按实测延迟和熔断状态优先选择最快的健康目标，也可以按你选择的顺序。不是路由的普通模型名只会解析到一个 provider/model，并且只重试这一个目标。如果要在它后面追加回退，请在“设置”中挂接一条",
+  "Two terms with no operator mean AND.": "两个条件之间不写运算符表示“并且”（AND）。",
+  "under Settings.": "。",
+  "unpriced": "未定价",
+  "Unpriced requests": "未定价的请求",
+  "Upstream bytes": "上游字节数",
+  "Usage": "用量",
+  "Usage endpoint": "用量接口",
+  "Usage failed: the endpoint could not be read.": "用量读取失败：无法读取该接口。",
+  "Usage source": "用量来源",
+  "Usage source removed.": "已移除用量来源。",
+  "Usage: no meters returned": "用量：没有返回任何计量项",
+  "Use target list": "使用目标列表",
+  "used a model with no published pricing catalog entry.": "使用了没有公开定价信息的模型。",
+  "Used only when the request has no model set; it is applied before rewrites. Leave blank to route the model the agent sent. A route name works here too.": "仅在请求没有指定模型时使用，并在改写之前生效。留空则按 Agent 发送的模型路由。这里也可以填路由名。",
+  "Value": "值",
+  "value to replace": "要替换的值",
+  "VPN / proxy": "VPN / 代理",
+  "VPN / proxy servers": "VPN / 代理服务器",
+  "Web chat": "网页聊天",
+  "Web login": "网页登录",
+  "Weight": "权重",
+  "What agents it works with": "支持哪些 Agent",
+  "What Orca LLM Router does": "Orca LLM Router 是做什么的",
+  "What providers are": "什么是服务商",
+  "When": "条件",
+  "When a request moves to another target, replace older turns with deterministic one-line handoff digests. No extra model call; the next provider sees the same recent turns and a compact history.": "请求切换到另一个目标时，把较早的对话替换成确定性的一行交接摘要。不会额外调用模型；下一个服务商看到的是同样的最近几轮对话和一份精简的历史。",
+  "When every key is cooling or over its limit, requests return HTTP 420 with code": "当所有密钥都在冷却或超出限额时，请求会返回 HTTP 420，错误码为",
+  "When to relay": "何时接力"
+}
+
+function tr(text: string): string {
+  let lang = 'zh'
+  try {
+    lang = read(uiLang)
+  } catch {
+    /* read outside a reactive scope: keep the default */
+  }
+  if (lang !== 'zh') return text
+  const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(text)
+  if (!match) return text
+  const zh = ZH[match[2].replace(/\s+/g, ' ')]
+  return zh === undefined ? text : match[1] + zh + match[3]
+}
+
+// ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
 type KeyDraft = { name: string; value: string; priority: string; weight: string; limits: string; open: boolean }
@@ -296,44 +828,44 @@ const modelsExpandedFor = atom('')
 const policyEditIndex = atom(-1)
 
 const SECTIONS = [
-  { value: 'overview', label: 'Home' },
-  { value: 'providers', label: 'Providers' },
-  { value: 'routing', label: 'Routing' },
-  { value: 'profiles', label: 'Agents' },
-  { value: 'usage', label: 'Usage' },
-  { value: 'logs', label: 'Logs' },
-  { value: 'settings', label: 'Settings' }
+  { value: 'overview', get label() { return tr("Home") } },
+  { value: 'providers', get label() { return tr("Providers") } },
+  { value: 'routing', get label() { return tr("Routing") } },
+  { value: 'profiles', get label() { return tr("Agents") } },
+  { value: 'usage', get label() { return tr("Usage") } },
+  { value: 'logs', get label() { return tr("Logs") } },
+  { value: 'settings', get label() { return tr("Settings") } }
 ]
 
 const SOURCE_OPTIONS = [
-  { value: 'request.body', label: 'Request body' },
-  { value: 'request.header', label: 'Request header' },
-  { value: 'request.headers', label: 'Request headers' }
+  { value: 'request.body', get label() { return tr("Request body") } },
+  { value: 'request.header', get label() { return tr("Request header") } },
+  { value: 'request.headers', get label() { return tr("Request headers") } }
 ]
 // Operator values are the exact strings evaluateCondition() handles in the
 // worker; keep this list in sync with its switch (worker/sidecar.mjs).
 const OPERATOR_OPTIONS = [
   { value: 'equals', label: 'equals' },
-  { value: '==', label: 'equals (loose / numeric)' },
-  { value: '!=', label: 'does not equal' },
-  { value: 'starts-with', label: 'starts with' },
+  { value: '==', get label() { return tr("equals (loose / numeric)") } },
+  { value: '!=', get label() { return tr("does not equal") } },
+  { value: 'starts-with', get label() { return tr("starts with") } },
   { value: 'contains', label: 'contains' },
-  { value: 'contains-deep', label: 'contains (deep)' },
-  { value: 'not-contains', label: 'does not contain' },
-  { value: 'matches', label: 'matches glob (*)' },
-  { value: '>', label: 'greater than' },
-  { value: '>=', label: 'greater than or equal' },
-  { value: '<', label: 'less than' },
-  { value: '<=', label: 'less than or equal' }
+  { value: 'contains-deep', get label() { return tr("contains (deep)") } },
+  { value: 'not-contains', get label() { return tr("does not contain") } },
+  { value: 'matches', get label() { return tr("matches glob (*)") } },
+  { value: '>', get label() { return tr("greater than") } },
+  { value: '>=', get label() { return tr("greater than or equal") } },
+  { value: '<', get label() { return tr("less than") } },
+  { value: '<=', get label() { return tr("less than or equal") } }
 ]
 // Operations accepted by applyRewrites() in the worker.
 const REWRITE_OPERATIONS = [
-  { value: 'set', label: 'Set value' },
-  { value: 'delete', label: 'Delete field' },
-  { value: 'array-append', label: 'Append to array' },
-  { value: 'array-prepend', label: 'Prepend to array' },
-  { value: 'array-remove', label: 'Remove from array' },
-  { value: 'array-replace', label: 'Replace in array' }
+  { value: 'set', get label() { return tr("Set value") } },
+  { value: 'delete', get label() { return tr("Delete field") } },
+  { value: 'array-append', get label() { return tr("Append to array") } },
+  { value: 'array-prepend', get label() { return tr("Prepend to array") } },
+  { value: 'array-remove', get label() { return tr("Remove from array") } },
+  { value: 'array-replace', get label() { return tr("Replace in array") } }
 ]
 // Keep an operator saved by an older panel visible in the Select even when it
 // is no longer one of the current options (e.g. a legacy "not-equals" policy).
@@ -349,7 +881,7 @@ function findPreset(id: string) {
 }
 
 function presetDescription(preset: ProviderPreset | undefined) {
-  if (!preset) return 'Pick a provider preset; it fills in the base URL, protocols and default models.'
+  if (!preset) return tr("Pick a provider preset; it fills in the base URL, protocols and default models.")
   return `${preset.baseUrl} · ${preset.capabilities.map(friendlyProtocol).join(', ') || 'custom protocols'}`
 }
 
@@ -1374,17 +1906,17 @@ async function fetchUsage(name: string) {
     const errors = report.keys.flatMap((key) => key.errors)
       set(usageNote, {
         provider: name,
-        text: summary || (errors.length ? `Usage failed: ${errors[0].message}` : 'Usage: no meters returned'),
+        text: summary || (errors.length ? `Usage failed: ${errors[0].message}` : tr("Usage: no meters returned")),
         tone: summary ? 'success' : 'danger'
       })
       return
     }
     if (report?.reason === 'no-keys') {
-      set(usageNote, { provider: name, text: 'Add a key to read provider usage.', tone: 'neutral' })
+      set(usageNote, { provider: name, text: tr("Add a key to read provider usage."), tone: 'neutral' })
       return
     }
     if (report?.reason === 'error') {
-      set(usageNote, { provider: name, text: 'Usage failed: the endpoint could not be read.', tone: 'danger' })
+      set(usageNote, { provider: name, text: tr("Usage failed: the endpoint could not be read."), tone: 'danger' })
       return
     }
     // No saved connector: try a few well-known balance endpoints once, using
@@ -1427,7 +1959,7 @@ async function fetchUsage(name: string) {
     set(usageNote, {
       provider: name,
       text: probe.reason === 'no-keys'
-        ? 'Add a key to read provider usage.'
+        ? tr("Add a key to read provider usage.")
         : `No usage source found${tried ? ` after trying ${tried} endpoint${tried === 1 ? '' : 's'}` : ''}.`,
       tone: 'neutral',
       action: probe.reason === 'no-keys' ? undefined : 'configure'
@@ -1629,7 +2161,7 @@ async function clearUsageSource(name: string) {
     set(keyQuotaReports, read(keyQuotaReports).filter((item) => item.provider !== name))
     set(usageDetected, null)
     await refresh()
-    set(usageNote, { provider: name, text: 'Usage source removed.', tone: 'neutral' })
+    set(usageNote, { provider: name, text: tr("Usage source removed."), tone: 'neutral' })
   } catch (cause) {
     set(error, `Usage source failed: ${(cause as Error).message}`)
   }
@@ -1818,7 +2350,7 @@ function previewChain(
     const model = row.model.trim()
     const entry = row.provider === ANY_PROVIDER ? model : model ? `${row.provider}/${model}` : row.provider
     if (!entry) {
-      warnings.push({ entry: '(empty)', message: 'An empty target is skipped.' })
+      warnings.push({ entry: '(empty)', message: tr("An empty target is skipped.") })
       continue
     }
     if (row.provider !== ANY_PROVIDER) {
@@ -1857,11 +2389,11 @@ function previewChain(
           : null
         : resolveChainTarget(entry, bare, list, aliasMap, disabled)
     if (!target) {
-      warnings.push({ entry, message: 'No provider could be resolved for this entry.' })
+      warnings.push({ entry, message: tr("No provider could be resolved for this entry.") })
       continue
     }
     if (!target.model) {
-      warnings.push({ entry, message: 'This target has no model and no earlier target to reuse; it is skipped.' })
+      warnings.push({ entry, message: tr("This target has no model and no earlier target to reuse; it is skipped.") })
       continue
     }
     if (row.provider === ANY_PROVIDER && aliasMap[model]) {
@@ -2385,13 +2917,13 @@ async function importJson() {
 // ---------------------------------------------------------------------------
 function conditionSummary(policy: RequestPolicy) {
   const condition = policy.condition
-  if (!condition) return 'Always matches'
+  if (!condition) return tr("Always matches")
   return `${condition.source.replace('request.', '')} · ${condition.field} ${condition.operator.replace(/-/g, ' ')} ${condition.value}`
 }
 
 function rewriteSummary(policy: RequestPolicy) {
   const rewrites = policy.rewrites ?? []
-  if (!rewrites.length) return 'Pass through'
+  if (!rewrites.length) return tr("Pass through")
   return rewrites
     .map((rewrite) => {
       const operation = rewrite.operation ?? 'set'
@@ -2411,9 +2943,9 @@ function rewriteSummary(policy: RequestPolicy) {
 
 function fallbackSummary(policy: RequestPolicy) {
   const fallback = policy.fallback
-  if (!fallback || fallback.mode === 'off') return 'No fallback'
-  if (fallback.mode === 'retry') return 'Retries the same target'
-  return (fallback.models ?? []).join(' → ') || 'no fallback set'
+  if (!fallback || fallback.mode === 'off') return tr("No fallback")
+  if (fallback.mode === 'retry') return tr("Retries the same target")
+  return (fallback.models ?? []).join(' → ') || tr("no fallback set")
 }
 
 function formatNumber(value: number) {
@@ -2610,26 +3142,25 @@ function KeyDraftRows({
         <Box key={index} background="muted" radius="md" padding="sm">
           <Stack gap="sm">
             <Input
-              label="API key"
+              label={tr("API key")}
               type="password"
               placeholder="sk-..."
               value={draft.value}
               onChange={(value) => onChange(index, { value })}
             />
             <Row justify="between" align="center" gap="sm" wrap>
-              <Text muted size="xs" truncate>
-                Saved as: {names[index]}
+              <Text muted size="xs" truncate>{tr("Saved as: ")}{names[index]}
               </Text>
               <Row gap="xs" align="center">
                 <Button size="xs" variant="ghost" onPress={() => onChange(index, { open: !draft.open })}>
-                  {draft.open ? 'Hide options' : 'Options'}
+                  {draft.open ? tr("Hide options") : tr("Options")}
                 </Button>
                 {drafts.length > 1 ? (
                   <IconButton
                     size="xs"
                     icon="delete"
                     label={`Remove key ${index + 1}`}
-                    tooltip="Remove this key"
+                    tooltip={tr("Remove this key")}
                     onPress={() => onRemove(index)}
                   />
                 ) : null}
@@ -2638,25 +3169,25 @@ function KeyDraftRows({
             {draft.open ? (
               <Stack gap="sm">
                 <Input
-                  label="Key name"
+                  label={tr("Key name")}
                   placeholder={names[index]}
                   value={draft.name}
                   onChange={(value) => onChange(index, { name: value })}
                 />
                 <Input
-                  label="Priority"
+                  label={tr("Priority")}
                   placeholder="0"
                   value={draft.priority}
                   onChange={(value) => onChange(index, { priority: value })}
                 />
                 <Input
-                  label="Weight"
+                  label={tr("Weight")}
                   placeholder="1"
                   value={draft.weight}
                   onChange={(value) => onChange(index, { weight: value })}
                 />
                 <Input
-                  label="Limits JSON"
+                  label={tr("Limits JSON")}
                   placeholder='{"rpm":60,"rpd":1000}'
                   value={draft.limits}
                   onChange={(value) => onChange(index, { limits: value })}
@@ -2718,16 +3249,14 @@ function ModelPicker({
     <Box background="muted" radius="md" padding="sm">
       <Stack gap="sm">
         <Row justify="between" align="center" gap="sm">
-          <Text size="sm" weight="semibold">
-            Select models
-          </Text>
-          <IconButton size="xs" icon="close" label="Close model picker" tooltip="Close" onPress={onCancel} />
+          <Text size="sm" weight="semibold">{tr("Select models")}</Text>
+          <IconButton size="xs" icon="close" label={tr("Close model picker")} tooltip={tr("Close")} onPress={onCancel} />
         </Row>
         <Input
-          label="Filter models"
+          label={tr("Filter models")}
           labelHidden
           type="search"
-          placeholder="Filter models by name"
+          placeholder={tr("Filter models by name")}
           value={filter}
           onChange={(value) => set(modelPickerFilter, value)}
         />
@@ -2744,13 +3273,12 @@ function ModelPicker({
         <Text muted size="xs">
           {choices.length ? (
             <>
-              {selected} of {choices.length} selected
-              {added ? ` · ${added} new` : ''}
+              {selected}{tr(" of ")}{choices.length}{tr(" selected")}{added ? ` · ${added} new` : ''}
               {removed ? ` · ${removed} will be removed` : ''}
               {needle ? ` · showing ${shown.length}` : ''}
             </>
           ) : (
-            'The endpoint did not return any models.'
+            tr("The endpoint did not return any models.")
           )}
         </Text>
         {shown.length ? (
@@ -2768,7 +3296,7 @@ function ModelPicker({
           </Box>
         ) : (
           <Text muted size="xs">
-            {needle ? 'No models match the filter.' : 'The endpoint did not return any models.'}
+            {needle ? tr("No models match the filter.") : tr("The endpoint did not return any models.")}
           </Text>
         )}
         <Row gap="xs" wrap>
@@ -2779,11 +3307,9 @@ function ModelPicker({
             disabled={saving || (!added && !removed)}
             onPress={onSave}
           >
-            {saving ? 'Saving…' : actionLabel}
+            {saving ? tr("Saving…") : actionLabel}
           </Button>
-          <Button size="xs" variant="ghost" onPress={onCancel}>
-            Cancel
-          </Button>
+          <Button size="xs" variant="ghost" onPress={onCancel}>{tr("Cancel")}</Button>
         </Row>
       </Stack>
     </Box>
@@ -2827,9 +3353,7 @@ function GlobalModelPicker() {
     <Box background="muted" radius="md" padding="sm">
       <Stack gap="sm">
         <Row justify="between" align="center" gap="sm">
-          <Text size="sm" weight="semibold">
-            Search all providers
-          </Text>
+          <Text size="sm" weight="semibold">{tr("Search all providers")}</Text>
           <Row gap="xs" align="center">
             <Button
               size="xs"
@@ -2842,17 +3366,17 @@ function GlobalModelPicker() {
             <IconButton
               size="xs"
               icon="close"
-              label="Close model search"
-              tooltip="Close"
+              label={tr("Close model search")}
+              tooltip={tr("Close")}
               onPress={closeGlobalModels}
             />
           </Row>
         </Row>
         <Input
-          label="Search models"
+          label={tr("Search models")}
           labelHidden
           type="search"
-          placeholder="Filter by provider or model"
+          placeholder={tr("Filter by provider or model")}
           value={filter}
           onChange={(value) => set(globalModelFilter, value)}
         />
@@ -2861,7 +3385,7 @@ function GlobalModelPicker() {
             ? `${selected} of ${choices.length} selected${added ? ` · ${added} new` : ''}${
                 removed ? ` · ${removed} will be removed` : ''
               }${needle ? ` · showing ${shown.length}` : ''}`
-            : 'No provider returned any models.'}
+            : tr("No provider returned any models.")}
         </Text>
         {shown.length ? (
           <Box maxHeight={280} scroll="y">
@@ -2887,14 +3411,12 @@ function GlobalModelPicker() {
           </Box>
         ) : (
           <Text muted size="xs">
-            {needle ? 'No models match the search.' : 'No provider returned any models.'}
+            {needle ? tr("No models match the search.") : tr("No provider returned any models.")}
           </Text>
         )}
         {errors.length ? (
           <Callout tone="warning">
-            <Text size="xs">
-              Couldn't reach {errors.map((entry) => entry.provider).join(', ')}. Their saved models are unchanged.
-            </Text>
+            <Text size="xs">{tr("Couldn't reach ")}{errors.map((entry) => entry.provider).join(', ')}{tr(". Their saved models are unchanged.")}</Text>
           </Callout>
         ) : null}
         <Row gap="xs" wrap>
@@ -2905,11 +3427,9 @@ function GlobalModelPicker() {
             disabled={saving || (!added && !removed)}
             onPress={() => void saveGlobalModels()}
           >
-            {saving ? 'Saving...' : actionLabel}
+            {saving ? tr("Saving...") : actionLabel}
           </Button>
-          <Button size="xs" variant="ghost" onPress={closeGlobalModels}>
-            Cancel
-          </Button>
+          <Button size="xs" variant="ghost" onPress={closeGlobalModels}>{tr("Cancel")}</Button>
         </Row>
       </Stack>
     </Box>
@@ -2937,9 +3457,7 @@ function ConfirmDelete({
           <Button size="xs" variant="solid" tone="danger" icon="delete" onPress={onConfirm}>
             {confirmLabel}
           </Button>
-          <Button size="xs" variant="ghost" onPress={onCancel}>
-            Cancel
-          </Button>
+          <Button size="xs" variant="ghost" onPress={onCancel}>{tr("Cancel")}</Button>
         </Row>
       </Stack>
     </Callout>
@@ -2975,7 +3493,7 @@ function AddSection({
               icon={open ? 'close' : 'add'}
               onPress={() => onOpenChange(!open)}
             >
-              {open ? 'Cancel' : label}
+              {open ? tr("Cancel") : label}
             </Button>
           ) : null}
           {extra}
@@ -3014,8 +3532,8 @@ function InfoBanner({
         size="xs"
         variant="ghost"
         icon={open ? 'collapse' : 'expand'}
-        label={open ? 'Collapse details' : 'Expand details'}
-        tooltip={open ? 'Collapse' : 'Expand'}
+        label={open ? tr("Collapse details") : tr("Expand details")}
+        tooltip={open ? tr("Collapse") : tr("Expand")}
         onPress={() => onOpenChange(!open)}
       />
     </Row>
@@ -3146,7 +3664,7 @@ function logStatusTone(entry: LogEntry): Tone {
 }
 
 function logStatusLabel(entry: LogEntry) {
-  if (entry.status < 400) return 'Success'
+  if (entry.status < 400) return tr("Success")
   if (entry.errorCode) return entry.errorCode.replaceAll('_', ' ')
   return `HTTP ${entry.status}`
 }
@@ -3443,33 +3961,33 @@ function toggleLogLive(checked: boolean) {
 function LogDetail({ entry }: { entry: LogEntry }) {
   const parts = tokenParts(entry)
   const summary = [
-    { label: 'Time', value: formatLogTimestamp(entry.at) },
-    { label: 'Requested', value: entry.requestModel ?? entry.model ?? '—' },
-    { label: 'Route', value: entry.route ?? '—' },
+    { label: tr("Time"), value: formatLogTimestamp(entry.at) },
+    { label: tr("Requested"), value: entry.requestModel ?? entry.model ?? '—' },
+    { label: tr("Route"), value: entry.route ?? '—' },
     ...(entry.vpn ? [{ label: 'VPN', value: entry.vpn }] : []),
-    { label: 'Selected target', value: logTarget(entry) },
-    { label: 'Credential', value: entry.credential ?? '—' },
-    { label: 'Protocol', value: `${entry.protocol}${entry.stream ? ' · stream' : ''}` },
-    ...(entry.policyId ? [{ label: 'Policy', value: entry.policyId }] : []),
-    { label: 'Status', value: `${entry.status} · ${logStatusLabel(entry)}` },
-    ...(entry.failedOver ? [{ label: 'Recovered', value: 'a target failed before this response', tone: 'warning' as Tone }] : []),
-    { label: 'Latency', value: formatLatency(entry.latencyMs) },
-    { label: 'Tokens', value: parts
+    { label: tr("Selected target"), value: logTarget(entry) },
+    { label: tr("Credential"), value: entry.credential ?? '—' },
+    { label: tr("Protocol"), value: `${entry.protocol}${entry.stream ? ' · stream' : ''}` },
+    ...(entry.policyId ? [{ label: tr("Policy"), value: entry.policyId }] : []),
+    { label: tr("Status"), value: `${entry.status} · ${logStatusLabel(entry)}` },
+    ...(entry.failedOver ? [{ label: tr("Recovered"), value: 'a target failed before this response', tone: 'warning' as Tone }] : []),
+    { label: tr("Latency"), value: formatLatency(entry.latencyMs) },
+    { label: tr("Tokens"), value: parts
       ? `${formatNumber(parts.input)} in · ${formatNumber(parts.output)} out${parts.cache ? ` · ${formatNumber(parts.cache)} cached` : ''}`
       : '—' },
-    ...(entry.cost != null ? [{ label: 'Cost', value: formatUsd(entry.cost) }] : []),
-    ...(entry.bytes != null ? [{ label: 'Upstream bytes', value: formatNumber(entry.bytes) }] : []),
-    ...(entry.cache ? [{ label: 'Cache', value: entry.cache }] : []),
-    ...(entry.compression ? [{ label: 'Compression', value: `${entry.compression.mode} · saved ${entry.compression.saved} chars` }] : []),
-    ...(entry.relay ? [{ label: 'Context relay', value: `${entry.relay.relayed} digests · saved ${entry.relay.before - entry.relay.after} chars` }] : []),
-    ...(entry.delaysMs?.length ? [{ label: 'Retry delays', value: `${entry.delaysMs.join(', ')} ms` }] : [])
+    ...(entry.cost != null ? [{ label: tr("Cost"), value: formatUsd(entry.cost) }] : []),
+    ...(entry.bytes != null ? [{ label: tr("Upstream bytes"), value: formatNumber(entry.bytes) }] : []),
+    ...(entry.cache ? [{ label: tr("Cache"), value: entry.cache }] : []),
+    ...(entry.compression ? [{ label: tr("Compression"), value: `${entry.compression.mode} · saved ${entry.compression.saved} chars` }] : []),
+    ...(entry.relay ? [{ label: tr("Context relay"), value: `${entry.relay.relayed} digests · saved ${entry.relay.before - entry.relay.after} chars` }] : []),
+    ...(entry.delaysMs?.length ? [{ label: tr("Retry delays"), value: `${entry.delaysMs.join(', ')} ms` }] : [])
   ]
   return (
     <Stack gap="xs">
       <KeyValue items={summary} />
       {entry.attempts.length ? (
         <Stack gap="xs">
-          <Text muted size="xs" weight="semibold">Failover trail</Text>
+          <Text muted size="xs" weight="semibold">{tr("Failover trail")}</Text>
           {entry.attempts.map((hop, index) => {
             const split = hop.indexOf('#')
             const target = split >= 0 ? hop.slice(0, split) : hop
@@ -3505,7 +4023,7 @@ function LogRow({ entry, compact = false }: { entry: LogEntry; compact?: boolean
         <Box width={52} shrink={false}>
           <Stack gap="xs" align="center">
             <Text muted size="xs" truncate><RelativeTime at={entry.at} format="duration" /></Text>
-            <Text muted size="xs">ago</Text>
+            <Text muted size="xs">{tr("ago")}</Text>
           </Stack>
         </Box>
         <Box width={84} shrink={false}>
@@ -3514,7 +4032,7 @@ function LogRow({ entry, compact = false }: { entry: LogEntry; compact?: boolean
             {entry.failedOver ? (
               <Row gap="xs" align="center">
                 <Text size="xs" weight="semibold" tone="warning">{failoverCount}</Text>
-                <Text size="xs" muted>failovers</Text>
+                <Text size="xs" muted>{tr("failovers")}</Text>
               </Row>
             ) : null}
           </Stack>
@@ -3532,8 +4050,8 @@ function LogRow({ entry, compact = false }: { entry: LogEntry; compact?: boolean
             size="xs"
             variant="ghost"
             icon={expanded ? 'collapse' : 'expand'}
-            label={expanded ? 'Collapse request details' : 'Expand request details'}
-            tooltip={expanded ? 'Collapse' : 'Details'}
+            label={expanded ? tr("Collapse request details") : tr("Expand request details")}
+            tooltip={expanded ? tr("Collapse") : tr("Details")}
             onPress={() => set(logExpanded, expanded ? '' : rowKey)}
           />
         )}
@@ -3599,44 +4117,51 @@ function StatusBanner() {
       <Row justify="between" align="center" gap="sm" wrap>
         <Heading>Orca LLM Router</Heading>
         <Row gap="xs" align="center">
+          <Button
+            size="xs"
+            variant="ghost"
+            onPress={() => set(uiLang, read(uiLang) === 'zh' ? 'en' : 'zh')}
+          >
+            {read(uiLang) === 'zh' ? 'EN' : '中文'}
+          </Button>
           <IconButton
             icon={isRunning ? 'stop' : 'play'}
-            label={isRunning ? 'Stop gateway' : 'Start gateway'}
-            tooltip={isRunning ? 'Stop gateway' : 'Start gateway'}
+            label={isRunning ? tr("Stop gateway") : tr("Start gateway")}
+            tooltip={isRunning ? tr("Stop gateway") : tr("Start gateway")}
             variant={isRunning ? 'outline' : 'solid'}
             tone={isRunning ? undefined : 'accent'}
             onPress={() => void mutate(isRunning ? 'router.stop' : 'router.start')}
           />
           <IconButton
             icon="zap"
-            label="Restart gateway"
-            tooltip="Restart gateway"
+            label={tr("Restart gateway")}
+            tooltip={tr("Restart gateway")}
             onPress={() => void mutate('router.restart')}
           />
           <IconButton
             icon="activity"
-            label="Test providers"
-            tooltip={providerCount ? 'Test every provider' : 'Add a provider first'}
+            label={tr("Test providers")}
+            tooltip={providerCount ? tr("Test every provider") : tr("Add a provider first")}
             disabled={!providerCount}
             onPress={() => void testProviders()}
           />
-          <IconButton icon="refresh" label="Refresh status" tooltip="Refresh status" onPress={() => void refresh()} />
+          <IconButton icon="refresh" label={tr("Refresh status")} tooltip={tr("Refresh status")} onPress={() => void refresh()} />
         </Row>
       </Row>
       <Row gap="xs" align="center" wrap>
-        <Badge tone={isRunning ? 'success' : 'warning'}>{isRunning ? 'Running' : 'Stopped'}</Badge>
+        <Badge tone={isRunning ? 'success' : 'warning'}>{isRunning ? tr("Running") : tr("Stopped")}</Badge>
         <Text muted size="xs" truncate>
-          {isRunning ? `${read(host)}:${read(port)}` : 'Gateway is not listening'}
+          {isRunning ? `${read(host)}:${read(port)}` : tr("Gateway is not listening")}
         </Text>
       </Row>
 
       {read(message) ? (
-        <Callout tone="success" title="Done" icon="check">
+        <Callout tone="success" title={tr("Done")} icon="check">
           <Text size="sm">{read(message)}</Text>
         </Callout>
       ) : null}
       {read(error) ? (
-        <Callout tone="danger" title="Something went wrong" icon="error">
+        <Callout tone="danger" title={tr("Something went wrong")} icon="error">
           <Text size="sm">{read(error)}</Text>
         </Callout>
       ) : null}
@@ -3647,11 +4172,11 @@ function StatusBanner() {
 function Loading() {
   return (
     <Stack gap="md">
-      <Card title="Gateway">
-        <Skeleton lines={4} label="Loading gateway status" />
+      <Card title={tr("Gateway")}>
+        <Skeleton lines={4} label={tr("Loading gateway status")} />
       </Card>
-      <Card title="Usage">
-        <Skeleton lines={3} label="Loading usage" />
+      <Card title={tr("Usage")}>
+        <Skeleton lines={3} label={tr("Loading usage")} />
       </Card>
     </Stack>
   )
@@ -3665,9 +4190,9 @@ function Overview() {
   const mixCached = metric?.cachedTokens ?? 0
   const mixTotal = mixInput + mixOutput + mixCached || 1
   const mixSegments: { key: string; label: string; value: number; tone: Tone }[] = [
-    { key: 'input', label: 'Input', value: mixInput, tone: 'warning' },
-    { key: 'output', label: 'Output', value: mixOutput, tone: 'success' },
-    { key: 'cached', label: 'Cached', value: mixCached, tone: 'danger' }
+    { key: 'input', label: tr("Input"), value: mixInput, tone: 'warning' },
+    { key: 'output', label: tr("Output"), value: mixOutput, tone: 'success' },
+    { key: 'cached', label: tr("Cached"), value: mixCached, tone: 'danger' }
   ]
   const hasMix = mixInput + mixOutput + mixCached > 0
   const mixPercentages = mixSegments.map((segment) => hasMix ? Math.round((segment.value / mixTotal) * 100) : 0)
@@ -3717,22 +4242,13 @@ function Overview() {
   return (
     <Stack gap="md">
       <InfoBanner
-        title="What Orca LLM Router does"
+        title={tr("What Orca LLM Router does")}
         open={read(overviewInfoOpen) ?? ups.length === 0}
         onOpenChange={(open) => set(overviewInfoOpen, open)}
       >
         <Stack gap="sm">
-          <Text size="sm">
-            One local gateway for every coding agent in Orca. Point an agent at it and you can use any provider or
-            subscription you've configured through a single OpenAI-, Anthropic- or Gemini-compatible address. Keys
-            stay in Orca's secret store, are rotated across pools, and protocol and reasoning differences are handled
-            for you — agent code doesn't change.
-          </Text>
-          <Text size="sm">
-            Routes, policies and fallback chains decide where each request goes, and warm prompt caches are preserved.
-            Add a provider under <Code>Providers</Code> to get started; this tab then shows the gateway addresses,
-            usage, provider health and recent activity.
-          </Text>
+          <Text size="sm">{tr("One local gateway for every coding agent in Orca. Point an agent at it and you can use any provider or subscription you've configured through a single OpenAI-, Anthropic- or Gemini-compatible address. Keys stay in Orca's secret store, are rotated across pools, and protocol and reasoning differences are handled for you — agent code doesn't change.")}</Text>
+          <Text size="sm">{tr("Routes, policies and fallback chains decide where each request goes, and warm prompt caches are preserved. Add a provider under ")}<Code>{tr("Providers")}</Code>{tr(" to get started; this tab then shows the gateway addresses, usage, provider health and recent activity.")}</Text>
           <Row gap="xs" wrap>
             <Button
               variant="solid"
@@ -3742,12 +4258,8 @@ function Overview() {
                 set(addMode, 'preset')
                 set(addProviderOpen, true)
               }}
-            >
-              Add a provider
-            </Button>
-            <Button variant="ghost" onPress={() => set(tab, 'settings')}>
-              Import config
-            </Button>
+            >{tr("Add a provider")}</Button>
+            <Button variant="ghost" onPress={() => set(tab, 'settings')}>{tr("Import config")}</Button>
           </Row>
         </Stack>
       </InfoBanner>
@@ -3755,31 +4267,31 @@ function Overview() {
       <Card>
         <Stack gap="sm">
           <Grid columns={3} gap="xs">
-            <StatChip label="Providers" value={String(ups.length)} tone={ups.length ? 'success' : 'warning'} />
-            <StatChip label="Models" value={String(modelCount)} tone={modelCount ? undefined : 'warning'} />
-            <StatChip label="Agents" value={String(routedAgents)} />
-            <StatChip label="Policies" value={String(policyCount)} />
-            <StatChip label="Routes" value={String(routeCount)} />
+            <StatChip label={tr("Providers")} value={String(ups.length)} tone={ups.length ? 'success' : 'warning'} />
+            <StatChip label={tr("Models")} value={String(modelCount)} tone={modelCount ? undefined : 'warning'} />
+            <StatChip label={tr("Agents")} value={String(routedAgents)} />
+            <StatChip label={tr("Policies")} value={String(policyCount)} />
+            <StatChip label={tr("Routes")} value={String(routeCount)} />
           </Grid>
 
           <Grid columns={3} gap="xs">
-            <StatChip label="Requests" value={metric ? formatNumber(metric.requests) : '—'} />
+            <StatChip label={tr("Requests")} value={metric ? formatNumber(metric.requests) : '—'} />
             <StatChip
-              label="Success"
+              label={tr("Success")}
               value={metric && hasTraffic ? `${(metric.successRate * 100).toFixed(1)}%` : '—'}
               tone={successTone}
             />
             <StatChip
-              label="Errors"
+              label={tr("Errors")}
               value={metric ? formatNumber(metric.errors) : '—'}
               tone={metric && hasTraffic ? (metric.errors ? 'danger' : 'success') : undefined}
             />
             <StatChip
-              label="Failovers"
+              label={tr("Failovers")}
               value={metric ? formatNumber(totalFailovers) : '—'}
               tone={totalFailovers ? 'warning' : undefined}
             />
-            <StatChip label="Avg latency" value={metric && hasTraffic ? formatLatency(metric.avgLatencyMs) : '—'} />
+            <StatChip label={tr("Avg latency")} value={metric && hasTraffic ? formatLatency(metric.avgLatencyMs) : '—'} />
           </Grid>
         </Stack>
       </Card>
@@ -3787,10 +4299,10 @@ function Overview() {
       {metric ? (
         <Card>
           <Stack gap="sm">
-            <Text size="sm" weight="semibold">Token usage</Text>
+            <Text size="sm" weight="semibold">{tr("Token usage")}</Text>
             <Grid columns={3} gap="xs">
-              <StatChip label="Total tokens" value={formatNumber(metric.totalTokens)} />
-              <StatChip label="Estimated cost" value={formatUsd(metric.cost)} tone="success" />
+              <StatChip label={tr("Total tokens")} value={formatNumber(metric.totalTokens)} />
+              <StatChip label={tr("Estimated cost")} value={formatUsd(metric.cost)} tone="success" />
             </Grid>
 
             <Stack gap="xs">
@@ -3813,33 +4325,28 @@ function Overview() {
 
             {topProviders.length || topModels.length ? (
               <Grid columns={2} gap="md">
-                {topProviders.length ? <UsageRankList title="Top providers" items={topProviders} tone="accent" /> : null}
-                {topModels.length ? <UsageRankList title="Top models" items={topModels} tone="success" /> : null}
+                {topProviders.length ? <UsageRankList title={tr("Top providers")} items={topProviders} tone="accent" /> : null}
+                {topModels.length ? <UsageRankList title={tr("Top models")} items={topModels} tone="success" /> : null}
               </Grid>
             ) : null}
 
             {(metric.unpricedRequests ?? 0) > 0 ? (
               <Text size="xs" muted>
-                {formatNumber(metric.unpricedRequests ?? 0)} requests unpriced — cost is a lower bound.
-              </Text>
+                {formatNumber(metric.unpricedRequests ?? 0)}{tr(" requests unpriced — cost is a lower bound.")}</Text>
             ) : null}
           </Stack>
         </Card>
       ) : null}
 
       {!metric ? (
-        <Text muted size="sm">
-          No usage recorded yet. Launch an agent and send a request.
-        </Text>
+        <Text muted size="sm">{tr("No usage recorded yet. Launch an agent and send a request.")}</Text>
       ) : null}
 
       <Card>
         <Stack gap="sm">
           <Row align="center" gap="xs">
-            <Heading level={2}>Gateway</Heading>
-            <Text muted size="xs">
-              Port
-            </Text>
+            <Heading level={2}>{tr("Gateway")}</Heading>
+            <Text muted size="xs">{tr("Port")}</Text>
             {!read(editingPort) ? (
               <>
                 <Text size="sm" weight="semibold">
@@ -3848,8 +4355,8 @@ function Overview() {
                 <IconButton
                   size="xs"
                   icon="edit"
-                  label="Edit gateway port"
-                  tooltip="Change port"
+                  label={tr("Edit gateway port")}
+                  tooltip={tr("Change port")}
                   onPress={() => {
                     set(portDraft, String(read(port)))
                     set(editingPort, true)
@@ -3858,15 +4365,13 @@ function Overview() {
               </>
             ) : null}
           </Row>
-          <Text muted size="sm">
-            Point agents at these addresses
-          </Text>
+          <Text muted size="sm">{tr("Point agents at these addresses")}</Text>
           {read(editingPort) ? (
             <Stack gap="xs">
               <Row gap="xs" align="center">
                 <Box grow>
                   <Input
-                    label="Gateway port"
+                    label={tr("Gateway port")}
                     labelHidden
                     placeholder="18080"
                     value={read(portDraft)}
@@ -3881,7 +4386,7 @@ function Overview() {
                   disabled={read(savingPort) || !read(portDraft).trim()}
                   onPress={() => void saveGatewayPort()}
                 >
-                  {read(savingPort) ? 'Saving…' : 'Save'}
+                  {read(savingPort) ? tr("Saving…") : tr("Save")}
                 </Button>
                 <Button
                   size="xs"
@@ -3890,21 +4395,17 @@ function Overview() {
                     set(portDraft, String(read(port)))
                     set(editingPort, false)
                   }}
-                >
-                  Cancel
-                </Button>
+                >{tr("Cancel")}</Button>
               </Row>
-              <Text muted size="xs">
-                Changing the port restarts a running gateway; both base URLs above follow it.
-              </Text>
+              <Text muted size="xs">{tr("Changing the port restarts a running gateway; both base URLs above follow it.")}</Text>
             </Stack>
           ) : null}
-          <EndpointTile label="OpenAI base URL" value={`${gateway}/v1`} />
-          <EndpointTile label="Anthropic base URL" value={gateway} />
+          <EndpointTile label={tr("OpenAI base URL")} value={`${gateway}/v1`} />
+          <EndpointTile label={tr("Anthropic base URL")} value={gateway} />
         </Stack>
       </Card>
 
-      <Card title="Recent activity" description="The latest routed requests">
+      <Card title={tr("Recent activity")} description={tr("The latest routed requests")}>
         {recent.length ? (
           <Stack gap="xs">
             {recent.map((entry, index) => (
@@ -3912,13 +4413,9 @@ function Overview() {
             ))}
           </Stack>
         ) : (
-          <Text muted size="sm">
-            No requests yet.
-          </Text>
+          <Text muted size="sm">{tr("No requests yet.")}</Text>
         )}
-        <Button variant="ghost" onPress={() => set(tab, 'logs')}>
-          Open request log
-        </Button>
+        <Button variant="ghost" onPress={() => set(tab, 'logs')}>{tr("Open request log")}</Button>
       </Card>
 
     </Stack>
@@ -3971,19 +4468,13 @@ function KeyBadges({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyProv
   return (
     <Row gap="xs" align="center" wrap>
       {cooling ? (
-        <Text size="xs" tone="warning">
-          cooling
-        </Text>
+        <Text size="xs" tone="warning">{tr("cooling")}</Text>
       ) : null}
       {limited ? (
-        <Text size="xs" tone="danger">
-          at limit
-        </Text>
+        <Text size="xs" tone="danger">{tr("at limit")}</Text>
       ) : null}
       {quotaUnavailable ? (
-        <Text size="xs" tone="warning">
-          quota unavailable
-        </Text>
+        <Text size="xs" tone="warning">{tr("quota unavailable")}</Text>
       ) : null}
     </Row>
   )
@@ -4001,9 +4492,7 @@ function KeyUsageBar({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyPr
     <Stack gap="xs">
       {providerItems.length ? (
         <Stack gap="xs">
-          <Text muted size="xs" weight="medium">
-            Provider quota
-          </Text>
+          <Text muted size="xs" weight="medium">{tr("Provider quota")}</Text>
           {providerBars.map(({ meter, progress }, index) => (
             <QuotaBar
               key={`bar-${meter.id ?? meter.label ?? index}`}
@@ -4018,7 +4507,7 @@ function KeyUsageBar({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyPr
             return (
               <QuotaValueRow
                 key={`text-${meter.id ?? meter.label ?? index}`}
-                label={meter.label ?? meter.id ?? 'Quota'}
+                label={meter.label ?? meter.id ?? tr("Quota")}
                 value={formatUsageValue(value, meter.unit)}
                 suffix={meter.remaining != null ? ' left' : ''}
               />
@@ -4029,9 +4518,7 @@ function KeyUsageBar({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyPr
       {localMeters.length ? (
         <Stack gap="xs">
           {providerItems.length ? (
-            <Text muted size="xs" weight="medium">
-              Local limits
-            </Text>
+            <Text muted size="xs" weight="medium">{tr("Local limits")}</Text>
           ) : null}
           {localMeters.map((meter) => (
             <QuotaBar
@@ -4083,10 +4570,10 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
           <Row gap="xs" align="center" wrap>
             <Heading level={3}>{provider.displayName || provider.name}</Heading>
             <Badge tone="neutral">
-              {enabled ? (keyCount ? `${keyCount} ${keyCount === 1 ? 'key' : 'keys'}` : 'no key') : 'disabled'}
+              {enabled ? (keyCount ? `${keyCount} ${keyCount === 1 ? 'key' : 'keys'}` : tr("no key")) : tr("disabled")}
             </Badge>
             <Badge tone={models.length ? 'neutral' : 'warning'}>
-              {models.length ? `${models.length} ${models.length === 1 ? 'model' : 'models'}` : 'no models'}
+              {models.length ? `${models.length} ${models.length === 1 ? 'model' : 'models'}` : tr("no models")}
             </Badge>
             {showHealthBadge ? (
               <Badge tone={healthTone(health?.state)}>{healthLabel(health?.state)}</Badge>
@@ -4137,9 +4624,7 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                     ))}
                   </Stack>
                 </Box>
-                <Button size="xs" variant="ghost" icon="collapse" onPress={() => set(modelsExpandedFor, '')}>
-                  Show less
-                </Button>
+                <Button size="xs" variant="ghost" icon="collapse" onPress={() => set(modelsExpandedFor, '')}>{tr("Show less")}</Button>
               </>
             ) : (
               <Row gap="xs" align="center">
@@ -4151,27 +4636,23 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                 </Box>
                 {models.length > 4 ? (
                   <Box shrink={false}>
-                    <Link onPress={() => set(modelsExpandedFor, provider.name)}>Show all</Link>
+                    <Link onPress={() => set(modelsExpandedFor, provider.name)}>{tr("Show all")}</Link>
                   </Box>
                 ) : null}
               </Row>
             )}
           </Stack>
         ) : editing ? null : (
-          <Text muted size="xs">
-            No models discovered
-          </Text>
+          <Text muted size="xs">{tr("No models discovered")}</Text>
         )}
 
         {editing ? (
           <Stack gap="xs">
             <Row gap="xs" align="center">
-              <Text size="xs" muted>
-                Display name
-              </Text>
+              <Text size="xs" muted>{tr("Display name")}</Text>
               <Box grow>
                 <Input
-                  label="Display name"
+                  label={tr("Display name")}
                   labelHidden
                   placeholder={provider.name}
                   value={read(providerEditDisplayName)}
@@ -4180,18 +4661,18 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
               </Box>
             </Row>
             <FormGroup
-              title={read(providerEditEndpoints).length > 1 ? 'Endpoints' : 'Endpoint'}
-              description="Base URLs and the protocols each one serves."
+              title={read(providerEditEndpoints).length > 1 ? tr("Endpoints") : tr("Endpoint")}
+              description={tr("Base URLs and the protocols each one serves.")}
             >
                 {read(providerEditEndpoints).map((endpoint, index) => (
               <Stack key={index} gap="xs">
                 <Row gap="xs" align="center">
                   <Text size="xs" muted>
-                    {read(providerEditEndpoints).length > 1 ? `Base URL ${index + 1}` : 'Base URL'}
+                    {read(providerEditEndpoints).length > 1 ? `Base URL ${index + 1}` : tr("Base URL")}
                   </Text>
                   <Box grow>
                     <Input
-                      label={read(providerEditEndpoints).length > 1 ? `Base URL ${index + 1}` : 'Base URL'}
+                      label={read(providerEditEndpoints).length > 1 ? `Base URL ${index + 1}` : tr("Base URL")}
                       labelHidden
                       placeholder="https://api.example.com/v1"
                       value={endpoint.baseUrl}
@@ -4203,7 +4684,7 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                       size="xs"
                       icon="delete"
                       label={`Remove endpoint ${index + 1}`}
-                      tooltip="Remove endpoint"
+                      tooltip={tr("Remove endpoint")}
                       onPress={() =>
                         set(
                           providerEditEndpoints,
@@ -4213,9 +4694,7 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                     />
                   ) : null}
                 </Row>
-                <Text muted size="xs">
-                  Protocol
-                </Text>
+                <Text muted size="xs">{tr("Protocol")}</Text>
                 <ProtocolChips
                   active={(id) => endpoint.protocols.includes(id)}
                   onToggle={(id, next) => toggleEditEndpointProtocol(index, id, next)}
@@ -4233,14 +4712,12 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                         { baseUrl: '', protocols: [] }
                       ])
                     }
-                  >
-                    Add endpoint
-                  </Button>
+                  >{tr("Add endpoint")}</Button>
                 </Row>
               </FormGroup>
-              <FormGroup title="Models" description="Model IDs, optionally `id | contextWindow | maxOutput`.">
+              <FormGroup title={tr("Models")} description={tr("Model IDs, optionally `id | contextWindow | maxOutput`.")}>
                 <Textarea
-                label="Model IDs"
+                label={tr("Model IDs")}
                 labelHidden
                 placeholder={'gpt-4o | 128000 | 16384\nclaude-sonnet-4-20250514'}
                 rows={4}
@@ -4255,7 +4732,7 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                     disabled={read(fetchingModels)}
                     onPress={() => void fetchEditModels(provider.name)}
                   >
-                    {read(fetchingModels) ? 'Fetching…' : 'Fetch models'}
+                    {read(fetchingModels) ? tr("Fetching…") : tr("Fetch models")}
                   </Button>
                 </Row>
                 <ModelPicker
@@ -4266,47 +4743,37 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                 />
               </FormGroup>
               <Row gap="xs" wrap>
-                <Button size="xs" variant="solid" tone="accent" onPress={() => void saveProviderEdit(provider.name)}>
-                Save changes
-              </Button>
-              <Button size="xs" variant="ghost" onPress={() => set(providerEditFor, '')}>
-                Cancel
-              </Button>
+                <Button size="xs" variant="solid" tone="accent" onPress={() => void saveProviderEdit(provider.name)}>{tr("Save changes")}</Button>
+              <Button size="xs" variant="ghost" onPress={() => set(providerEditFor, '')}>{tr("Cancel")}</Button>
             </Row>
-            <FormGroup title="Usage source">
+            <FormGroup title={tr("Usage source")}>
                 <Input
-                  label="Usage endpoint"
+                  label={tr("Usage endpoint")}
               placeholder="https://api.example.com/v1/credits"
               value={read(usageDraft).endpoint}
               onChange={(value) => set(usageDraft, { ...read(usageDraft), endpoint: value })}
             />
             <Select
-              label="Auth"
+              label={tr("Auth")}
               value={read(usageDraft).auth}
               options={[
                 { value: 'provider-api-key', label: 'Bearer provider key' },
-                { value: 'none', label: 'No auth' }
+                { value: 'none', label: tr("No auth") }
               ]}
               onChange={(value) => set(usageDraft, { ...read(usageDraft), auth: value })}
             />
             <Textarea
-              label="Meters JSON"
+              label={tr("Meters JSON")}
               placeholder={'[{"id":"balance","kind":"balance","label":"Balance","remaining":"$.data.balance","unit":"USD"}]'}
               rows={5}
               value={read(usageDraft).meters}
               onChange={(value) => set(usageDraft, { ...read(usageDraft), meters: value })}
             />
-            <Text muted size="xs">
-              Map JSON fields with paths like $.data.balance. Set limit, used, or remaining; remaining is derived from limit minus used.
-            </Text>
+            <Text muted size="xs">{tr("Map JSON fields with paths like $.data.balance. Set limit, used, or remaining; remaining is derived from limit minus used.")}</Text>
                 <Row gap="xs" wrap>
-                  <Button size="xs" variant="outline" onPress={() => void saveUsageSource(provider.name)}>
-                    Save usage source
-                  </Button>
+                  <Button size="xs" variant="outline" onPress={() => void saveUsageSource(provider.name)}>{tr("Save usage source")}</Button>
                   {cfg?.usageFetch?.connectors?.length ? (
-                    <Button size="xs" variant="ghost" onPress={() => void clearUsageSource(provider.name)}>
-                      Remove usage source
-                    </Button>
+                    <Button size="xs" variant="ghost" onPress={() => void clearUsageSource(provider.name)}>{tr("Remove usage source")}</Button>
                   ) : null}
                 </Row>
               </FormGroup>
@@ -4314,19 +4781,15 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
         ) : null}
 
         <Row gap="xs" wrap align="center">
-          <Button size="xs" variant="outline" icon="activity" onPress={() => void testProvider(provider.name)}>
-            Test
-          </Button>
-          <Button size="xs" variant="ghost" icon="search" disabled={read(fetchingModels)} onPress={() => void discover(provider.name)}>
-            Fetch models
-          </Button>
+          <Button size="xs" variant="outline" icon="activity" onPress={() => void testProvider(provider.name)}>{tr("Test")}</Button>
+          <Button size="xs" variant="ghost" icon="search" disabled={read(fetchingModels)} onPress={() => void discover(provider.name)}>{tr("Fetch models")}</Button>
           <Button
             size="xs"
             variant="ghost"
             icon="edit"
             onPress={() => (editing ? set(providerEditFor, '') : startEditProvider(provider))}
           >
-            {editing ? 'Close' : 'Edit'}
+            {editing ? tr("Close") : tr("Edit")}
           </Button>
           <IconButton
             size="xs"
@@ -4343,14 +4806,10 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
               {note.text}
             </Text>
             {detected?.provider === provider.name ? (
-              <Button size="xs" variant="ghost" onPress={() => void saveDetectedUsage(provider.name)}>
-                Save usage source
-              </Button>
+              <Button size="xs" variant="ghost" onPress={() => void saveDetectedUsage(provider.name)}>{tr("Save usage source")}</Button>
             ) : null}
             {note.action === 'configure' ? (
-              <Button size="xs" variant="ghost" onPress={() => startEditProvider(provider)}>
-                Set up
-              </Button>
+              <Button size="xs" variant="ghost" onPress={() => startEditProvider(provider)}>{tr("Set up")}</Button>
             ) : null}
           </Row>
         ) : null}
@@ -4364,7 +4823,7 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
 
         {read(confirmTarget) === `provider:${provider.name}` ? (
           <ConfirmDelete
-            confirmLabel="Delete provider"
+            confirmLabel={tr("Delete provider")}
             message={`Delete ${provider.displayName || provider.name}${
               keyCount ? ` and its ${keyCount} key${keyCount === 1 ? '' : 's'}` : ''
             }? This can't be undone.`}
@@ -4378,19 +4837,17 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
 
         <Stack gap="sm">
           <Row justify="between" align="center" gap="sm" wrap>
-            <Text size="sm" weight="semibold">
-              Keys
-            </Text>
+            <Text size="sm" weight="semibold">{tr("Keys")}</Text>
             <Row gap="xs" wrap align="center">
               <Button
                 size="xs"
                 variant="ghost"
                 icon="bar-chart-3"
                 disabled={read(usageBusy) === provider.name}
-                tooltip={provider.usageSource ? 'Fetch the provider\'s reported usage' : 'Probe for a usage source'}
+                tooltip={provider.usageSource ? tr("Fetch the provider's reported usage") : tr("Probe for a usage source")}
                 onPress={() => void fetchUsage(provider.name)}
               >
-                {read(usageBusy) === provider.name ? 'Checking...' : 'Fetch usage'}
+                {read(usageBusy) === provider.name ? tr("Checking...") : tr("Fetch usage")}
               </Button>
               {formOpen ? null : (
                 <Button
@@ -4401,9 +4858,7 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                     set(keyDrafts, [blankKeyDraft()])
                     set(keyFormFor, provider.name)
                   }}
-                >
-                  Add key
-                </Button>
+                >{tr("Add key")}</Button>
               )}
             </Row>
           </Row>
@@ -4414,56 +4869,54 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                 <Box key={index} background="muted" radius="md" padding="sm">
                   <Stack gap="sm">
                     <Row justify="between" align="center" gap="sm">
-                      <Text size="sm" weight="semibold">
-                        Key {index + 1}
+                      <Text size="sm" weight="semibold">{tr("Key ")}{index + 1}
                       </Text>
                       {drafts.length > 1 ? (
                         <IconButton
                           size="xs"
                           icon="delete"
                           label={`Remove key ${index + 1}`}
-                          tooltip="Remove this key"
+                          tooltip={tr("Remove this key")}
                           onPress={() => removeKeyDraft(index)}
                         />
                       ) : null}
                     </Row>
                     <Input
-                      label="API key"
+                      label={tr("API key")}
                       type="password"
                       placeholder="sk-..."
                       value={draft.value}
                       onChange={(value) => updateKeyDraft(index, { value })}
                     />
                     <Row justify="between" align="center" gap="sm" wrap>
-                      <Text muted size="xs" truncate>
-                        Saved as: {draftNames[index]}
+                      <Text muted size="xs" truncate>{tr("Saved as: ")}{draftNames[index]}
                       </Text>
                       <Button size="xs" variant="ghost" onPress={() => updateKeyDraft(index, { open: !draft.open })}>
-                        {draft.open ? 'Hide options' : 'Options'}
+                        {draft.open ? tr("Hide options") : tr("Options")}
                       </Button>
                     </Row>
                     {draft.open ? (
                       <Stack gap="sm">
                         <Input
-                          label="Key name"
+                          label={tr("Key name")}
                           placeholder={draftNames[index]}
                           value={draft.name}
                           onChange={(value) => updateKeyDraft(index, { name: value })}
                         />
                         <Input
-                          label="Priority"
+                          label={tr("Priority")}
                           placeholder="0"
                           value={draft.priority}
                           onChange={(value) => updateKeyDraft(index, { priority: value })}
                         />
                         <Input
-                          label="Weight"
+                          label={tr("Weight")}
                           placeholder="1"
                           value={draft.weight}
                           onChange={(value) => updateKeyDraft(index, { weight: value })}
                         />
                         <Input
-                          label="Limits JSON"
+                          label={tr("Limits JSON")}
                           placeholder='{"rpm":60,"rpd":1000}'
                           value={draft.limits}
                           onChange={(value) => updateKeyDraft(index, { limits: value })}
@@ -4473,12 +4926,10 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                   </Stack>
                 </Box>
               ))}
-              <Button size="xs" variant="outline" icon="add" onPress={addAnotherKey}>
-                Add another key
-              </Button>
+              <Button size="xs" variant="outline" icon="add" onPress={addAnotherKey}>{tr("Add another key")}</Button>
               <Row gap="xs" wrap>
                 <Button size="xs" variant="solid" tone="accent" onPress={() => void submitKeyDrafts(provider.name)}>
-                  {filledDrafts > 1 ? `Add ${filledDrafts} keys` : 'Add key'}
+                  {filledDrafts > 1 ? `Add ${filledDrafts} keys` : tr("Add key")}
                 </Button>
                 <Button
                   size="xs"
@@ -4487,13 +4938,9 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                     set(keyFormFor, '')
                     set(keyDrafts, [])
                   }}
-                >
-                  Cancel
-                </Button>
+                >{tr("Cancel")}</Button>
               </Row>
-              <Text muted size="xs">
-                Stored in Orca's secret store. Limits: rpm/rph/rpd, tpm/tph/tpd, ipm/iph/ipd.
-              </Text>
+              <Text muted size="xs">{tr("Stored in Orca's secret store. Limits: rpm/rph/rpd, tpm/tph/tpd, ipm/iph/ipd.")}</Text>
             </Stack>
           ) : null}
 
@@ -4544,13 +4991,13 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                     size="xs"
                     variant="ghost"
                     icon="edit"
-                    tooltip="Edit key options"
+                    tooltip={tr("Edit key options")}
                     onPress={() => {
                       if (editingKey) closeKeyEdit()
                       else startKeyEdit(provider.name, key)
                     }}
                   >
-                    {editingKey ? 'Close' : 'Options'}
+                    {editingKey ? tr("Close") : tr("Options")}
                   </Button>
                 </Row>
                 <KeyUsageBar usage={keyUsageEntry} quota={keyQuotaEntry} />
@@ -4571,12 +5018,10 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                             disabled={read(keyEditValueLoading)}
                             onPress={() => void openKeyValueEdit(provider.name, key.secretKey)}
                           >
-                            {read(keyEditValueLoading) ? 'Loading…' : 'Edit key'}
+                            {read(keyEditValueLoading) ? tr("Loading…") : tr("Edit key")}
                           </Button>
                         )}
-                        <Button size="xs" variant="ghost" icon="copy" onPress={() => void copyProviderKey(key.secretKey)}>
-                          Copy key
-                        </Button>
+                        <Button size="xs" variant="ghost" icon="copy" onPress={() => void copyProviderKey(key.secretKey)}>{tr("Copy key")}</Button>
                       </Row>
                       <Button
                         size="xs"
@@ -4587,16 +5032,14 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                           closeKeyEdit()
                           set(confirmTarget, token)
                         }}
-                      >
-                        Remove key
-                      </Button>
+                      >{tr("Remove key")}</Button>
                     </Row>
                     {read(keyEditValueOpen) ? (
                       <Stack gap="sm">
                         <Input
-                          label="API key"
+                          label={tr("API key")}
                           type="text"
-                          placeholder="Paste the replacement key"
+                          placeholder={tr("Paste the replacement key")}
                           value={read(keyEditValue)}
                           onChange={(value) => set(keyEditValue, value)}
                         />
@@ -4608,54 +5051,46 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                               set(keyEditValue, '')
                               set(keyEditValueOpen, false)
                             }}
-                          >
-                            Cancel
-                          </Button>
+                          >{tr("Cancel")}</Button>
                           <Button
                             size="xs"
                             variant="solid"
                             tone="accent"
                             onPress={() => void saveKeyValueEdit(provider.name, key.secretKey)}
-                          >
-                            Save key
-                          </Button>
+                          >{tr("Save key")}</Button>
                         </Row>
                       </Stack>
                     ) : null}
                     <Separator />
                     <Input
-                      label="Key name"
+                      label={tr("Key name")}
                       placeholder={key.secretKey}
                       value={read(keyEditName)}
                       onChange={(value) => set(keyEditName, value)}
                     />
                     <Row gap="sm" align="start">
                       <Input
-                        label="Priority"
+                        label={tr("Priority")}
                         placeholder="0"
                         value={read(keyEditPriority)}
                         onChange={(value) => set(keyEditPriority, value)}
                       />
                       <Input
-                        label="Weight"
+                        label={tr("Weight")}
                         placeholder="1"
                         value={read(keyEditWeight)}
                         onChange={(value) => set(keyEditWeight, value)}
                       />
                     </Row>
                     <Input
-                      label="Limits JSON"
+                      label={tr("Limits JSON")}
                       placeholder='{"rpm":60,"rpd":1000}'
                       value={read(keyEditLimits)}
                       onChange={(value) => set(keyEditLimits, value)}
                     />
                     <Row gap="xs">
-                      <Button size="xs" variant="solid" tone="accent" onPress={() => void saveKeyEdit(provider.name, key.secretKey)}>
-                        Save key options
-                      </Button>
-                      <Button size="xs" variant="ghost" onPress={closeKeyEdit}>
-                        Cancel
-                      </Button>
+                      <Button size="xs" variant="solid" tone="accent" onPress={() => void saveKeyEdit(provider.name, key.secretKey)}>{tr("Save key options")}</Button>
+                      <Button size="xs" variant="ghost" onPress={closeKeyEdit}>{tr("Cancel")}</Button>
                     </Row>
                   </Stack>
                 ) : null}
@@ -4753,16 +5188,13 @@ function VpnServersCard() {
   const editing = Boolean(read(vpnEditId))
   return (
     <Card
-      title="VPN / proxy servers"
-      description="Reusable HTTP CONNECT or SOCKS5 servers. Add as many as you like, then attach one to a route under Routing to tunnel that route's traffic through it."
+      title={tr("VPN / proxy servers")}
+      description={tr("Reusable HTTP CONNECT or SOCKS5 servers. Add as many as you like, then attach one to a route under Routing to tunnel that route's traffic through it.")}
     >
       <Stack gap="sm">
         {servers.some((server) => server.id === 'sample-us-proxy' || server.name.includes('(sample)')) ? (
           <Callout tone="warning">
-            <Text size="xs">
-              The sample public proxy is untrusted: its operator can see your prompts and provider keys, and it may stop
-              working at any time. Use it only for a quick test, then replace it with your own VPN.
-            </Text>
+            <Text size="xs">{tr("The sample public proxy is untrusted: its operator can see your prompts and provider keys, and it may stop working at any time. Use it only for a quick test, then replace it with your own VPN.")}</Text>
           </Callout>
         ) : null}
         {servers.length ? (
@@ -4774,21 +5206,21 @@ function VpnServersCard() {
                     <Row gap="xs" align="center" wrap>
                       <Text size="sm" weight="medium" truncate>{server.name}</Text>
                       <Badge tone="neutral">{server.type.toUpperCase()}</Badge>
-                      {server.enabled === false ? <Badge tone="neutral">disabled</Badge> : null}
-                      {server.secretKey ? <Badge tone="success">auth</Badge> : null}
+                      {server.enabled === false ? <Badge tone="neutral">{tr("disabled")}</Badge> : null}
+                      {server.secretKey ? <Badge tone="success">{tr("auth")}</Badge> : null}
                     </Row>
                     <Text muted size="xs" truncate>{server.host}:{server.port}</Text>
                   </Stack>
                 </Box>
                 <Row gap="xs" align="center">
-                  <IconButton size="xs" icon="edit" label={`Edit VPN ${server.name}`} tooltip="Edit" onPress={() => startEditVpn(server)} />
-                  <IconButton size="xs" icon="delete" label={`Remove VPN ${server.name}`} tooltip="Remove" onPress={() => void removeVpnServer(server.id)} />
+                  <IconButton size="xs" icon="edit" label={`Edit VPN ${server.name}`} tooltip={tr("Edit")} onPress={() => startEditVpn(server)} />
+                  <IconButton size="xs" icon="delete" label={`Remove VPN ${server.name}`} tooltip={tr("Remove")} onPress={() => void removeVpnServer(server.id)} />
                 </Row>
               </Box>
             ))}
           </Stack>
         ) : (
-          <Text muted size="xs">No servers yet. Add one below, then pick it on a route.</Text>
+          <Text muted size="xs">{tr("No servers yet. Add one below, then pick it on a route.")}</Text>
         )}
 
         <Button
@@ -4797,44 +5229,42 @@ function VpnServersCard() {
           icon={read(vpnFormOpen) ? 'close' : 'add'}
           onPress={() => { if (read(vpnFormOpen)) resetVpnForm(); else set(vpnFormOpen, true) }}
         >
-          {read(vpnFormOpen) ? 'Cancel' : editing ? 'Edit VPN server' : 'Add VPN server'}
+          {read(vpnFormOpen) ? tr("Cancel") : editing ? tr("Edit VPN server") : tr("Add VPN server")}
         </Button>
 
         {read(vpnFormOpen) ? (
           <Stack gap="sm">
-            <Input label="Server name" placeholder="Home proxy" value={read(vpnName)} onChange={(value) => set(vpnName, value)} />
+            <Input label={tr("Server name")} placeholder={tr("Home proxy")} value={read(vpnName)} onChange={(value) => set(vpnName, value)} />
             <Select
-              label="Protocol"
+              label={tr("Protocol")}
               value={read(vpnType)}
               options={[
                 { value: 'socks5', label: 'SOCKS5' },
-                { value: 'http', label: 'HTTP CONNECT proxy' }
+                { value: 'http', label: tr("HTTP CONNECT proxy") }
               ]}
               onChange={(value) => set(vpnType, value as 'http' | 'socks5')}
             />
             <Row gap="sm" wrap>
               <Box grow minWidth={0}>
-                <Input label="Server host" placeholder="127.0.0.1" value={read(vpnHost)} onChange={(value) => set(vpnHost, value)} />
+                <Input label={tr("Server host")} placeholder="127.0.0.1" value={read(vpnHost)} onChange={(value) => set(vpnHost, value)} />
               </Box>
               <Box width={120}>
-                <Input label="Server port" placeholder={read(vpnType) === 'socks5' ? '1080' : '8080'} value={read(vpnPort)} onChange={(value) => set(vpnPort, value)} />
+                <Input label={tr("Server port")} placeholder={read(vpnType) === 'socks5' ? '1080' : '8080'} value={read(vpnPort)} onChange={(value) => set(vpnPort, value)} />
               </Box>
             </Row>
             <Text muted size="xs">
               {read(vpnType) === 'socks5'
-                ? 'Hostnames are resolved by the proxy, so DNS queries do not leave locally.'
-                : 'The proxy receives a CONNECT for each upstream endpoint.'}
+                ? tr("Hostnames are resolved by the proxy, so DNS queries do not leave locally.")
+                : tr("The proxy receives a CONNECT for each upstream endpoint.")}
             </Text>
             <Separator />
-            <Text size="sm" weight="semibold">Credentials (optional)</Text>
-            <Text muted size="xs">
-              Stored in Orca's secret store. Leave blank when editing to keep the current credentials.
-            </Text>
-            <Input label="Proxy username" value={read(vpnUsername)} onChange={(value) => set(vpnUsername, value)} />
-            <Input label="Proxy password" value={read(vpnPassword)} onChange={(value) => set(vpnPassword, value)} />
+            <Text size="sm" weight="semibold">{tr("Credentials (optional)")}</Text>
+            <Text muted size="xs">{tr("Stored in Orca's secret store. Leave blank when editing to keep the current credentials.")}</Text>
+            <Input label={tr("Proxy username")} value={read(vpnUsername)} onChange={(value) => set(vpnUsername, value)} />
+            <Input label={tr("Proxy password")} value={read(vpnPassword)} onChange={(value) => set(vpnPassword, value)} />
             <Row justify="end">
               <Button size="xs" variant="solid" tone="accent" onPress={() => void saveVpnServer()}>
-                {editing ? 'Save VPN server' : 'Add VPN server'}
+                {editing ? tr("Save VPN server") : tr("Add VPN server")}
               </Button>
             </Row>
           </Stack>
@@ -4860,51 +5290,39 @@ function SchedulerSettings() {
   }
   return (
     <Card
-      title="Key scheduling"
-      description="How each provider's key pool is used, and when a provider is skipped after repeated failures."
+      title={tr("Key scheduling")}
+      description={tr("How each provider's key pool is used, and when a provider is skipped after repeated failures.")}
     >
       <Stack gap="sm">
-        <Heading level={3}>Key pool</Heading>
+        <Heading level={3}>{tr("Key pool")}</Heading>
         <Switch
-          label="Priority tiers"
+          label={tr("Priority tiers")}
           checked={scheduler.priorityTiers !== false}
           onChange={(checked) => saveScheduler({ priorityTiers: checked })}
         />
-        <Text muted size="xs">
-          Lower priority numbers go first. Higher tiers are used only when the preferred tier is cooling, exhausted,
-          or has no headroom left.
-        </Text>
+        <Text muted size="xs">{tr("Lower priority numbers go first. Higher tiers are used only when the preferred tier is cooling, exhausted, or has no headroom left.")}</Text>
         <Switch
-          label="Prefer keys with headroom"
+          label={tr("Prefer keys with headroom")}
           checked={scheduler.utilizationAware !== false}
           onChange={(checked) => saveScheduler({ utilizationAware: checked })}
         />
-        <Text muted size="xs">
-          Skip keys that are close to a configured limit while another key has room. The Weight option controls that
-          key's share of traffic.
-        </Text>
+        <Text muted size="xs">{tr("Skip keys that are close to a configured limit while another key has room. The Weight option controls that key's share of traffic.")}</Text>
         <Switch
-          label="Keep sessions on one key"
+          label={tr("Keep sessions on one key")}
           checked={scheduler.cacheAffinity !== false}
           onChange={(checked) => saveScheduler({ cacheAffinity: checked })}
         />
-        <Text muted size="xs">
-          Reuse the same key for a session header or an identical prompt prefix, keeping upstream prompt caches warm.
-        </Text>
+        <Text muted size="xs">{tr("Reuse the same key for a session header or an identical prompt prefix, keeping upstream prompt caches warm.")}</Text>
 
         <Separator />
-        <Heading level={3}>Circuit breaker</Heading>
+        <Heading level={3}>{tr("Circuit breaker")}</Heading>
         <Switch
-          label="Provider circuit breaker"
+          label={tr("Provider circuit breaker")}
           checked={circuit.enabled !== false}
           onChange={(checked) => saveCircuit({ enabled: checked })}
         />
-        <Text muted size="xs">
-          Temporarily skip a provider after repeated 5xx or timeout failures, then let one probe through after the
-          cooldown.
-        </Text>
-        <Text muted size="xs">
-          When every key is cooling or over its limit, requests return HTTP 420 with code{' '}
+        <Text muted size="xs">{tr("Temporarily skip a provider after repeated 5xx or timeout failures, then let one probe through after the cooldown.")}</Text>
+        <Text muted size="xs">{tr("When every key is cooling or over its limit, requests return HTTP 420 with code")}{' '}
           <Code>all_keys_exhausted</Code>.
         </Text>
       </Stack>
@@ -4913,17 +5331,17 @@ function SchedulerSettings() {
 }
 
 const USAGE_WINDOWS: { value: UsageWindow; label: string }[] = [
-  { value: 'today', label: 'Today' },
+  { value: 'today', get label() { return tr("Today") } },
   { value: '1h', label: '1h' },
   { value: '7d', label: '7d' },
   { value: '30d', label: '30d' }
 ]
 
 const USAGE_DIMENSIONS: { value: 'model' | 'agent' | 'route' | 'provider'; label: string }[] = [
-  { value: 'model', label: 'Model' },
-  { value: 'agent', label: 'Agent' },
-  { value: 'route', label: 'Route' },
-  { value: 'provider', label: 'Provider' }
+  { value: 'model', get label() { return tr("Model") } },
+  { value: 'agent', get label() { return tr("Agent") } },
+  { value: 'route', get label() { return tr("Route") } },
+  { value: 'provider', get label() { return tr("Provider") } }
 ]
 
 function Usage() {
@@ -4957,9 +5375,9 @@ function Usage() {
   const mixCached = metric?.cachedTokens ?? 0
   const mixTotal = mixInput + mixOutput + mixCached || 1
   const mixSegments: { key: string; label: string; value: number; tone: Tone }[] = [
-    { key: 'input', label: 'Input', value: mixInput, tone: 'warning' },
-    { key: 'output', label: 'Output', value: mixOutput, tone: 'success' },
-    { key: 'cached', label: 'Cached', value: mixCached, tone: 'danger' }
+    { key: 'input', label: tr("Input"), value: mixInput, tone: 'warning' },
+    { key: 'output', label: tr("Output"), value: mixOutput, tone: 'success' },
+    { key: 'cached', label: tr("Cached"), value: mixCached, tone: 'danger' }
   ]
   const hasMix = mixInput + mixOutput + mixCached > 0
   const mixPercentages = mixSegments.map((segment) => hasMix ? Math.round((segment.value / mixTotal) * 100) : 0)
@@ -5039,24 +5457,24 @@ function Usage() {
             <IconButton
               size="xs"
               icon="refresh"
-              label="Refresh usage"
-              tooltip="Refresh usage"
+              label={tr("Refresh usage")}
+              tooltip={tr("Refresh usage")}
               disabled={isRefreshing}
               onPress={() => void refreshUsage()}
             />
             <IconButton
               size="xs"
               icon="download"
-              label="Export usage CSV"
-              tooltip="Export CSV"
+              label={tr("Export usage CSV")}
+              tooltip={tr("Export CSV")}
               disabled={!hasData}
               onPress={exportUsageCsv}
             />
             <IconButton
               size="xs"
               icon="copy"
-              label="Copy usage summary"
-              tooltip="Copy summary"
+              label={tr("Copy usage summary")}
+              tooltip={tr("Copy summary")}
               disabled={!hasData}
               onPress={() => void copyUsageSummary()}
             />
@@ -5066,34 +5484,34 @@ function Usage() {
 
       {!hasData ? (
         <EmptyState
-          title="No usage recorded"
+          title={tr("No usage recorded")}
           description={`No requests were recorded for the "${activeWindow}" window. Send a request or select another time window above.`}
         />
       ) : (
         <>
           {/* 2. Executive KPIs */}
-          <Card title="Overview">
+          <Card title={tr("Overview")}>
             <Stack gap="sm">
               <Grid columns={2} gap="xs">
                 <StatChip
-                  label="Estimated spend"
+                  label={tr("Estimated spend")}
                   value={formatUsd(metric.cost)}
                   tone="success"
                   hint={(metric.unpricedRequests ?? 0) > 0 ? `${formatNumber(metric.unpricedRequests ?? 0)} unpriced` : undefined}
                 />
                 <StatChip
-                  label="Token volume"
+                  label={tr("Token volume")}
                   value={formatNumber(metric.totalTokens)}
                   hint={`${formatNumber(metric.inputTokens)} in · ${formatNumber(metric.outputTokens)} out`}
                 />
                 <StatChip
-                  label="Requests"
+                  label={tr("Requests")}
                   value={formatNumber(metric.requests)}
                   tone={successTone}
                   hint={`${(metric.successRate * 100).toFixed(1)}% ok · ${formatLatency(metric.avgLatencyMs).replace(/\s/g, '')}`}
                 />
                 <StatChip
-                  label="Cost saved"
+                  label={tr("Cost saved")}
                   value={formatUsd(metric.cacheSavedCost ?? 0)}
                   tone={(metric.cacheSavedCost ?? 0) > 0 ? 'accent' : undefined}
                   hint={`${formatNumber(metric.cacheHits ?? 0)} hits`}
@@ -5124,20 +5542,20 @@ function Usage() {
 
           {/* 3. Optimization ROI */}
           {hasSavings ? (
-            <Card title="Optimization ROI">
+            <Card title={tr("Optimization ROI")}>
               <Grid columns={3} gap="xs">
                 <StatChip
-                  label="Cache hits"
+                  label={tr("Cache hits")}
                   value={`${formatNumber(metric.cacheHits ?? 0)} (${cacheHitRate}%)`}
                   tone="accent"
                 />
                 <StatChip
-                  label="Tokens saved"
+                  label={tr("Tokens saved")}
                   value={formatNumber(metric.cacheSavedTokens ?? 0)}
                   tone="success"
                 />
                 <StatChip
-                  label="Pruned chars"
+                  label={tr("Pruned chars")}
                   value={metric.compressionSavedChars ? formatNumber(metric.compressionSavedChars) : '0'}
                   hint={metric.relayEvents ? `${metric.relayEvents} relays` : undefined}
                 />
@@ -5146,7 +5564,7 @@ function Usage() {
           ) : null}
 
           {/* 4. Multi-Dimensional Attribution */}
-          <Card title="Spend attribution">
+          <Card title={tr("Spend attribution")}>
             <Stack gap="sm">
               <Row gap="xs" wrap>
                 {USAGE_DIMENSIONS.map((dim) => (
@@ -5166,16 +5584,16 @@ function Usage() {
                 <Stack gap="xs">
                   {rawModelRows.length > 4 ? (
                     <Input
-                      label="Filter models"
+                      label={tr("Filter models")}
                       labelHidden
                       type="search"
-                      placeholder="Search model name..."
+                      placeholder={tr("Search model name...")}
                       value={read(usageSearch)}
                       onChange={(value) => set(usageSearch, value)}
                     />
                   ) : null}
                   {!modelRows.length ? (
-                    <Text muted size="xs">No models match the filter.</Text>
+                    <Text muted size="xs">{tr("No models match the filter.")}</Text>
                   ) : (
                     modelRows.map((row) => (
                       <Box key={row.model} background="muted" radius="md" padding="xs">
@@ -5184,7 +5602,7 @@ function Usage() {
                             <Row gap="xs" align="center">
                               <Text size="xs" weight="semibold" truncate>{row.model}</Text>
                               {row.priced === false || (row.unpricedRequests ?? 0) > 0 ? (
-                                <Badge tone="warning">unpriced</Badge>
+                                <Badge tone="warning">{tr("unpriced")}</Badge>
                               ) : null}
                             </Row>
                             <Text size="xs" weight="semibold">{formatUsd(row.cost)}</Text>
@@ -5194,12 +5612,10 @@ function Usage() {
                           ) : null}
                           <Row justify="between" align="center" gap="xs" wrap>
                             <Text muted size="xs">
-                              {formatNumber(row.requests)} reqs · {formatNumber(row.input)} in · {formatNumber(row.output)} out
-                            </Text>
+                              {formatNumber(row.requests)}{tr(" reqs · ")}{formatNumber(row.input)}{tr(" in · ")}{formatNumber(row.output)}{tr(" out")}</Text>
                             {row.cacheRead + row.cacheWrite > 0 ? (
                               <Text muted size="xs">
-                                {formatNumber(row.cacheRead + row.cacheWrite)} cache
-                              </Text>
+                                {formatNumber(row.cacheRead + row.cacheWrite)}{tr(" cache")}</Text>
                             ) : null}
                           </Row>
                         </Stack>
@@ -5212,7 +5628,7 @@ function Usage() {
               {activeDimension === 'agent' ? (
                 <Stack gap="xs">
                   {!agentRows.length ? (
-                    <Text muted size="xs">No agent requests recorded in this window.</Text>
+                    <Text muted size="xs">{tr("No agent requests recorded in this window.")}</Text>
                   ) : (
                     agentRows.map((row) => (
                       <Box key={row.agent} background="muted" radius="md" padding="xs">
@@ -5220,14 +5636,14 @@ function Usage() {
                           <Row justify="between" align="center" gap="xs">
                             <Row gap="xs" align="center">
                               <Text size="xs" weight="semibold" truncate>{row.agent}</Text>
-                              {row.failovers ? <Badge tone="warning">{row.failovers} failover{row.failovers === 1 ? '' : 's'}</Badge> : null}
+                              {row.failovers ? <Badge tone="warning">{row.failovers}{tr(" failover")}{row.failovers === 1 ? '' : 's'}</Badge> : null}
                             </Row>
                             <Text size="xs" weight="semibold">{formatUsd(row.cost)}</Text>
                           </Row>
                           {barPercent(row.cost, maxAgentCost) > 0 ? (
                             <TrendBar value={row.cost} max={maxAgentCost} tone="success" />
                           ) : null}
-                          <Text muted size="xs">{formatNumber(row.requests)} reqs · {formatNumber(row.tokens ?? 0)} tok</Text>
+                          <Text muted size="xs">{formatNumber(row.requests)}{tr(" reqs · ")}{formatNumber(row.tokens ?? 0)}{tr(" tok")}</Text>
                         </Stack>
                       </Box>
                     ))
@@ -5238,7 +5654,7 @@ function Usage() {
               {activeDimension === 'route' ? (
                 <Stack gap="xs">
                   {!routeRows.length ? (
-                    <Text muted size="xs">No route requests recorded in this window.</Text>
+                    <Text muted size="xs">{tr("No route requests recorded in this window.")}</Text>
                   ) : (
                     routeRows.map((row) => (
                       <Box key={row.route} background="muted" radius="md" padding="xs">
@@ -5246,14 +5662,14 @@ function Usage() {
                           <Row justify="between" align="center" gap="xs">
                             <Row gap="xs" align="center">
                               <Text size="xs" weight="semibold" truncate>{row.route}</Text>
-                              {row.failovers ? <Badge tone="warning">{row.failovers} failover{row.failovers === 1 ? '' : 's'}</Badge> : null}
+                              {row.failovers ? <Badge tone="warning">{row.failovers}{tr(" failover")}{row.failovers === 1 ? '' : 's'}</Badge> : null}
                             </Row>
                             <Text size="xs" weight="semibold">{formatUsd(row.cost)}</Text>
                           </Row>
                           {barPercent(row.cost, maxRouteCost) > 0 ? (
                             <TrendBar value={row.cost} max={maxRouteCost} tone="accent" />
                           ) : null}
-                          <Text muted size="xs">{formatNumber(row.requests)} reqs · {formatNumber(row.tokens ?? 0)} tok</Text>
+                          <Text muted size="xs">{formatNumber(row.requests)}{tr(" reqs · ")}{formatNumber(row.tokens ?? 0)}{tr(" tok")}</Text>
                         </Stack>
                       </Box>
                     ))
@@ -5264,7 +5680,7 @@ function Usage() {
               {activeDimension === 'provider' ? (
                 <Stack gap="xs">
                   {!providerSpendRows.length ? (
-                    <Text muted size="xs">No provider spend recorded in this window.</Text>
+                    <Text muted size="xs">{tr("No provider spend recorded in this window.")}</Text>
                   ) : (
                     <>
                       {providerSpendRows.map((row) => (
@@ -5273,14 +5689,14 @@ function Usage() {
                             <Row justify="between" align="center" gap="xs">
                               <Row gap="xs" align="center">
                                 <Text size="xs" weight="semibold" truncate>{row.provider}</Text>
-                                {row.failovers ? <Badge tone="warning">{row.failovers} failover{row.failovers === 1 ? '' : 's'}</Badge> : null}
+                                {row.failovers ? <Badge tone="warning">{row.failovers}{tr(" failover")}{row.failovers === 1 ? '' : 's'}</Badge> : null}
                               </Row>
                               <Text size="xs" weight="semibold">{formatUsd(row.cost)}</Text>
                             </Row>
                             {barPercent(row.cost, maxProviderCost) > 0 ? (
                               <TrendBar value={row.cost} max={maxProviderCost} tone="warning" />
                             ) : null}
-                            <Text muted size="xs">{formatNumber(row.requests)} reqs · {formatNumber(row.tokens ?? 0)} tok</Text>
+                            <Text muted size="xs">{formatNumber(row.requests)}{tr(" reqs · ")}{formatNumber(row.tokens ?? 0)}{tr(" tok")}</Text>
                           </Stack>
                         </Box>
                       ))}
@@ -5288,11 +5704,11 @@ function Usage() {
                       {keySpendRows.length ? (
                         <Stack gap="xs">
                           <Separator />
-                          <Text size="xs" muted weight="semibold">By credential key</Text>
+                          <Text size="xs" muted weight="semibold">{tr("By credential key")}</Text>
                           {keySpendRows.map((k) => (
                             <Row key={k.credential} justify="between" align="center" gap="xs">
                               <Text size="xs" truncate>{k.credential}</Text>
-                              <Text size="xs" weight="medium">{formatUsd(k.cost)} ({formatNumber(k.requests)} reqs · {formatNumber(k.tokens ?? 0)} tok)</Text>
+                              <Text size="xs" weight="medium">{formatUsd(k.cost)} ({formatNumber(k.requests)}{tr(" reqs · ")}{formatNumber(k.tokens ?? 0)}{tr(" tok)")}</Text>
                             </Row>
                           ))}
                         </Stack>
@@ -5306,12 +5722,10 @@ function Usage() {
 
           {/* 5. Provider Quotas & Balances */}
           {quotaReportsWithMeters.length ? (
-            <Card title="Provider quotas & balances">
+            <Card title={tr("Provider quotas & balances")}>
               <Stack gap="sm">
                 <Row justify="end">
-                  <Button size="xs" variant="ghost" icon="refresh" onPress={() => void refreshKeyQuotas(true)}>
-                    Refresh quotas
-                  </Button>
+                  <Button size="xs" variant="ghost" icon="refresh" onPress={() => void refreshKeyQuotas(true)}>{tr("Refresh quotas")}</Button>
                 </Row>
                 {quotaReportsWithMeters.map((report) => (
                   <Stack key={report.provider} gap="xs">
@@ -5358,24 +5772,23 @@ function Usage() {
 
           {/* 6. Daily Activity */}
           {dailyRows.length ? (
-            <Card title="Daily activity">
+            <Card title={tr("Daily activity")}>
               <Stack gap="md">
                 <Stack gap="xs">
-                  <Text muted size="xs">Tokens by day</Text>
+                  <Text muted size="xs">{tr("Tokens by day")}</Text>
                   {dailyRows.map((day) => {
                     const total = day.input + day.output + day.cacheRead + day.cacheWrite
                     return <TrendBar key={day.day} label={day.day.slice(5)} value={total} max={maxDailyTokens} display={formatNumber(total)} />
                   })}
                 </Stack>
                 <Stack gap="xs">
-                  <Text muted size="xs">Cost by day</Text>
+                  <Text muted size="xs">{tr("Cost by day")}</Text>
                   {dailyRows.map((day) => (
                     <TrendBar key={`cost-${day.day}`} label={day.day.slice(5)} value={day.cost} max={maxDailyCost} display={formatUsd(day.cost)} tone="success" />
                   ))}
                   {totalFailovers > 0 ? (
                     <Text muted size="xs">
-                      {totalFailovers} failover{totalFailovers === 1 ? '' : 's'} in this window.
-                    </Text>
+                      {totalFailovers}{tr(" failover")}{totalFailovers === 1 ? '' : 's'}{tr(" in this window.")}</Text>
                   ) : null}
                 </Stack>
               </Stack>
@@ -5384,10 +5797,9 @@ function Usage() {
 
           {/* 7. Pricing Transparency */}
           {(metric.unpricedRequests ?? 0) > 0 ? (
-            <Callout tone="warning" title="Unpriced requests">
+            <Callout tone="warning" title={tr("Unpriced requests")}>
               <Text size="xs">
-                {formatNumber(metric.unpricedRequests ?? 0)} request{(metric.unpricedRequests ?? 0) === 1 ? '' : 's'} used a model with no published pricing catalog entry.
-              </Text>
+                {formatNumber(metric.unpricedRequests ?? 0)}{tr(" request")}{(metric.unpricedRequests ?? 0) === 1 ? '' : 's'}{tr(" used a model with no published pricing catalog entry.")}</Text>
             </Callout>
           ) : null}
         </>
@@ -5402,31 +5814,24 @@ function Providers() {
   return (
     <Stack gap="md">
       <InfoBanner
-        title="What providers are"
+        title={tr("What providers are")}
         open={read(providersInfoOpen) ?? ups.length === 0}
         onOpenChange={(open) => set(providersInfoOpen, open)}
       >
-        <Text size="sm">
-          Providers are the model services your agents reach through the gateway — OpenAI, Anthropic, Gemini, a local
-          server, a free web-chat account, or any compatible endpoint. Each owns its endpoints, protocols, model list
-          and key pool. Keys are rotated by priority and weight, stored only as names in Orca's secret store, and a
-          provider is skipped while its circuit is open. Use <Code>Test all</Code> to check connectivity and{' '}
-          <Code>Fetch all models</Code> to pick which models it offers.
-        </Text>
+        <Text size="sm">{tr("Providers are the model services your agents reach through the gateway — OpenAI, Anthropic, Gemini, a local server, a free web-chat account, or any compatible endpoint. Each owns its endpoints, protocols, model list and key pool. Keys are rotated by priority and weight, stored only as names in Orca's secret store, and a provider is skipped while its circuit is open. Use ")}<Code>{tr("Test all")}</Code>{tr(" to check connectivity and")}{' '}
+          <Code>{tr("Fetch all models")}</Code>{tr(" to pick which models it offers.")}</Text>
       </InfoBanner>
 
       <AddSection
-        label="Add provider"
+        label={tr("Add provider")}
         open={read(addProviderOpen)}
         onOpenChange={(open) => set(addProviderOpen, open)}
         extra={
           <Row gap="xs" wrap>
             <Button variant="outline" icon="search" disabled={read(globalModelsFetching)} onPress={() => void fetchAllModels()}>
-              {read(globalModelsFetching) ? 'Fetching...' : 'Fetch all models'}
+              {read(globalModelsFetching) ? tr("Fetching...") : tr("Fetch all models")}
             </Button>
-            <Button variant="outline" icon="refresh" onPress={() => void testProviders()}>
-              Test all
-            </Button>
+            <Button variant="outline" icon="refresh" onPress={() => void testProviders()}>{tr("Test all")}</Button>
           </Row>
         }
       >
@@ -5440,9 +5845,7 @@ function Providers() {
                 set(addMode, 'preset')
                 set(customKeys, [blankKeyDraft()])
               }}
-            >
-              From preset
-            </Button>
+            >{tr("From preset")}</Button>
             <Button
               size="xs"
               variant={read(addMode) === 'custom' ? 'solid' : 'outline'}
@@ -5452,9 +5855,7 @@ function Providers() {
                 set(presetNameEditing, false)
                 set(presetKeys, [blankKeyDraft()])
               }}
-            >
-              Custom provider
-            </Button>
+            >{tr("Custom provider")}</Button>
             <Button
               size="xs"
               variant={read(addMode) === 'webchat' ? 'solid' : 'outline'}
@@ -5463,17 +5864,15 @@ function Providers() {
                 set(addMode, 'webchat')
                 void refreshWebchat()
               }}
-            >
-              Web chat
-            </Button>
+            >{tr("Web chat")}</Button>
           </Row>
 
           {read(addMode) === 'preset' ? (
             <Stack gap="sm">
               <Select
-                label="Preset"
+                label={tr("Preset")}
                 value={read(presetId)}
-                placeholder="Choose a provider preset"
+                placeholder={tr("Choose a provider preset")}
                 options={read(presetList).map((item) => ({ value: item.id, label: `${item.name} — ${item.id}` }))}
                 onChange={(value) => set(presetId, value)}
               />
@@ -5481,64 +5880,54 @@ function Providers() {
                 {presetDescription(preset)}
               </Text>
               {preset?.defaultModels.length ? (
-                <Text muted size="xs">
-                  Suggested models: {preset.defaultModels.join(', ')}
+                <Text muted size="xs">{tr("Suggested models: ")}{preset.defaultModels.join(', ')}
                 </Text>
               ) : null}
               <InlineNameField
-                label="Provider name"
+                label={tr("Provider name")}
                 value={presetProviderName()}
                 placeholder={presetProviderName()}
                 editing={read(presetNameEditing)}
                 onEdit={() => set(presetNameEditing, true)}
                 onChange={(value) => set(presetName, value)}
               />
-              <FormGroup title="Keys" description="Stored in Orca's secret store.">
+              <FormGroup title={tr("Keys")} description={tr("Stored in Orca's secret store.")}>
                 <KeyDraftRows
                   drafts={read(presetKeys)}
                   taken={existingSecretNames()}
                   onChange={(index, patch) => patchDraft(presetKeys, index, patch)}
                   onRemove={(index) => dropDraft(presetKeys, index)}
                 />
-                <Button size="xs" variant="outline" icon="add" onPress={() => appendDraft(presetKeys)}>
-                  Add another key
-                </Button>
+                <Button size="xs" variant="outline" icon="add" onPress={() => appendDraft(presetKeys)}>{tr("Add another key")}</Button>
               </FormGroup>
               <Row gap="xs" wrap>
-                <Button variant="solid" tone="accent" disabled={!read(presetId)} onPress={() => void addPresetProvider()}>
-                  Add provider
-                </Button>
+                <Button variant="solid" tone="accent" disabled={!read(presetId)} onPress={() => void addPresetProvider()}>{tr("Add provider")}</Button>
               </Row>
-              <Text muted size="xs">
-                Add as many keys as you like; they form the provider's pool. Names are filled in for you, and keys are
-                stored in Orca's secret store.
-              </Text>
+              <Text muted size="xs">{tr("Add as many keys as you like; they form the provider's pool. Names are filled in for you, and keys are stored in Orca's secret store.")}</Text>
             </Stack>
           ) : read(addMode) === 'webchat' ? (
             <WebChat />
           ) : (
             <Stack gap="sm">
               <Row gap="xs" align="center">
-                <Text size="xs" muted>
-                  Provider name
-                </Text>
+                <Text size="xs" muted>{tr("Provider name")}</Text>
                 <Box grow>
-                  <Input label="Name" labelHidden placeholder="my-provider" value={read(customName)} onChange={(value) => set(customName, value)} />
+                  <Input label={tr("Name")} labelHidden placeholder="my-provider" value={read(customName)} onChange={(value) => set(customName, value)} />
                 </Box>
               </Row>
               <FormGroup
-                title={read(customEndpoints).length > 1 ? 'Endpoints' : 'Endpoint'}
-                description="Base URLs and the protocols each one serves."
+                title={read(customEndpoints).length > 1 ? tr("Endpoints") : tr("Endpoint")}
+                description={tr("Base URLs and the protocols each one serves.")}
               >
                 {read(customEndpoints).map((endpoint, index) => (
                   <Stack key={index} gap="xs">
                     <Row gap="xs" align="center">
                       <Text size="xs" muted>
-                        {read(customEndpoints).length > 1 ? `Base URL ${index + 1}` : 'Base URL'}
+                        {read(customEndpoints).length > 1 ? `Base URL ${index + 1}` : tr("Base URL")}
                       </Text>
                       <Box grow>
                         <Input
-                          label={read(customEndpoints).length > 1 ? `Base URL ${index + 1}` : 'Base URL'}
+                          label={read(customEndpoints).length > 1 ? `Base URL ${index + 1}` : tr("Base URL")}
                           labelHidden
                           placeholder="https://api.example.com/v1 or http://127.0.0.1:11434/v1"
                           value={endpoint.baseUrl}
@@ -5550,16 +5939,14 @@ function Providers() {
                           size="xs"
                           icon="delete"
                           label={`Remove endpoint ${index + 1}`}
-                          tooltip="Remove endpoint"
+                          tooltip={tr("Remove endpoint")}
                           onPress={() =>
                             set(customEndpoints, read(customEndpoints).filter((_, position) => position !== index))
                           }
                         />
                       ) : null}
                     </Row>
-                    <Text muted size="xs">
-                      Protocol
-                    </Text>
+                    <Text muted size="xs">{tr("Protocol")}</Text>
                     <ProtocolChips
                       active={(id) => endpoint.protocols.includes(id)}
                       onToggle={(id, next) => toggleCustomEndpointProtocol(index, id, next)}
@@ -5572,14 +5959,12 @@ function Providers() {
                     variant="outline"
                     icon="add"
                     onPress={() => set(customEndpoints, [...read(customEndpoints), { baseUrl: '', protocols: [] }])}
-                  >
-                    Add endpoint
-                  </Button>
+                  >{tr("Add endpoint")}</Button>
                 </Row>
               </FormGroup>
-              <FormGroup title="Models" description="Model IDs, optionally `id | contextWindow | maxOutput`.">
+              <FormGroup title={tr("Models")} description={tr("Model IDs, optionally `id | contextWindow | maxOutput`.")}>
                 <Textarea
-                  label="Model IDs"
+                  label={tr("Model IDs")}
                   labelHidden
                   placeholder={'gpt-4o | 128000 | 16384\nclaude-sonnet-4-20250514'}
                   rows={4}
@@ -5594,7 +5979,7 @@ function Providers() {
                     disabled={read(fetchingModels) || !read(customEndpoints)[0]?.baseUrl.trim()}
                     onPress={() => void fetchCustomModels()}
                   >
-                    {read(fetchingModels) ? 'Fetching…' : 'Fetch models'}
+                    {read(fetchingModels) ? tr("Fetching…") : tr("Fetch models")}
                   </Button>
                 </Row>
                 <ModelPicker
@@ -5604,49 +5989,42 @@ function Providers() {
                   onCancel={closeModelPicker}
                 />
               </FormGroup>
-              <FormGroup title="Usage source">
+              <FormGroup title={tr("Usage source")}>
                 <Input
-                  label="Usage endpoint"
+                  label={tr("Usage endpoint")}
                   placeholder="https://api.example.com/v1/credits"
                   value={read(customUsageDraft).endpoint}
                   onChange={(value) => set(customUsageDraft, { ...read(customUsageDraft), endpoint: value })}
                 />
                 <Select
-                  label="Auth"
+                  label={tr("Auth")}
                   value={read(customUsageDraft).auth}
                   options={[
                     { value: 'provider-api-key', label: 'Bearer provider key' },
-                    { value: 'none', label: 'No auth' }
+                    { value: 'none', label: tr("No auth") }
                   ]}
                   onChange={(value) => set(customUsageDraft, { ...read(customUsageDraft), auth: value })}
                 />
                 <Textarea
-                  label="Meters JSON"
+                  label={tr("Meters JSON")}
                   placeholder={'[{"id":"balance","kind":"balance","label":"Balance","remaining":"$.data.balance","unit":"USD"}]'}
                   rows={5}
                   value={read(customUsageDraft).meters}
                   onChange={(value) => set(customUsageDraft, { ...read(customUsageDraft), meters: value })}
                 />
-                <Text muted size="xs">
-                  Map JSON fields with paths like $.data.balance. Set limit, used, or remaining; remaining is derived from
-                  limit minus used.
-                </Text>
+                <Text muted size="xs">{tr("Map JSON fields with paths like $.data.balance. Set limit, used, or remaining; remaining is derived from limit minus used.")}</Text>
               </FormGroup>
-              <FormGroup title="Keys" description="Stored in Orca's secret store.">
+              <FormGroup title={tr("Keys")} description={tr("Stored in Orca's secret store.")}>
                 <KeyDraftRows
                   drafts={read(customKeys)}
                   taken={existingSecretNames()}
                   onChange={(index, patch) => patchDraft(customKeys, index, patch)}
                   onRemove={(index) => dropDraft(customKeys, index)}
                 />
-                <Button size="xs" variant="outline" icon="add" onPress={() => appendDraft(customKeys)}>
-                  Add another key
-                </Button>
+                <Button size="xs" variant="outline" icon="add" onPress={() => appendDraft(customKeys)}>{tr("Add another key")}</Button>
               </FormGroup>
               <Row gap="xs" wrap>
-                <Button variant="solid" tone="accent" onPress={() => void addCustomProvider()}>
-                  Add provider
-                </Button>
+                <Button variant="solid" tone="accent" onPress={() => void addCustomProvider()}>{tr("Add provider")}</Button>
               </Row>
             </Stack>
           )}
@@ -5668,10 +6046,10 @@ function Providers() {
 
 function PolicyCard({ policy, index }: { policy: RequestPolicy; index: number }) {
   const summary = [
-    { label: 'When', value: conditionSummary(policy) },
-    ...(policy.model ? [{ label: 'Default model', value: policy.model }] : []),
-    { label: 'Rewrite', value: rewriteSummary(policy) },
-    { label: 'Fallback', value: fallbackSummary(policy) }
+    { label: tr("When"), value: conditionSummary(policy) },
+    ...(policy.model ? [{ label: tr("Default model"), value: policy.model }] : []),
+    { label: tr("Rewrite"), value: rewriteSummary(policy) },
+    { label: tr("Fallback"), value: fallbackSummary(policy) }
   ]
   return (
     <Card title={policy.name}>
@@ -5679,20 +6057,18 @@ function PolicyCard({ policy, index }: { policy: RequestPolicy; index: number })
         <KeyValue items={summary} />
         <Row justify="between" align="center" wrap gap="sm">
           <Switch
-            label="Enabled"
+            label={tr("Enabled")}
             checked={policy.enabled !== false}
             onChange={(checked) => void togglePolicy(index, checked)}
           />
           <Row gap="xs" align="center">
-            <Button size="xs" variant="ghost" icon="edit" onPress={() => startEditPolicy(index)}>
-              Edit
-            </Button>
+            <Button size="xs" variant="ghost" icon="edit" onPress={() => startEditPolicy(index)}>{tr("Edit")}</Button>
             <IconButton size="xs" icon="delete" label={`Delete policy ${policy.name}`} onPress={() => set(confirmTarget, `policy:${index}`)} />
           </Row>
         </Row>
         {read(confirmTarget) === `policy:${index}` ? (
           <ConfirmDelete
-            confirmLabel="Delete policy"
+            confirmLabel={tr("Delete policy")}
             message={`Delete policy ${policy.name}? Traffic it matched falls through to the next policy.`}
             onConfirm={() => {
               set(confirmTarget, '')
@@ -5710,8 +6086,8 @@ function PoliciesCard() {
   const policyList = read(policies)
   return (
     <Card
-      title="Global Policies"
-      description="Ordered request matchers. The first one that matches can rewrite the request, set a default model, or append a fallback chain."
+      title={tr("Global Policies")}
+      description={tr("Ordered request matchers. The first one that matches can rewrite the request, set a default model, or append a fallback chain.")}
     >
     <Stack gap="md">
       <Row justify="end">
@@ -5723,14 +6099,12 @@ function PoliciesCard() {
             resetPolicyForm()
             set(policyOpen, true)
           }}
-        >
-          New policy
-        </Button>
+        >{tr("New policy")}</Button>
       </Row>
 
       {read(policyOpen) || read(policyEditIndex) >= 0 ? (
         <AddSection
-          label={read(policyEditIndex) >= 0 ? 'Edit policy' : 'Add a policy'}
+          label={read(policyEditIndex) >= 0 ? tr("Edit policy") : tr("Add a policy")}
           open={read(policyOpen)}
           onOpenChange={(open) => {
             if (open) set(policyOpen, true)
@@ -5738,73 +6112,67 @@ function PoliciesCard() {
           }}
         >
         <Stack gap="sm">
-          <Heading level={3}>Match</Heading>
-          <Input label="Policy name" placeholder="Claude requests" value={read(policyName)} onChange={(value) => set(policyName, value)} />
+          <Heading level={3}>{tr("Match")}</Heading>
+          <Input label={tr("Policy name")} placeholder={tr("Claude requests")} value={read(policyName)} onChange={(value) => set(policyName, value)} />
           <Switch
-            label="Match all requests"
+            label={tr("Match all requests")}
             checked={read(policyMatchAll)}
             onChange={(checked) => set(policyMatchAll, checked)}
           />
           {read(policyMatchAll) ? (
-            <Text muted size="xs">
-              This policy applies to every request that reaches it.
-            </Text>
+            <Text muted size="xs">{tr("This policy applies to every request that reaches it.")}</Text>
           ) : (
             <>
-              <Select label="Match source" value={read(policySource)} options={SOURCE_OPTIONS} onChange={(value) => set(policySource, value)} />
-              <Input label="Field" placeholder="model" value={read(policyField)} onChange={(value) => set(policyField, value)} />
-              <Select label="Operator" value={read(policyOperator)} options={operatorOptions()} onChange={(value) => set(policyOperator, value)} />
-              <Input label="Value" placeholder="claude-" value={read(policyValue)} onChange={(value) => set(policyValue, value)} />
+              <Select label={tr("Match source")} value={read(policySource)} options={SOURCE_OPTIONS} onChange={(value) => set(policySource, value)} />
+              <Input label={tr("Field")} placeholder="model" value={read(policyField)} onChange={(value) => set(policyField, value)} />
+              <Select label={tr("Operator")} value={read(policyOperator)} options={operatorOptions()} onChange={(value) => set(policyOperator, value)} />
+              <Input label={tr("Value")} placeholder="claude-" value={read(policyValue)} onChange={(value) => set(policyValue, value)} />
             </>
           )}
 
           <Separator />
-          <Heading level={3}>Default model</Heading>
+          <Heading level={3}>{tr("Default model")}</Heading>
           <Input
-            label="Default model (optional)"
+            label={tr("Default model (optional)")}
             placeholder="anthropic/claude-sonnet-4-20250514"
             value={read(policyModel)}
             onChange={(value) => set(policyModel, value)}
           />
-          <Text muted size="xs">
-            Used only when the request has no model set; it is applied before rewrites. Leave blank to route the model the agent sent.
-            A route name works here too.
-          </Text>
+          <Text muted size="xs">{tr("Used only when the request has no model set; it is applied before rewrites. Leave blank to route the model the agent sent. A route name works here too.")}</Text>
 
           <Separator />
-          <Heading level={3}>Rewrites</Heading>
+          <Heading level={3}>{tr("Rewrites")}</Heading>
           {read(policyRewrites).length ? (
             <Stack gap="sm">
               {read(policyRewrites).map((draft, index) => (
                 <Box key={index} background="muted" radius="md" padding="sm">
                   <Stack gap="sm">
                     <Row justify="between" align="center" gap="sm">
-                      <Text size="sm" weight="semibold">
-                        Rewrite {index + 1}
+                      <Text size="sm" weight="semibold">{tr("Rewrite ")}{index + 1}
                       </Text>
                       <IconButton
                         size="xs"
                         icon="delete"
                         label={`Remove rewrite ${index + 1}`}
-                        tooltip="Remove this rewrite"
+                        tooltip={tr("Remove this rewrite")}
                         onPress={() => removeRewriteDraft(index)}
                       />
                     </Row>
                     <Input
-                      label="Path"
+                      label={tr("Path")}
                       placeholder="request.body.model"
                       value={draft.key}
                       onChange={(value) => updateRewriteDraft(index, { key: value })}
                     />
                     <Select
-                      label="Operation"
+                      label={tr("Operation")}
                       value={draft.operation}
                       options={REWRITE_OPERATIONS}
                       onChange={(value) => updateRewriteDraft(index, { operation: value })}
                     />
                     {draft.operation !== 'delete' ? (
                       <Input
-                        label="Value"
+                        label={tr("Value")}
                         placeholder="anthropic/claude-sonnet-4-20250514"
                         value={draft.value}
                         onChange={(value) => updateRewriteDraft(index, { value })}
@@ -5812,8 +6180,8 @@ function PoliciesCard() {
                     ) : null}
                     {draft.operation === 'array-replace' ? (
                       <Input
-                        label="Match value"
-                        placeholder="value to replace"
+                        label={tr("Match value")}
+                        placeholder={tr("value to replace")}
                         value={draft.match}
                         onChange={(value) => updateRewriteDraft(index, { match: value })}
                       />
@@ -5823,27 +6191,16 @@ function PoliciesCard() {
               ))}
             </Stack>
           ) : (
-            <Text muted size="xs">
-              No rewrites. The policy can still select a model or attach a fallback.
-            </Text>
+            <Text muted size="xs">{tr("No rewrites. The policy can still select a model or attach a fallback.")}</Text>
           )}
-          <Button size="xs" variant="outline" icon="add" onPress={addRewriteDraft}>
-            Add rewrite
-          </Button>
-          <Text muted size="xs">
-            Paths use dot notation. JSON values such as numbers, booleans and objects are parsed automatically.
-          </Text>
+          <Button size="xs" variant="outline" icon="add" onPress={addRewriteDraft}>{tr("Add rewrite")}</Button>
+          <Text muted size="xs">{tr("Paths use dot notation. JSON values such as numbers, booleans and objects are parsed automatically.")}</Text>
 
           <Separator />
-          <Heading level={3}>Failover</Heading>
-          <Text muted size="xs">
-            A policy fallback runs after the primary target fails. Add routes or raw provider/model
-            targets in the order they should be tried.
-          </Text>
+          <Heading level={3}>{tr("Failover")}</Heading>
+          <Text muted size="xs">{tr("A policy fallback runs after the primary target fails. Add routes or raw provider/model targets in the order they should be tried.")}</Text>
           <Row justify="between" align="center" wrap gap="sm">
-            <Text size="xs" weight="semibold">
-              Fallback chain
-            </Text>
+            <Text size="xs" weight="semibold">{tr("Fallback chain")}</Text>
             <Button
               size="xs"
               variant="ghost"
@@ -5858,12 +6215,12 @@ function PoliciesCard() {
                 }
               }}
             >
-              {read(policyFallbackRaw) ? 'Use target list' : 'Edit as text'}
+              {read(policyFallbackRaw) ? tr("Use target list") : tr("Edit as text")}
             </Button>
           </Row>
           {read(policyFallbackRaw) ? (
             <Input
-              label="Fallback entries"
+              label={tr("Fallback entries")}
               placeholder="fast-route, openai/gpt-5"
               value={read(policyFallbackText)}
               onChange={(value) => set(policyFallbackText, value)}
@@ -5873,7 +6230,7 @@ function PoliciesCard() {
           )}
 
           <Button variant="solid" tone="accent" onPress={() => void addPolicy()}>
-            {read(policyEditIndex) >= 0 ? 'Save policy' : 'Add policy'}
+            {read(policyEditIndex) >= 0 ? tr("Save policy") : tr("Add policy")}
           </Button>
         </Stack>
       </AddSection>
@@ -5886,9 +6243,7 @@ function PoliciesCard() {
           ))}
         </Stack>
       ) : (
-        <Text muted size="sm">
-          No policies yet. Add one to rewrite a request, set a default model, or append a fallback chain.
-        </Text>
+        <Text muted size="sm">{tr("No policies yet. Add one to rewrite a request, set a default model, or append a fallback chain.")}</Text>
       )}
     </Stack>
     </Card>
@@ -5949,10 +6304,10 @@ function PolicyFallbackPicker({
   return (
     <Stack gap="sm">
       <Input
-        label="Filter fallback targets"
+        label={tr("Filter fallback targets")}
         labelHidden
         type="search"
-        placeholder="Filter by route or provider/model"
+        placeholder={tr("Filter by route or provider/model")}
         value={filter}
         onChange={(value) => set(policyFallbackFilter, value)}
       />
@@ -5964,11 +6319,10 @@ function PolicyFallbackPicker({
       <Text muted size="xs">
         {choices.length
           ? `${selected} selected${needle ? ` · showing ${shown.length}` : ''}`
-          : 'Add providers and routes first, or use Edit as text.'}
+          : tr("Add providers and routes first, or use Edit as text.")}
       </Text>
       {entries.length ? (
-        <Text size="xs">
-          Order: {entries.join(' → ')}
+        <Text size="xs">{tr("Order: ")}{entries.join(' → ')}
         </Text>
       ) : null}
       {shown.length ? (
@@ -5986,7 +6340,7 @@ function PolicyFallbackPicker({
         </Box>
       ) : (
         <Text muted size="xs">
-          {needle ? 'No targets match the filter.' : 'No routes or provider models yet.'}
+          {needle ? tr("No targets match the filter.") : tr("No routes or provider models yet.")}
         </Text>
       )}
     </Stack>
@@ -6064,10 +6418,10 @@ function RouteTargetPicker({
       <Row gap="xs" align="center" wrap>
         <Box grow>
           <Input
-            label="Filter targets"
+            label={tr("Filter targets")}
             labelHidden
             type="search"
-            placeholder="Filter by provider or model"
+            placeholder={tr("Filter by provider or model")}
             value={filter}
             onChange={(value) => set(routeTargetFilter, value)}
           />
@@ -6081,12 +6435,12 @@ function RouteTargetPicker({
           {choices.length
             ? selected === 0
               ? ordered
-                ? 'Tick targets to add them, then set their order below.'
-                : 'Tick any number of targets. Their order is decided at request time.'
+                ? tr("Tick targets to add them, then set their order below.")
+                : tr("Tick any number of targets. Their order is decided at request time.")
               : `${selected} of ${choices.length} selected${
                   newCount ? ` · fetched ${newCount} new model${newCount === 1 ? '' : 's'}` : ''
                 }${needle ? ` · showing ${shown.length}` : ''}`
-            : 'No provider models yet. Add models under Providers first.'}
+            : tr("No provider models yet. Add models under Providers first.")}
         </Text>
       </Row>
       {shown.length ? (
@@ -6103,31 +6457,29 @@ function RouteTargetPicker({
                     onChange={(checked) => toggle(choice, checked)}
                   />
                 </Box>
-                {choice.fetched ? <Badge tone="accent">new</Badge> : null}
+                {choice.fetched ? <Badge tone="accent">{tr("new")}</Badge> : null}
               </Row>
             ))}
           </Stack>
         </Box>
       ) : (
         <Text muted size="xs">
-          {needle ? 'No targets match the filter.' : 'No provider models yet.'}
+          {needle ? tr("No targets match the filter.") : tr("No provider models yet.")}
         </Text>
       )}
       {choices.length ? (
         <Box>
           <Stack gap="xs">
             <Row justify="between" align="center" gap="sm" wrap>
-              <Text size="xs" weight="semibold">
-                Resolved order
-              </Text>
+              <Text size="xs" weight="semibold">{tr("Resolved order")}</Text>
               <Box width={240}>
                 <Select
-                  label="Try sequence"
+                  label={tr("Try sequence")}
                   labelHidden
                   value={ordered ? 'ordered' : 'fastest'}
                   options={[
-                    { value: 'fastest', label: 'Fastest available first' },
-                    { value: 'ordered', label: 'In the order selected' }
+                    { value: 'fastest', label: tr("Fastest available first") },
+                    { value: 'ordered', label: tr("In the order selected") }
                   ]}
                   onChange={(value) => set(routeFastest, value === 'fastest')}
                 />
@@ -6135,9 +6487,7 @@ function RouteTargetPicker({
             </Row>
             {ordered ? (
               <>
-                <Text muted size="xs">
-                  Targets are tried from top to bottom. Use the arrows to reorder.
-                </Text>
+                <Text muted size="xs">{tr("Targets are tried from top to bottom. Use the arrows to reorder.")}</Text>
                 {rows.map((row, index) => {
                   const label = row.provider === ANY_PROVIDER ? row.model : `${row.provider}/${row.model || '…'}`
                   return (
@@ -6154,7 +6504,7 @@ function RouteTargetPicker({
                         <Button
                           size="xs"
                           variant="ghost"
-                          tooltip="Move up"
+                          tooltip={tr("Move up")}
                           disabled={index === 0}
                           onPress={() => moveRow(index, -1)}
                         >
@@ -6165,7 +6515,7 @@ function RouteTargetPicker({
                         <Button
                           size="xs"
                           variant="ghost"
-                          tooltip="Move down"
+                          tooltip={tr("Move down")}
                           disabled={index === rows.length - 1}
                           onPress={() => moveRow(index, 1)}
                         >
@@ -6177,9 +6527,7 @@ function RouteTargetPicker({
                 })}
               </>
             ) : (
-              <Text muted size="xs">
-                Fastest first ranks targets at request time. Switch to ordered to set a fixed sequence.
-              </Text>
+              <Text muted size="xs">{tr("Fastest first ranks targets at request time. Switch to ordered to set a fixed sequence.")}</Text>
             )}
           </Stack>
         </Box>
@@ -6195,7 +6543,7 @@ function RoutesPane() {
   return (
     <Stack gap="md">
       {read(config)?.migration?.length ? (
-        <Card title="Migrated failover chains">
+        <Card title={tr("Migrated failover chains")}>
           <Stack gap="sm">
             <Stack gap="xs">
               {(read(config)?.migration ?? []).map((entry, index) => (
@@ -6212,16 +6560,14 @@ function RoutesPane() {
                 </Row>
               ))}
             </Stack>
-            <Button size="xs" variant="outline" onPress={() => void dismissMigrationReport()}>
-              Dismiss
-            </Button>
+            <Button size="xs" variant="outline" onPress={() => void dismissMigrationReport()}>{tr("Dismiss")}</Button>
           </Stack>
         </Card>
       ) : null}
 
       <Row justify="between" align="center" gap="sm" wrap>
         <Box grow>
-          <SectionHeading title="Routes" />
+          <SectionHeading title={tr("Routes")} />
         </Box>
         <Button
           variant="solid"
@@ -6231,14 +6577,12 @@ function RoutesPane() {
             resetRouteForm()
             set(routeOpen, true)
           }}
-        >
-          New route
-        </Button>
+        >{tr("New route")}</Button>
       </Row>
 
       {read(routeOpen) || read(routeEditName) ? (
         <AddSection
-          label={read(routeEditName) ? 'Edit route' : 'Add a route'}
+          label={read(routeEditName) ? tr("Edit route") : tr("Add a route")}
           open={read(routeOpen)}
           showToggle={false}
           onOpenChange={(open) => {
@@ -6252,15 +6596,11 @@ function RoutesPane() {
         <Stack gap="sm">
           <Stack gap="xs">
             <Row gap="sm" align="center" wrap>
-              <Text size="sm" weight="semibold">
-                Model alias
-              </Text>
-              <Text muted size="xs">
-                model name used by agents.
-              </Text>
+              <Text size="sm" weight="semibold">{tr("Model alias")}</Text>
+              <Text muted size="xs">{tr("model name used by agents.")}</Text>
             </Row>
             <Input
-              label="Model alias"
+              label={tr("Model alias")}
               labelHidden
               placeholder="fast"
               value={read(routeName)}
@@ -6269,9 +6609,7 @@ function RoutesPane() {
           </Stack>
 
           <Row justify="between" align="center" wrap gap="sm">
-            <Text size="sm" weight="semibold">
-              Targets
-            </Text>
+            <Text size="sm" weight="semibold">{tr("Targets")}</Text>
             <Button
               size="xs"
               variant="ghost"
@@ -6279,7 +6617,7 @@ function RoutesPane() {
               disabled={read(globalModelsFetching)}
               onPress={() => void fetchRouteModels()}
             >
-              {read(globalModelsFetching) ? 'Fetching...' : 'Fetch all models from all providers'}
+              {read(globalModelsFetching) ? tr("Fetching...") : tr("Fetch all models from all providers")}
             </Button>
           </Row>
           <RouteTargetPicker
@@ -6299,31 +6637,26 @@ function RoutesPane() {
 
           <Separator />
           <Input
-            label="Retries per target"
+            label={tr("Retries per target")}
             placeholder="2"
             value={read(routeRetries)}
             onChange={(value) => set(routeRetries, value)}
           />
-          <Text muted size="xs">
-            Number of attempts on the same target before moving to the next.
-          </Text>
+          <Text muted size="xs">{tr("Number of attempts on the same target before moving to the next.")}</Text>
 
           <Separator />
           <Select
-            label="VPN / proxy"
+            label={tr("VPN / proxy")}
             value={read(routeVpn) || 'direct'}
             options={[
-              { value: 'direct', label: 'Direct (no VPN)' },
+              { value: 'direct', label: tr("Direct (no VPN)") },
               ...vpnServers()
                 .filter((server) => server.enabled !== false)
                 .map((server) => ({ value: server.id, label: server.name }))
             ]}
             onChange={(value) => set(routeVpn, value === 'direct' ? '' : value)}
           />
-          <Text muted size="xs">
-            All upstream calls for this route — including streams — go through the selected server. Other routes stay
-            direct. Add servers under Settings.
-          </Text>
+          <Text muted size="xs">{tr("All upstream calls for this route — including streams — go through the selected server. Other routes stay direct. Add servers under Settings.")}</Text>
 
           {routeTargetWarnings(read(routeTargets)).length ? (
             <Text size="xs" tone="warning">
@@ -6333,11 +6666,9 @@ function RoutesPane() {
 
           <Separator />
           <Row justify="end" gap="xs" wrap align="center">
-            <Button variant="ghost" onPress={() => resetRouteForm()}>
-              Cancel
-            </Button>
+            <Button variant="ghost" onPress={() => resetRouteForm()}>{tr("Cancel")}</Button>
             <Button variant="solid" tone="accent" onPress={() => void saveRoute()}>
-              {read(routeEditName) ? 'Save route' : 'Add route'}
+              {read(routeEditName) ? tr("Save route") : tr("Add route")}
             </Button>
           </Row>
         </Stack>
@@ -6356,7 +6687,7 @@ function RoutesPane() {
                         {route.name}
                       </Text>
                       <Badge tone={route.strategy === 'ordered' ? 'neutral' : 'success'}>
-                        {route.strategy === 'ordered' ? 'in order' : 'fastest'}
+                        {route.strategy === 'ordered' ? tr("in order") : 'fastest'}
                       </Badge>
                       {route.vpn ? (
                         <Badge tone="accent">
@@ -6369,7 +6700,7 @@ function RoutesPane() {
                       {read(routeFailovers)[route.name] ? (
                         <Badge tone="warning">{`${read(routeFailovers)[route.name]} failovers`}</Badge>
                       ) : null}
-                      {route.enabled === false ? <Badge tone="neutral">disabled</Badge> : null}
+                      {route.enabled === false ? <Badge tone="neutral">{tr("disabled")}</Badge> : null}
                     </Row>
                     <Text muted size="xs" truncate>
                       {routeTargetSummary(route)}
@@ -6382,7 +6713,7 @@ function RoutesPane() {
                       size="xs"
                       icon="edit"
                       label={`Edit route ${route.name}`}
-                      tooltip="Edit route"
+                      tooltip={tr("Edit route")}
                       onPress={() => startEditRoute(route)}
                     />
                     <IconButton
@@ -6396,7 +6727,7 @@ function RoutesPane() {
               </Box>
               {read(confirmTarget) === `route:${route.name}` ? (
                 <ConfirmDelete
-                  confirmLabel="Delete route"
+                  confirmLabel={tr("Delete route")}
                   message={`Delete route ${route.name}? Agents sending this model name will no longer route.`}
                   onConfirm={() => {
                     set(confirmTarget, '')
@@ -6421,11 +6752,11 @@ function healthTone(state?: ProviderHealthView['state']): Tone {
 }
 
 function healthLabel(state?: ProviderHealthView['state']) {
-  if (state === 'healthy') return 'healthy'
-  if (state === 'open') return 'circuit open'
-  if (state === 'degraded') return 'degraded'
-  if (state === 'stale') return 'stale'
-  return 'no data'
+  if (state === 'healthy') return tr("healthy")
+  if (state === 'open') return tr("circuit open")
+  if (state === 'degraded') return tr("degraded")
+  if (state === 'stale') return tr("stale")
+  return tr("no data")
 }
 
 function Routing() {
@@ -6433,21 +6764,13 @@ function Routing() {
   return (
     <Stack gap="md">
       <InfoBanner
-        title="How routing works"
+        title={tr("How routing works")}
         open={read(routingInfoOpen) ?? routeCount === 0}
         onOpenChange={(open) => set(routingInfoOpen, open)}
       >
         <Stack gap="sm">
-          <Text size="sm">
-            A route is the model name your agents send — like <Code>smart</Code> or <Code>fast</Code> — backed by one or
-            more <Code>provider/model</Code> targets. Routes are the only way to fail over across providers: if a
-            target fails or is rate-limited, the gateway moves to the next one.
-          </Text>
-          <Text size="sm">
-            Try sequence picks fastest healthy first, by measured latency and circuit state, or the order you selected.
-            A plain model name that isn't a route resolves to one provider/model and retries only that target. To add
-            fallback after it, attach a <Code>Global Policy</Code> under Settings.
-          </Text>
+          <Text size="sm">{tr("A route is the model name your agents send — like ")}<Code>smart</Code>{tr(" or ")}<Code>fast</Code>{tr(" — backed by one or more ")}<Code>provider/model</Code>{tr(" targets. Routes are the only way to fail over across providers: if a target fails or is rate-limited, the gateway moves to the next one.")}</Text>
+          <Text size="sm">{tr("Try sequence picks fastest healthy first, by measured latency and circuit state, or the order you selected. A plain model name that isn't a route resolves to one provider/model and retries only that target. To add fallback after it, attach a ")}<Code>{tr("Global Policy")}</Code>{tr(" under Settings.")}</Text>
         </Stack>
       </InfoBanner>
 
@@ -6461,19 +6784,13 @@ function Settings() {
   return (
     <Stack gap="md">
       <InfoBanner
-        title="How settings work"
+        title={tr("How settings work")}
         open={read(settingsInfoOpen) ?? ups.length === 0}
         onOpenChange={(open) => set(settingsInfoOpen, open)}
       >
         <Stack gap="sm">
-          <Text size="sm">
-            Everything here is global: it applies to every provider and route. Global Policies are matched in order and
-            can rewrite a request or append a fallback chain. The other cards control request optimization, key
-            scheduling and circuit breaking, client API keys for tools outside Orca, and config import/export.
-          </Text>
-          <Text size="sm">
-            Per-provider endpoints, models and keys live under <Code>Providers</Code>; the model names your agents send
-            live under <Code>Routing</Code>.
+          <Text size="sm">{tr("Everything here is global: it applies to every provider and route. Global Policies are matched in order and can rewrite a request or append a fallback chain. The other cards control request optimization, key scheduling and circuit breaking, client API keys for tools outside Orca, and config import/export.")}</Text>
+          <Text size="sm">{tr("Per-provider endpoints, models and keys live under ")}<Code>{tr("Providers")}</Code>{tr("; the model names your agents send live under ")}<Code>{tr("Routing")}</Code>.
           </Text>
         </Stack>
       </InfoBanner>
@@ -6483,19 +6800,17 @@ function Settings() {
       <RequestOptimization />
       <SchedulerSettings />
       <Card
-        title="Client access"
+        title={tr("Client access")}
         description="Bearer keys for tools outside Orca — scripts, other editors, or shared machines."
       >
         <Stack gap="sm">
-          <Text muted size="xs">
-            Orca-launched agents use the internal launch token and need none of these.
-          </Text>
+          <Text muted size="xs">{tr("Orca-launched agents use the internal launch token and need none of these.")}</Text>
           <ClientAccess />
         </Stack>
       </Card>
       <Card
-        title="Configuration"
-        description="Import a Claude Code Router or OmniRoute config, export this one, or detect local router data."
+        title={tr("Configuration")}
+        description={tr("Import a Claude Code Router or OmniRoute config, export this one, or detect local router data.")}
       >
         <Import />
       </Card>
@@ -6531,47 +6846,44 @@ function RequestOptimization() {
   }
   return (
     <Card
-      title="Request optimization"
-      description="Opt-in prompt compression, failover context relay, and a response cache. When off, the gateway forwards your payload unchanged."
+      title={tr("Request optimization")}
+      description={tr("Opt-in prompt compression, failover context relay, and a response cache. When off, the gateway forwards your payload unchanged.")}
     >
       <Stack gap="sm">
-        <Heading level={3}>Prompt compression</Heading>
+        <Heading level={3}>{tr("Prompt compression")}</Heading>
         <Switch
-          label="Compress prompts"
+          label={tr("Compress prompts")}
           checked={compression.enabled === true}
           onChange={(checked) => saveCompression({ enabled: checked })}
         />
-        <Text muted size="xs">
-          Trims whitespace, ANSI codes and old tool output before forwarding. Code fences, inline code, URLs, whole JSON
-          payloads and recent turns are left intact. Send <Code>x-router-compression: off</Code> on a request to skip it.
-        </Text>
+        <Text muted size="xs">{tr("Trims whitespace, ANSI codes and old tool output before forwarding. Code fences, inline code, URLs, whole JSON payloads and recent turns are left intact. Send ")}<Code>x-router-compression: off</Code>{tr(" on a request to skip it.")}</Text>
 
         {compression.enabled ? (
           <>
             <Select
-              label="Compression mode"
+              label={tr("Compression mode")}
               value={compression.mode ?? 'lite'}
               options={[
-                { value: 'lite', label: 'Lite — whitespace and ANSI only' },
-                { value: 'standard', label: 'Standard — also caps old plain-text tool output' },
-                { value: 'aggressive', label: 'Aggressive — also shortens old turns' }
+                { value: 'lite', label: tr("Lite — whitespace and ANSI only") },
+                { value: 'standard', label: tr("Standard — also caps old plain-text tool output") },
+                { value: 'aggressive', label: tr("Aggressive — also shortens old turns") }
               ]}
               onChange={(value) => saveCompression({ mode: value as NonNullable<RouterConfig['compression']>['mode'] })}
             />
             <Input
-              label="Minimum request size (characters)"
+              label={tr("Minimum request size (characters)")}
               placeholder="2000"
               value={String(compression.minChars ?? 2000)}
               onChange={(value) => saveCompression({ minChars: numberFrom(value, compression.minChars) })}
             />
             <Input
-              label="Recent turns to leave untouched"
+              label={tr("Recent turns to leave untouched")}
               placeholder="4"
               value={String(compression.keepRecentMessages ?? 4)}
               onChange={(value) => saveCompression({ keepRecentMessages: numberFrom(value, compression.keepRecentMessages) })}
             />
             <Switch
-              label="Compress old tool output"
+              label={tr("Compress old tool output")}
               checked={compression.toolResults !== false}
               onChange={(checked) => saveCompression({ toolResults: checked })}
             />
@@ -6579,37 +6891,34 @@ function RequestOptimization() {
         ) : null}
 
         <Separator />
-        <Heading level={3}>Context relay</Heading>
+        <Heading level={3}>{tr("Context relay")}</Heading>
         <Switch
-          label="Context relay on failover"
+          label={tr("Context relay on failover")}
           checked={relay.enabled === true}
           onChange={(checked) => saveRelay({ enabled: checked })}
         />
-        <Text muted size="xs">
-          When a request moves to another target, replace older turns with deterministic one-line handoff digests. No
-          extra model call; the next provider sees the same recent turns and a compact history.
-        </Text>
+        <Text muted size="xs">{tr("When a request moves to another target, replace older turns with deterministic one-line handoff digests. No extra model call; the next provider sees the same recent turns and a compact history.")}</Text>
 
         {relay.enabled ? (
           <>
             <Select
-              label="When to relay"
+              label={tr("When to relay")}
               value={relay.trigger ?? 'failover'}
               options={[
-                { value: 'failover', label: 'Only after moving to another target' },
-                { value: 'always', label: 'Every request' },
-                { value: 'both', label: 'Failover or when the prompt is large' }
+                { value: 'failover', label: tr("Only after moving to another target") },
+                { value: 'always', label: tr("Every request") },
+                { value: 'both', label: tr("Failover or when the prompt is large") }
               ]}
               onChange={(value) => saveRelay({ trigger: value as NonNullable<RouterConfig['contextRelay']>['trigger'] })}
             />
             <Input
-              label="Large-prompt threshold (characters)"
+              label={tr("Large-prompt threshold (characters)")}
               placeholder="24000"
               value={String(relay.maxChars ?? 24_000)}
               onChange={(value) => saveRelay({ maxChars: numberFrom(value, relay.maxChars) })}
             />
             <Input
-              label="Digest length per turn"
+              label={tr("Digest length per turn")}
               placeholder="200"
               value={String(relay.digestChars ?? 200)}
               onChange={(value) => saveRelay({ digestChars: numberFrom(value, relay.digestChars) })}
@@ -6618,31 +6927,27 @@ function RequestOptimization() {
         ) : null}
 
         <Separator />
-        <Heading level={3}>Response cache</Heading>
+        <Heading level={3}>{tr("Response cache")}</Heading>
         <Switch
-          label="Response cache"
+          label={tr("Response cache")}
           checked={cache.enabled === true}
           onChange={(checked) => saveCache({ enabled: checked })}
         />
-        <Text muted size="xs">
-          Replay an identical successful response without calling upstream. The cache is scoped by client protocol,
-          stream mode and resolved provider/model. Tools, images and requests above the temperature limit are skipped.
-          Send <Code>x-router-cache: off</Code> to bypass it.
-        </Text>
+        <Text muted size="xs">{tr("Replay an identical successful response without calling upstream. The cache is scoped by client protocol, stream mode and resolved provider/model. Tools, images and requests above the temperature limit are skipped. Send ")}<Code>x-router-cache: off</Code>{tr(" to bypass it.")}</Text>
 
         {cache.enabled ? (
           <>
             <Select
-              label="Match mode"
+              label={tr("Match mode")}
               value={cache.mode ?? 'exact'}
               options={[
-                { value: 'exact', label: 'Exact — canonical request hash' },
-                { value: 'semantic', label: 'Semantic — also use embeddings' }
+                { value: 'exact', label: tr("Exact — canonical request hash") },
+                { value: 'semantic', label: tr("Semantic — also use embeddings") }
               ]}
               onChange={(value) => saveCache({ mode: value as NonNullable<RouterConfig['responseCache']>['mode'] })}
             />
             <Input
-              label="Cache lifetime (seconds)"
+              label={tr("Cache lifetime (seconds)")}
               placeholder="300"
               value={String(Math.round((cache.ttlMs ?? 300_000) / 1000))}
               onChange={(value) => saveCache({ ttlMs: Math.max(10, numberFrom(value, (cache.ttlMs ?? 300_000) / 1000)) * 1000 })}
@@ -6650,44 +6955,39 @@ function RequestOptimization() {
             {cache.mode === 'semantic' ? (
               <>
                 <Select
-                  label="Embedding provider"
+                  label={tr("Embedding provider")}
                   value={cache.embeddingProvider ?? ''}
-                  placeholder="Choose an OpenAI-compatible provider"
+                  placeholder={tr("Choose an OpenAI-compatible provider")}
                   options={providerOptions}
                   onChange={(value) => saveCache({ embeddingProvider: value })}
                 />
                 <Input
-                  label="Embedding model"
+                  label={tr("Embedding model")}
                   placeholder="text-embedding-3-small"
                   value={cache.embeddingModel ?? ''}
                   onChange={(value) => saveCache({ embeddingModel: value })}
                 />
                 <Input
-                  label="Similarity threshold (0–1)"
+                  label={tr("Similarity threshold (0–1)")}
                   placeholder="0.95"
                   value={String(cache.threshold ?? 0.95)}
                   onChange={(value) => saveCache({ threshold: numberFrom(value, cache.threshold) })}
                 />
-                <Text muted size="xs">
-                  Semantic mode calls the embedding model on a cache miss, then compares against stored prompts for the
-                  same target. Higher thresholds mean fewer, safer hits.
-                </Text>
+                <Text muted size="xs">{tr("Semantic mode calls the embedding model on a cache miss, then compares against stored prompts for the same target. Higher thresholds mean fewer, safer hits.")}</Text>
               </>
             ) : null}
             <Switch
-              label="Skip requests with tools"
+              label={tr("Skip requests with tools")}
               checked={cache.skipTools !== false}
               onChange={(checked) => saveCache({ skipTools: checked })}
             />
             <Input
-              label="Only cache up to temperature"
+              label={tr("Only cache up to temperature")}
               placeholder="0"
               value={String(cache.maxTemperature ?? 0)}
               onChange={(value) => saveCache({ maxTemperature: numberFrom(value, cache.maxTemperature) })}
             />
-            <Text muted size="xs">
-              Requests above this temperature are treated as non-deterministic and are not cached. Default 0.
-            </Text>
+            <Text muted size="xs">{tr("Requests above this temperature are treated as non-deterministic and are not cached. Default 0.")}</Text>
           </>
         ) : null}
       </Stack>
@@ -6717,15 +7017,11 @@ function Profiles() {
   return (
     <Stack gap="md">
       <InfoBanner
-        title="What agents it works with"
+        title={tr("What agents it works with")}
         open={read(profilesInfoOpen) ?? agents.length === 0}
         onOpenChange={(open) => set(profilesInfoOpen, open)}
       >
-        <Text size="sm">
-          This is the list of coding agents Orca can launch. While the gateway is running, each enabled agent is pointed
-          at it at launch: env-based agents get the gateway address and auth, and OpenCode and Codex also get a
-          generated list of your providers and models. Turn an agent off to leave it on its own settings.
-        </Text>
+        <Text size="sm">{tr("This is the list of coding agents Orca can launch. While the gateway is running, each enabled agent is pointed at it at launch: env-based agents get the gateway address and auth, and OpenCode and Codex also get a generated list of your providers and models. Turn an agent off to leave it on its own settings.")}</Text>
       </InfoBanner>
 
       {agents.length ? (
@@ -6739,16 +7035,14 @@ function Profiles() {
               ))}
             </Stack>
           ) : (
-            <Callout tone="neutral" title="No agents detected">
-              <Text size="sm">
-                Orca did not find any coding agents on PATH. Install one, restart Orca, and it appears here.
-              </Text>
+            <Callout tone="neutral" title={tr("No agents detected")}>
+              <Text size="sm">{tr("Orca did not find any coding agents on PATH. Install one, restart Orca, and it appears here.")}</Text>
             </Callout>
           )}
 
           {others.length ? (
             <Collapsible
-              title="Other Orca agents"
+              title={tr("Other Orca agents")}
               description={`${others.length} not detected on this machine`}
               open={read(agentsOtherOpen)}
               onChange={(open) => set(agentsOtherOpen, open)}
@@ -6767,8 +7061,7 @@ function Profiles() {
 
       {agents.length ? (
         <Text muted size="xs">
-          {enabledCount} of {agents.length} agents routed through the gateway.
-        </Text>
+          {enabledCount}{tr(" of ")}{agents.length}{tr(" agents routed through the gateway.")}</Text>
       ) : null}
     </Stack>
   )
@@ -6778,38 +7071,31 @@ function ClientAccess() {
   return (
     <Stack gap="sm">
       <AddSection
-        label="Create client key"
+        label={tr("Create client key")}
         open={read(clientKeyOpen)}
         onOpenChange={(open) => set(clientKeyOpen, open)}
       >
         <Stack gap="sm">
-          <Input label="Key name" placeholder="Claude Code - laptop" value={read(clientKeyName)} onChange={(value) => set(clientKeyName, value)} />
+          <Input label={tr("Key name")} placeholder="Claude Code - laptop" value={read(clientKeyName)} onChange={(value) => set(clientKeyName, value)} />
           <Input
-            label="Expires at"
+            label={tr("Expires at")}
             placeholder="2026-12-31T00:00:00Z"
             value={read(clientKeyExpires)}
             onChange={(value) => set(clientKeyExpires, value)}
           />
           <Input
-            label="Limits JSON"
+            label={tr("Limits JSON")}
             placeholder='{"rpm":60,"tpm":200000,"ipd":500}'
             value={read(clientKeyLimits)}
             onChange={(value) => set(clientKeyLimits, value)}
           />
-          <Text muted size="xs">
-            Optional. Requests rpm/rph/rpd, tokens tpm/tph/tpd, images ipm/iph/ipd, or quotas maxRequests / maxTokens.
-          </Text>
-          <Button variant="solid" tone="accent" onPress={() => void createClientKey()}>
-            Create key
-          </Button>
+          <Text muted size="xs">{tr("Optional. Requests rpm/rph/rpd, tokens tpm/tph/tpd, images ipm/iph/ipd, or quotas maxRequests / maxTokens.")}</Text>
+          <Button variant="solid" tone="accent" onPress={() => void createClientKey()}>{tr("Create key")}</Button>
         </Stack>
       </AddSection>
 
       {read(clientKeys).length === 0 ? (
-        <Text muted size="sm">
-          No client keys yet. These are bearer keys for tools outside Orca — scripts, other editors, shared machines.
-          Orca-launched agents use the internal launch token and need none.
-        </Text>
+        <Text muted size="sm">{tr("No client keys yet. These are bearer keys for tools outside Orca — scripts, other editors, shared machines. Orca-launched agents use the internal launch token and need none.")}</Text>
       ) : (
         <Stack gap="xs">
           {read(clientKeys).map((key) => (
@@ -6821,14 +7107,14 @@ function ClientAccess() {
                       <Text size="sm" weight="medium" truncate>
                         {key.name}
                       </Text>
-                      <Badge tone={key.enabled ? 'success' : 'neutral'}>{key.enabled ? 'active' : 'disabled'}</Badge>
+                      <Badge tone={key.enabled ? 'success' : 'neutral'}>{key.enabled ? 'active' : tr("disabled")}</Badge>
                     </Row>
                   </Box>
                   <IconButton size="xs" icon="delete" label={`Revoke key ${key.id}`} onPress={() => set(confirmTarget, `clientKey:${key.id}`)} />
                 </Row>
                 {read(confirmTarget) === `clientKey:${key.id}` ? (
                   <ConfirmDelete
-                    confirmLabel="Revoke key"
+                    confirmLabel={tr("Revoke key")}
                     message={`Revoke ${key.name}? Tools using it lose access immediately.`}
                     onConfirm={() => {
                       set(confirmTarget, '')
@@ -6841,7 +7127,7 @@ function ClientAccess() {
                   {key.id}
                 </Text>
                 <Text muted size="xs">
-                  {key.expiresAt ? `Expires ${key.expiresAt}` : 'No expiry'}
+                  {key.expiresAt ? `Expires ${key.expiresAt}` : tr("No expiry")}
                   {key.limits && Object.keys(key.limits).length ? ` · Limits ${JSON.stringify(key.limits)}` : ''}
                 </Text>
               </Stack>
@@ -6851,12 +7137,10 @@ function ClientAccess() {
       )}
 
       {read(createdKey) ? (
-        <Callout tone="accent" title="Copy this key now">
+        <Callout tone="accent" title={tr("Copy this key now")}>
           <Stack gap="xs">
             <Code block>{read(createdKey)}</Code>
-            <Text muted size="xs">
-              Stored only as an Orca secret. Revoke it here if it leaks.
-            </Text>
+            <Text muted size="xs">{tr("Stored only as an Orca secret. Revoke it here if it leaks.")}</Text>
           </Stack>
         </Callout>
       ) : null}
@@ -6871,39 +7155,35 @@ function Logs() {
   return (
     <Stack gap="md">
       <InfoBanner
-        title="How to search the request log"
+        title={tr("How to search the request log")}
         open={read(logsInfoOpen) ?? false}
         onOpenChange={(open) => set(logsInfoOpen, open)}
       >
         <Stack gap="xs">
-          <Text size="sm">
-            Each line is one request: the model sent, the provider/model that served it, the key used, status, latency
-            and any failover. Search that text directly, or narrow it with <Code>field=value</Code> or{' '}
+          <Text size="sm">{tr("Each line is one request: the model sent, the provider/model that served it, the key used, status, latency and any failover. Search that text directly, or narrow it with ")}<Code>field=value</Code>{tr(" or")}{' '}
             <Code>field:value</Code>.
           </Text>
           <Stack gap="xs">
             <Code>provider=openai</Code>
-            <Text muted size="xs">Requests sent to that provider.</Text>
+            <Text muted size="xs">{tr("Requests sent to that provider.")}</Text>
           </Stack>
           <Stack gap="xs">
             <Code>route=fast status=4xx</Code>
-            <Text muted size="xs">Two terms with no operator mean AND.</Text>
+            <Text muted size="xs">{tr("Two terms with no operator mean AND.")}</Text>
           </Stack>
           <Stack gap="xs">
             <Code>provider=openai OR status=429</Code>
-            <Text muted size="xs">Either condition. Also AND, NOT, &amp;&amp;, || and !.</Text>
+            <Text muted size="xs">{tr("Either condition. Also AND, NOT, &&, || and !.")}</Text>
           </Stack>
           <Stack gap="xs">
             <Code>(provider=openai OR key=key-1) AND status=4xx</Code>
-            <Text muted size="xs">Group with parentheses. <Code>NOT error=</Code> finds requests without an error.</Text>
+            <Text muted size="xs">{tr("Group with parentheses. ")}<Code>NOT error=</Code>{tr(" finds requests without an error.")}</Text>
           </Stack>
           <Stack gap="xs">
             <Code>latency&gt;2000 tokens&gt;10000</Code>
-            <Text muted size="xs">Numeric fields take &gt;, &gt;=, &lt; and &lt;=.</Text>
+            <Text muted size="xs">{tr("Numeric fields take >, >=, < and <=.")}</Text>
           </Stack>
-          <Text muted size="xs">
-            Fields: provider, route, agent, model, request, target, key, status, error, code, policy, protocol, stream,
-            latency, tokens, input, output, cost, bytes, attempts, cache. Quote values with spaces, e.g.{' '}
+          <Text muted size="xs">{tr("Fields: provider, route, agent, model, request, target, key, status, error, code, policy, protocol, stream, latency, tokens, input, output, cost, bytes, attempts, cache. Quote values with spaces, e.g.")}{' '}
             <Code>error="all keys exhausted"</Code>.
           </Text>
         </Stack>
@@ -6912,12 +7192,12 @@ function Logs() {
       <Stack gap="xs">
         <Row justify="between" align="center" gap="xs">
           <Row gap="sm" align="center">
-            <Heading level={2}>Request log</Heading>
+            <Heading level={2}>{tr("Request log")}</Heading>
             {summary ? <Text muted size="xs" truncate>{summary}</Text> : null}
           </Row>
           <Row gap="xs" align="center">
-            <IconButton size="xs" variant="ghost" icon="download" label="Export request log" tooltip="Export CSV" disabled={!entries.length} onPress={exportLogsCsv} />
-            <IconButton size="xs" variant="ghost" icon="delete" label="Clear request log" tooltip="Clear" disabled={!entries.length} onPress={() => void clearLogs()} />
+            <IconButton size="xs" variant="ghost" icon="download" label={tr("Export request log")} tooltip={tr("Export CSV")} disabled={!entries.length} onPress={exportLogsCsv} />
+            <IconButton size="xs" variant="ghost" icon="delete" label={tr("Clear request log")} tooltip={tr("Clear")} disabled={!entries.length} onPress={() => void clearLogs()} />
           </Row>
         </Row>
         <Row gap="xs" wrap align="center">
@@ -6926,34 +7206,28 @@ function Logs() {
             variant={read(logErrorsOnly) ? 'solid' : 'outline'}
             tone={read(logErrorsOnly) ? 'accent' : 'neutral'}
             onPress={() => set(logErrorsOnly, !read(logErrorsOnly))}
-          >
-            Errors only
-          </Button>
+          >{tr("Errors only")}</Button>
           <Button
             size="xs"
             variant={read(logLive) ? 'solid' : 'outline'}
             tone={read(logLive) ? 'accent' : 'neutral'}
             onPress={() => toggleLogLive(!read(logLive))}
-          >
-            Live
-          </Button>
+          >{tr("Live")}</Button>
           <Button
             size="xs"
             variant={read(config)?.persistLogs ? 'solid' : 'outline'}
             tone={read(config)?.persistLogs ? 'accent' : 'neutral'}
             onPress={() => void saveConfig((next) => { next.persistLogs = next.persistLogs !== true })}
-          >
-            Save logs
-          </Button>
+          >{tr("Save logs")}</Button>
         </Row>
       </Stack>
 
       {entries.length ? (
         <Input
-          label="Search request log"
+          label={tr("Search request log")}
           labelHidden
           type="search"
-          placeholder="Search logs .. provider=openrouter AND status=529"
+          placeholder={tr("Search logs .. provider=openrouter AND status=529")}
           value={read(logSearch)}
           onChange={(value) => set(logSearch, value)}
         />
@@ -6961,22 +7235,20 @@ function Logs() {
 
       {entries.length === 0 ? (
         <EmptyState
-          title="No requests yet"
-          description="Every request the gateway handles shows up here with its route, selected model, status, latency and tokens. Launch an agent to see traffic."
+          title={tr("No requests yet")}
+          description={tr("Every request the gateway handles shows up here with its route, selected model, status, latency and tokens. Launch an agent to see traffic.")}
           icon="activity"
         />
       ) : shown.length === 0 ? (
         <EmptyState
-          title="No matching requests"
-          description="Fields: provider, route, agent, model, request, target, key, status, error, code, policy, protocol, stream, latency, tokens, input, output, cost, bytes, attempts, cache. Combine with AND / OR / NOT, parentheses and numeric comparisons."
+          title={tr("No matching requests")}
+          description={tr("Fields: provider, route, agent, model, request, target, key, status, error, code, policy, protocol, stream, latency, tokens, input, output, cost, bytes, attempts, cache. Combine with AND / OR / NOT, parentheses and numeric comparisons.")}
           icon="search"
         >
           <Button variant="outline" onPress={() => {
             set(logSearch, '')
             set(logErrorsOnly, false)
-          }}>
-            Reset
-          </Button>
+          }}>{tr("Reset")}</Button>
         </EmptyState>
       ) : (
         <Stack gap="xs">
@@ -6998,18 +7270,16 @@ function Import() {
   return (
     <Stack gap="md">
       <Row justify="between" align="center" gap="sm" wrap>
-        <Button variant="outline" icon="download" onPress={() => void exportConfig()}>
-          Export config
-        </Button>
+        <Button variant="outline" icon="download" onPress={() => void exportConfig()}>{tr("Export config")}</Button>
         <Button variant="outline" icon="refresh" onPress={() => void checkLocalRouters()} disabled={isDetecting}>
-          {isDetecting ? 'Detecting…' : 'Detect local routers'}
+          {isDetecting ? tr("Detecting…") : tr("Detect local routers")}
         </Button>
       </Row>
 
       <Row justify="between" align="center" wrap gap="sm">
-        <Text size="sm">Merge with current config</Text>
+        <Text size="sm">{tr("Merge with current config")}</Text>
         <Switch
-          label="Merge"
+          label={tr("Merge")}
           checked={read(importMerge)}
           onChange={(checked) => set(importMerge, checked)}
         />
@@ -7017,8 +7287,8 @@ function Import() {
 
       <Stack gap="sm">
         <Textarea
-          label="Config JSON"
-          placeholder="Paste config JSON (Claude Code Router, OmniRoute, or native format)"
+          label={tr("Config JSON")}
+          placeholder={tr("Paste config JSON (Claude Code Router, OmniRoute, or native format)")}
           rows={6}
           value={read(importJsonText)}
           onChange={(value) => set(importJsonText, value)}
@@ -7030,12 +7300,8 @@ function Import() {
             tone="accent"
             disabled={!read(importJsonText).trim()}
             onPress={() => void importJson()}
-          >
-            Import JSON
-          </Button>
-          <Button variant="ghost" disabled={!read(importJsonText)} onPress={() => set(importJsonText, '')}>
-            Clear
-          </Button>
+          >{tr("Import JSON")}</Button>
+          <Button variant="ghost" disabled={!read(importJsonText)} onPress={() => set(importJsonText, '')}>{tr("Clear")}</Button>
         </Row>
 
         <Separator />
@@ -7043,8 +7309,8 @@ function Import() {
         <Row gap="xs" align="end">
           <Box grow>
             <Input
-              label="Or import from file path"
-              placeholder="Path to .sqlite or .json file"
+              label={tr("Or import from file path")}
+              placeholder={tr("Path to .sqlite or .json file")}
               value={read(importPathText)}
               onChange={(value) => set(importPathText, value)}
             />
@@ -7053,19 +7319,15 @@ function Import() {
             variant="outline"
             disabled={!read(importPathText).trim()}
             onPress={() => void importPath()}
-          >
-            Load file
-          </Button>
+          >{tr("Load file")}</Button>
         </Row>
       </Stack>
 
       {hasAny && (
-        <Card title="Detected local routers">
+        <Card title={tr("Detected local routers")}>
           <Stack gap="sm">
             {hasBoth && (
-              <Button variant="solid" tone="accent" onPress={() => void importLocal('both')}>
-                Import both (CCR + OmniRoute)
-              </Button>
+              <Button variant="solid" tone="accent" onPress={() => void importLocal('both')}>{tr("Import both (CCR + OmniRoute)")}</Button>
             )}
 
             {local?.ccr && (
@@ -7073,12 +7335,9 @@ function Import() {
                 <Stack gap="xs">
                   <Text weight="medium">Claude Code Router</Text>
                   <Text size="xs" muted>
-                    {local.ccr.providers ?? 0} providers · {local.ccr.keys ?? 0} keys · {local.ccr.profiles ?? 0} profiles
-                  </Text>
+                    {local.ccr.providers ?? 0}{tr(" providers · ")}{local.ccr.keys ?? 0}{tr(" keys · ")}{local.ccr.profiles ?? 0}{tr(" profiles")}</Text>
                 </Stack>
-                <Button variant={hasBoth ? 'outline' : 'solid'} tone="accent" size="sm" onPress={() => void importLocal('ccr')}>
-                  Import CCR
-                </Button>
+                <Button variant={hasBoth ? 'outline' : 'solid'} tone="accent" size="sm" onPress={() => void importLocal('ccr')}>{tr("Import CCR")}</Button>
               </Row>
             )}
 
@@ -7087,12 +7346,9 @@ function Import() {
                 <Stack gap="xs">
                   <Text weight="medium">OmniRoute</Text>
                   <Text size="xs" muted>
-                    {local.omniroute.connections ?? 0} connections · {local.omniroute.aliases ?? 0} aliases
-                  </Text>
+                    {local.omniroute.connections ?? 0}{tr(" connections · ")}{local.omniroute.aliases ?? 0}{tr(" aliases")}</Text>
                 </Stack>
-                <Button variant={hasBoth ? 'outline' : 'solid'} tone="accent" size="sm" onPress={() => void importLocal('omni')}>
-                  Import OmniRoute
-                </Button>
+                <Button variant={hasBoth ? 'outline' : 'solid'} tone="accent" size="sm" onPress={() => void importLocal('omni')}>{tr("Import OmniRoute")}</Button>
               </Row>
             )}
           </Stack>
@@ -7290,11 +7546,11 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
         <Image src={service.logo} alt="" size="sm" rounded />
         {provider ? (
           <Badge tone={status?.configured ? 'success' : 'warning'}>
-            {status?.configured ? 'Connected' : 'Not signed in'}
+            {status?.configured ? tr("Connected") : tr("Not signed in")}
           </Badge>
         ) : null}
         {provider && status?.configured && status.headersCaptured === false ? (
-          <Text size="xs" muted>Anti-bot headers were not captured — reconnect and send a test message in the browser.</Text>
+          <Text size="xs" muted>{tr("Anti-bot headers were not captured — reconnect and send a test message in the browser.")}</Text>
         ) : null}
         {!provider && !login ? (
           <Button
@@ -7304,33 +7560,31 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
             disabled={Boolean(busy)}
             onPress={() => void webchatSetup(transport)}
           >
-            {isBusy('setup') ? 'Opening…' : 'Add as a provider'}
+            {isBusy('setup') ? tr("Opening…") : tr("Add as a provider")}
           </Button>
         ) : null}
 
         {(provider || login || read(webchatPasteFor) === transport) ? (
           <>
             {login ? (
-              <Callout tone={login.captured ? 'success' : 'accent'} title={login.captured ? 'Connected' : 'Login in progress'}>
+              <Callout tone={login.captured ? 'success' : 'accent'} title={login.captured ? tr("Connected") : tr("Login in progress")}>
                 <Stack gap="xs">
                   <Text size="sm">
                     {login.captured
-                      ? 'Credentials captured. The Chrome window stays open — finish logging in or send your test message, then press Done to close it.'
+                      ? tr("Credentials captured. The Chrome window stays open — finish logging in or send your test message, then press Done to close it.")
                       : `Chrome ${login.mode === 'attach' ? 'attached' : 'opened'} on port ${login.port}. Log in to ${service.website} and send one short message (for example “ok”) — credentials are captured automatically.`}
                   </Text>
                   <Row gap="xs" wrap>
                     {login.captured ? (
                       <Button size="xs" variant="solid" tone="accent" disabled={Boolean(busy)} onPress={() => void webchatDone(transport)}>
-                        {isBusy('done') ? 'Closing…' : 'Done'}
+                        {isBusy('done') ? tr("Closing…") : tr("Done")}
                       </Button>
                     ) : (
                       <>
                         <Button size="xs" variant="solid" tone="accent" disabled={Boolean(busy)} onPress={() => void webchatCapture(transport)}>
-                          {isBusy('capture') ? 'Capturing…' : 'Capture credentials'}
+                          {isBusy('capture') ? tr("Capturing…") : tr("Capture credentials")}
                         </Button>
-                        <Button size="xs" variant="ghost" disabled={Boolean(busy)} onPress={() => void webchatCancel(transport)}>
-                          Cancel login
-                        </Button>
+                        <Button size="xs" variant="ghost" disabled={Boolean(busy)} onPress={() => void webchatCancel(transport)}>{tr("Cancel login")}</Button>
                       </>
                     )}
                     <Button
@@ -7339,7 +7593,7 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
                       disabled={Boolean(busy)}
                       onPress={() => set(webchatPasteFor, read(webchatPasteFor) === transport ? '' : transport)}
                     >
-                      {read(webchatPasteFor) === transport ? 'Hide paste form' : 'Paste auth JSON'}
+                      {read(webchatPasteFor) === transport ? tr("Hide paste form") : tr("Paste auth JSON")}
                     </Button>
                   </Row>
                 </Stack>
@@ -7350,38 +7604,28 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
                 variant="outline"
                 disabled={Boolean(busy)}
                 onPress={() => set(webchatReconnectFor, transport)}
-              >
-                Reconnect
-              </Button>
+              >{tr("Reconnect")}</Button>
             ) : connected && reconnecting ? (
-              <Callout tone="accent" title="Reconnect account">
+              <Callout tone="accent" title={tr("Reconnect account")}>
                 <Stack gap="xs">
-                  <Text size="sm">
-                    Choose how to reconnect {service.name}. The current credentials stay saved until new ones are verified.
-                  </Text>
+                  <Text size="sm">{tr("Choose how to reconnect ")}{service.name}{tr(". The current credentials stay saved until new ones are verified.")}</Text>
                   <Row gap="xs" wrap>
                     <Button size="xs" variant="solid" tone="accent" disabled={Boolean(busy)} onPress={() => {
                       set(webchatReconnectFor, '')
                       void webchatStart(transport)
-                    }}>
-                      Web login
-                    </Button>
+                    }}>{tr("Web login")}</Button>
                     <Button size="xs" variant="outline" disabled={Boolean(busy)} onPress={() => {
                       set(webchatReconnectFor, '')
                       set(webchatPasteFor, transport)
-                    }}>
-                      Paste auth JSON
-                    </Button>
-                    <Button size="xs" variant="ghost" onPress={() => set(webchatReconnectFor, '')}>
-                      Cancel
-                    </Button>
+                    }}>{tr("Paste auth JSON")}</Button>
+                    <Button size="xs" variant="ghost" onPress={() => set(webchatReconnectFor, '')}>{tr("Cancel")}</Button>
                   </Row>
                 </Stack>
               </Callout>
             ) : (
               <Row gap="xs" wrap>
                 <Button size="xs" variant="outline" disabled={Boolean(busy)} onPress={() => void webchatStart(transport)}>
-                  {isBusy('login') ? 'Opening Chrome…' : 'Web login'}
+                  {isBusy('login') ? tr("Opening Chrome…") : tr("Web login")}
                 </Button>
                 <Button
                   size="xs"
@@ -7389,7 +7633,7 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
                   disabled={Boolean(busy)}
                   onPress={() => set(webchatPasteFor, read(webchatPasteFor) === transport ? '' : transport)}
                 >
-                  {read(webchatPasteFor) === transport ? 'Hide paste form' : 'Paste auth JSON'}
+                  {read(webchatPasteFor) === transport ? tr("Hide paste form") : tr("Paste auth JSON")}
                 </Button>
               </Row>
             )}
@@ -7397,7 +7641,7 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
             {read(webchatPasteFor) === transport ? (
               <Stack gap="xs">
                 <Textarea
-                  label="Credentials JSON"
+                  label={tr("Credentials JSON")}
                   placeholder={'{"token":"...","cookie":"..."}'}
                   rows={4}
                   value={read(webchatPasteText)}
@@ -7411,9 +7655,9 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
                     disabled={Boolean(busy) || !read(webchatPasteText).trim()}
                     onPress={() => void webchatPaste(transport)}
                   >
-                    {isBusy('paste') ? 'Saving…' : 'Save credentials'}
+                    {isBusy('paste') ? tr("Saving…") : tr("Save credentials")}
                   </Button>
-                  <Button size="xs" variant="ghost" onPress={() => set(webchatPasteFor, '')}>Cancel</Button>
+                  <Button size="xs" variant="ghost" onPress={() => set(webchatPasteFor, '')}>{tr("Cancel")}</Button>
                 </Row>
               </Stack>
             ) : null}
@@ -7428,14 +7672,10 @@ function WebChat() {
   const connected = WEBCHAT_SERVICES.filter((service) => read(webchatStatus)[service.transport]?.configured).length
   return (
     <Stack gap="sm">
-      <Callout tone="neutral" title="Free web subscriptions, routed natively">
-        <Text size="sm">
-          Add a web account once and every agent can use it through the gateway like any other provider. The router
-          keeps the remote chat per conversation and recovers from empty replies, context overflow and stale sessions.
-          Login opens a private Chrome window in Orca; credentials go straight to Orca's secret vault.
-        </Text>
+      <Callout tone="neutral" title={tr("Free web subscriptions, routed natively")}>
+        <Text size="sm">{tr("Add a web account once and every agent can use it through the gateway like any other provider. The router keeps the remote chat per conversation and recovers from empty replies, context overflow and stale sessions. Login opens a private Chrome window in Orca; credentials go straight to Orca's secret vault.")}</Text>
       </Callout>
-      <Text size="xs" muted>{connected} of {WEBCHAT_SERVICES.length} connected</Text>
+      <Text size="xs" muted>{connected}{tr(" of ")}{WEBCHAT_SERVICES.length}{tr(" connected")}</Text>
       <Grid columns={2} gap="sm">
         {WEBCHAT_SERVICES.map((service) => <WebChatService key={service.transport} service={service} />)}
       </Grid>
