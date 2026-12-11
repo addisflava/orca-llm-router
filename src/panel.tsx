@@ -49,7 +49,7 @@ import type { AgentRoute, DetectedRouterInfo, FallbackPolicy, KeyProviderUsage, 
 // Localization (zh-CN). tr() looks up the English source text; anything not in
 // the table, and every string while the language is English, passes through.
 // ---------------------------------------------------------------------------
-const uiLang = atom('uiLang', 'zh', { persist: 'plugin' })
+const uiLang = atom('uiLang', 'en', { persist: 'plugin' })
 
 const ZH: Record<string, string> = {
   "degraded": "降级",
