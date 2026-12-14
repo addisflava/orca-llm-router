@@ -1027,6 +1027,43 @@ test('restoreCodexGlobal keeps user lines written after the managed provider blo
   }
 })
 
+test('restoreCodexGlobal leaves a managed block alone when no backup is available', async () => {
+  const harness = codexGlobalHarness()
+  try {
+    // 2026-12-14: a test activated the worker against the real home with a fake
+    // store, so the restore had a block to strip and nothing to put back. That
+    // dropped the model pin and reasoning effort the block alone carried.
+    writeFileSync(harness.path, buildCodexManagedConfig('', harness.options))
+    const before = readFileSync(harness.path, 'utf8')
+    assert.equal(await restoreCodexGlobal(harness.orca), false)
+    assert.equal(readFileSync(harness.path, 'utf8'), before)
+    assert.equal(harness.store.size, 0)
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test('a fallback record is not a backup: the managed block stays', async () => {
+  const harness = codexGlobalHarness()
+  try {
+    // applyCodexGlobal writes this when it finds a block but could not read what
+    // the person had before it, so the file holds the only copy of those keys.
+    harness.store.set('router.codexConfigBackup', {
+      path: harness.path,
+      keys: {},
+      providerTable: null,
+      appliedAt: new Date().toISOString(),
+      fallback: true
+    })
+    writeFileSync(harness.path, buildCodexManagedConfig('', harness.options))
+    const before = readFileSync(harness.path, 'utf8')
+    assert.equal(await restoreCodexGlobal(harness.orca), false)
+    assert.equal(readFileSync(harness.path, 'utf8'), before)
+  } finally {
+    harness.cleanup()
+  }
+})
+
 test('normalizeResponsesCustomTools turns grammar tools into text for third-party providers', () => {
   const body = {
     model: 'm',

@@ -583,7 +583,7 @@ function writeCodexConfigFile(path, text) {
 // to disappear into `.catch(() => {})` and stayed invisible until a resume broke.
 function codexConfigLog(level, message) {
   try {
-    if (level === 'error') console.warn(`[llm-router] ${message}`)
+    if (level === 'error' || level === 'warn') console.warn(`[llm-router] ${message}`)
     else console.info(`[llm-router] ${message}`)
   } catch {
     /* logging must never break routing */
@@ -667,6 +667,15 @@ export async function restoreCodexGlobal(orca) {
         : null
   const managed = current.includes(CODEX_CONFIG_MARKER_BEGIN) || current.includes('[model_providers.orca-router]')
   if (!managed && !backup) return false
+  // The block is the only copy of the model pin and reasoning effort when the
+  // backup is gone (a store that was cleared, or a host under test whose store
+  // never held one). Stripping it there would silently drop both, so leave the
+  // file byte-identical and say why. A fallback record is not a backup: it was
+  // written when the original values could not be read.
+  if (managed && (!backup || backup.fallback === true)) {
+    codexConfigLog('warn', `codex config: left ${path} unchanged; no usable backup to restore`)
+    return false
+  }
   let next = stripCodexManagedBlocks(current)
   next = stripTomlTable(next, 'model_providers.orca-router')
   next = stripTopLevelKeys(next, CODEX_OWNED_TOP_LEVEL)
