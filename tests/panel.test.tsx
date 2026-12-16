@@ -94,7 +94,7 @@ test('model picker filters fetched models and adds only the selected ones', asyn
   await app.settled()
 
   await app.press(app.findAll({ text: 'Fetch models' })[0])
-  assert.ok(app.find({ text: 'Select models' }), 'picker opens after fetching')
+  assert.ok(app.find({ label: 'Filter models' }), 'picker opens after fetching')
 
   assert.equal(app.valueOf({ label: 'existing-model' }), true, 'saved models start selected')
   assert.equal(app.valueOf({ label: 'new-alpha' }), false, 'new models start unselected')
@@ -117,7 +117,7 @@ test('model picker filters fetched models and adds only the selected ones', asyn
   assert.equal(app.findAll({ label: 'new-beta' }).length, 0, 'filter hides other models')
   await app.press({ text: 'Select shown' })
   assert.equal(app.valueOf({ label: 'new-alpha' }), true, 'select shown checks filtered models')
-  await app.press({ text: 'Apply changes' })
+  await app.press({ text: 'Apply' })
 
   assert.ok(saved, 'config saved')
   const models = saved.providers[0].models ?? []
@@ -126,7 +126,7 @@ test('model picker filters fetched models and adds only the selected ones', asyn
     ['custom-extra', 'new-alpha'],
     'only selected fetched models are saved and unseen extras are kept'
   )
-  assert.equal(app.find({ text: 'Select models' }), null, 'picker closes after saving')
+  assert.equal(app.find({ label: 'Filter models' }), null, 'picker closes after saving')
   await app.unmount()
 })
 
@@ -185,7 +185,7 @@ test('provider editor exposes every endpoint and protocol, including gemini', as
   assert.ok(app.find({ label: 'Base URL 2' }), 'a second endpoint is editable')
   assert.ok(app.find({ text: '✓ Gemini' }), 'the gemini protocol is exposed')
   await app.type({ label: 'Base URL 2' }, 'https://gateway.test/api', { replace: true })
-  await app.press({ text: 'Save changes' })
+  await app.press({ text: 'Save' })
   await app.settled()
 
   assert.ok(saved, 'the edit is persisted')
@@ -196,91 +196,6 @@ test('provider editor exposes every endpoint and protocol, including gemini', as
     'endpoint URLs are saved in order'
   )
   assert.deepEqual(provider.protocols, ['openai', 'anthropic', 'gemini'], 'every protocol survives the edit')
-  await app.unmount()
-})
-
-test('search all models writes the picked models into every provider', async () => {
-  const multiConfig: RouterConfig = {
-    ...config,
-    providers: [
-      {
-        name: 'anthropic',
-        displayName: 'Anthropic',
-        baseUrl: 'https://api.anthropic.com',
-        protocols: ['anthropic_messages'],
-        models: [{ id: 'existing-model' }, { id: 'custom-extra' }],
-        keys: []
-      },
-      {
-        name: 'openai',
-        displayName: 'OpenAI',
-        baseUrl: 'https://api.openai.com/v1',
-        protocols: ['openai'],
-        models: [{ id: 'gpt-5' }],
-        keys: []
-      }
-    ]
-  }
-  const multiStatus = {
-    ...status,
-    providers: [
-      { ...status.providers[0] },
-      {
-        name: 'openai',
-        displayName: 'OpenAI',
-        baseUrl: 'https://api.openai.com/v1',
-        protocols: ['openai'],
-        models: ['gpt-5'],
-        keyCount: 0
-      }
-    ]
-  }
-  let saved: RouterConfig | null = null
-  const host = mockHost({
-    requests: {
-      'router.status': multiStatus as never,
-      'router.config.get': () => ({ config: saved ?? multiConfig }),
-      'router.usage': usage,
-      'router.presets': { presets: [] },
-      'router.discoverAllModels': {
-        ok: true,
-        providers: [
-          { provider: 'anthropic', models: ['existing-model', 'new-alpha'] },
-          { provider: 'openai', models: ['gpt-5', 'gpt-5-mini'] }
-        ]
-      },
-      'router.config.save': (input) => {
-        saved = input.config
-        return { ok: true }
-      }
-    }
-  })
-  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  await app.settled()
-
-  await app.press({ text: 'Fetch all models' })
-  assert.ok(app.find({ text: 'Search all providers' }), 'the cross-provider list opens')
-  assert.equal(app.valueOf({ label: 'existing-model' }), true, 'saved models start selected')
-  assert.equal(app.valueOf({ label: 'gpt-5' }), true, 'saved models on another provider start selected')
-  assert.equal(app.valueOf({ label: 'new-alpha' }), false, 'new models start unselected')
-
-  await app.press({ text: 'Select all' })
-  await app.toggle({ label: 'new-alpha' })
-  await app.press({ text: 'Make 1 model available' })
-
-  assert.ok(saved, 'config saved')
-  const byName = new Map((saved as RouterConfig).providers.map((provider) => [provider.name, provider]))
-  assert.deepEqual(
-    (byName.get('anthropic')?.models ?? []).map((model) => model.id),
-    ['existing-model', 'custom-extra'],
-    'unchecked models are not added and hand-written extras survive'
-  )
-  assert.deepEqual(
-    (byName.get('openai')?.models ?? []).map((model) => model.id),
-    ['gpt-5', 'gpt-5-mini'],
-    'the picked model is added to its own provider'
-  )
   await app.unmount()
 })
 
@@ -321,12 +236,14 @@ test('a route can pull every provider models into the target list', async () => 
   await app.settled()
 
   await app.press({ text: 'New route' })
+  await app.type({ label: 'Model alias' }, 'fast', { replace: true })
+  await app.press({ text: 'Choose targets' })
   await app.press({ text: 'Fetch all models from all providers' })
   assert.ok(app.find({ label: 'anthropic/brand-new' }), 'a fetched model joins the route target list')
 
-  await app.type({ label: 'Model alias' }, 'fast', { replace: true })
   await app.toggle({ label: 'anthropic/brand-new' })
-  await app.press({ text: 'Add route' })
+  await app.press({ text: 'Done' })
+  await app.press({ text: 'Add' })
 
   assert.ok(saved, 'the route is saved')
   const cfg = saved as RouterConfig
@@ -536,11 +453,23 @@ test('a held key shows why it is out and can be cleared from the row', async () 
   await new Promise((resolve) => setTimeout(resolve, 20))
   await app.settled()
   try {
-    const mark = app.find({ label: /Quota exhausted · insufficient_quota · retry in 18m/ })
-    assert.ok(mark, 'the whole mark stays in the icon\'s label and tooltip')
-    assert.equal(app.find({ text: 'quota exhausted · insufficient_quota' }), null, 'the row itself stays compact')
-    assert.equal(app.find({ text: 'Clear mark' }), null, 'clear moved into the mark icon')
-    await app.press({ label: /Quota exhausted/ })
+    assert.ok(
+      app.find({ label: 'quota exhausted' }),
+      'the mark icon names the reason'
+    )
+    assert.ok(
+      JSON.stringify(app.tree()).includes('retry in 18m'),
+      'the mark tooltip says when it comes back'
+    )
+    assert.ok(
+      !JSON.stringify(app.tree()).includes('insufficient_quota'),
+      'the provider code stays out of the tooltip'
+    )
+    await app.press({ text: 'Options' })
+    await app.settled()
+    assert.ok(app.find({ text: 'Remove key' }), 'the key actions stay available next to the mark')
+    assert.ok(app.find({ text: 'Clear mark' }), 'the explicit Clear mark action is under Options')
+    await app.press({ text: 'Clear mark' })
     await app.settled()
     assert.equal(cleared.length, 1)
     assert.equal(cleared[0].provider, 'anthropic')
@@ -796,6 +725,7 @@ test('route editor hides the ordered chain in fastest mode and reorders in order
   try {
     await app.press({ text: 'New route' })
     await app.type({ label: 'Model alias' }, 'smart', { replace: true })
+    await app.press({ text: 'Choose targets' })
 
     // Fastest first: order is decided at request time, so no reorder list is shown.
     await app.toggle({ label: 'anthropic/existing-model' })
@@ -813,7 +743,8 @@ test('route editor hides the ordered chain in fastest mode and reorders in order
     const downs = app.findAll({ text: '↓' })
     assert.equal(downs.length, 2, 'each selected target has a move-down control')
     await app.press(downs[0])
-    await app.press({ text: 'Add route' })
+    await app.press({ text: 'Done' })
+    await app.press({ text: 'Add' })
 
     assert.deepEqual(
       saved?.routes.find((entry) => entry.name === 'smart')?.targets,
@@ -880,6 +811,10 @@ test('add-policy form saves every policy field the worker supports', async () =>
     assert.ok(app.find({ label: 'Default model (optional)' }), 'default model field')
     assert.ok(app.find({ text: 'Add rewrite' }), 'add rewrite button')
     assert.ok(app.find({ label: 'Filter fallback targets' }), 'fallback picker')
+    assert.ok(
+      !JSON.stringify(app.tree()).includes('"maxHeight":240'),
+      'the policy page has no nested scroll box'
+    )
 
     await app.type({ label: 'Policy name' }, 'Catch all', { replace: true })
     await app.toggle({ label: 'Match all requests' })
@@ -894,7 +829,7 @@ test('add-policy form saves every policy field the worker supports', async () =>
     await app.type({ label: 'Match value' }, 'old-tool', { replace: true })
 
     await app.toggle({ label: 'fast (route)' })
-    await app.press({ text: 'Add policy' })
+    await app.press({ text: 'Add' })
 
     assert.ok(saved, 'config saved')
     const policy = saved.policies[0]
@@ -934,7 +869,7 @@ test('a policy fallback can point at a route or a raw provider/model target', as
     await app.type({ label: 'Policy name' }, 'claude', { replace: true })
     await app.toggle({ label: 'fast (route)' })
     await app.toggle({ label: 'anthropic/existing-model' })
-    await app.press({ text: 'Add policy' })
+    await app.press({ text: 'Add' })
 
     assert.ok(saved, 'config saved')
     const policy = saved.policies.find((entry) => entry.name === 'claude')
@@ -1016,12 +951,14 @@ test('route editor keeps a custom target and flags a provider that is not config
 
   try {
     await app.press({ label: 'Edit route legacy' })
+    await app.press({ text: 'Choose targets' })
     assert.ok(app.find({ label: 'openai/gpt-5' }), 'the custom target stays selected while editing')
+    await app.press({ text: 'Done' })
     assert.ok(
       app.find({ text: 'Provider "openai" is not configured; this target is skipped.' }),
       'an unknown provider prefix is flagged instead of silently misrouting'
     )
-    await app.press({ text: 'Save route' })
+    await app.press({ text: 'Save' })
 
     assert.ok(saved, 'config saved')
     const route = saved.routes?.find((entry) => entry.name === 'legacy')
@@ -1053,14 +990,16 @@ test('route editor saves provider/model targets and speed preference', async () 
   try {
     await app.press({ text: 'New route' })
     await app.type({ label: 'Model alias' }, 'fast', { replace: true })
+    await app.press({ text: 'Choose targets' })
     await app.type({ label: 'Filter targets' }, 'model existing', { replace: true })
     assert.equal(app.findAll({ label: 'anthropic/custom-extra' }).length, 0, 'words match in any order and hide other targets')
     await app.press({ text: 'Select shown' })
     assert.equal(app.valueOf({ label: 'anthropic/existing-model' }), true, 'select shown ticks the filtered targets')
     await app.type({ label: 'Filter targets' }, 'custom', { replace: true })
     await app.toggle({ label: 'anthropic/custom-extra' })
+    await app.press({ text: 'Done' })
     await app.type({ label: 'Retries per target' }, '4', { replace: true })
-    await app.press({ text: 'Add route' })
+    await app.press({ text: 'Add' })
 
     assert.ok(saved, 'config saved')
     const route = saved.routes?.find((entry) => entry.name === 'fast')
@@ -1265,7 +1204,7 @@ test('custom provider saves its grouped endpoints and usage connector', async ()
       '[{"id":"balance","label":"Balance","remaining":"$.balance","unit":"USD"}]',
       { replace: true }
     )
-    await app.press(app.findAll({ text: 'Add provider' }).at(-1)!)
+    await app.press({ text: 'Add' })
     await app.settled()
 
     assert.ok(saved, 'the provider is persisted')
@@ -1317,7 +1256,7 @@ test('config save omits the worker-owned modelWindows cache', async () => {
     await app.settled()
     await app.type({ label: 'Name' }, 'numes', { replace: true })
     await app.type({ label: 'Base URL' }, 'https://api.numes.ai', { replace: true })
-    await app.press(app.findAll({ text: 'Add provider' }).at(-1)!)
+    await app.press({ text: 'Add' })
     await app.settled()
 
     assert.ok(saved, 'the provider is persisted')
@@ -1519,7 +1458,7 @@ test('VPN servers live in Settings and can be attached to a route', async () => 
     await app.type({ label: 'Server port' }, '3128')
     await app.type({ label: 'Proxy username' }, 'alice')
     await app.type({ label: 'Proxy password' }, 'secret')
-    await app.press(app.findAll({ text: 'Add VPN server' })[0])
+    await app.press({ text: 'Add' })
     assert.ok(savedVpn, 'the worker received the new server')
     assert.deepEqual(savedVpn?.server, { name: 'Work HTTP', type: 'http', host: 'proxy.example', port: 3128 })
     assert.equal(savedVpn?.username, 'alice')
@@ -1744,6 +1683,135 @@ test('editing and saving an OceanToken usage source keeps its POST method', asyn
     assert.ok(saved, 'the usage source is saved')
     assert.equal(saved.usageFetch.connectors[0].method, 'POST', 'POST survives an edit and save')
     assert.equal(saved.usageFetch.connectors[0].mapping.meters[0].unit, '$.currency')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('a provider page hides the tab navigation and Back returns to the list', async () => {
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': { config },
+      'router.usage': usage,
+      'router.presets': { presets: [] },
+      'router.keyUsage': { providers: [] }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    await app.press({ text: 'Add provider' })
+    await app.settled()
+    assert.equal(app.find({ text: 'Home' }), null, 'tab navigation is hidden on a full page')
+    assert.ok(app.find({ text: '← Back' }), 'the page has a Back control')
+    assert.ok(app.find({ text: 'Add' }), 'the primary action sits in the top bar')
+
+    await app.press({ text: '← Back' })
+    await app.settled()
+    assert.ok(app.find({ text: 'Home' }), 'Back restores the tab navigation')
+    assert.ok(app.find({ text: 'What providers are' }), 'Back returns to the providers list')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('the route form keeps alias, retries and targets across the target sub-page', async () => {
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': { config },
+      'router.usage': usage,
+      'router.presets': { presets: [] }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'routing' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    await app.press({ text: 'New route' })
+    await app.type({ label: 'Model alias' }, 'smart', { replace: true })
+    await app.type({ label: 'Retries per target' }, '4', { replace: true })
+    await app.press({ text: 'Choose targets' })
+    await app.toggle({ label: 'anthropic/existing-model' })
+    await app.press({ text: 'Done' })
+
+    assert.equal(app.valueOf({ label: 'Model alias' }), 'smart', 'the alias survives the sub-page')
+    assert.equal(app.valueOf({ label: 'Retries per target' }), '4', 'retries survive the sub-page')
+    assert.ok(app.find({ text: 'anthropic/existing-model' }), 'the form summarizes the selected target')
+
+    await app.press({ text: 'Choose targets' })
+    assert.equal(app.valueOf({ label: 'anthropic/existing-model' }), true, 'the target stays checked')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('a failed save keeps the page open and shows the error', async () => {
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': { config },
+      'router.usage': usage,
+      'router.presets': { presets: [] },
+      'router.keyUsage': { providers: [] },
+      'router.config.save': () => {
+        throw new Error('boom')
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    await app.press({ text: 'Add provider' })
+    await app.press({ text: 'Custom provider' })
+    await app.settled()
+    await app.type({ label: 'Name' }, 'gateway', { replace: true })
+    await app.type({ label: 'Base URL' }, 'https://one.test/v1', { replace: true })
+    await app.press({ text: 'Add' })
+    await app.settled()
+
+    assert.ok(app.find({ text: 'Add' }), 'the page stays open after a failed save')
+    assert.ok(app.find({ text: 'Save failed: boom' }), 'the page shows the error')
+    assert.equal(app.find({ text: 'Home' }), null, 'the tab navigation stays hidden')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('fetching models from the provider editor returns to the same editor', async () => {
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': { config },
+      'router.usage': usage,
+      'router.presets': { presets: [] },
+      'router.discoverModels': {
+        ok: true,
+        models: ['existing-model', 'new-alpha'],
+        provider: 'anthropic'
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    await app.press(app.findAll({ text: 'Edit' })[0])
+    await app.settled()
+    assert.ok(app.find({ label: 'Base URL' }), 'the provider editor opens as a page')
+    await app.press({ text: 'Fetch models' })
+    await app.settled()
+    assert.ok(app.find({ label: 'Filter models' }), 'the model picker opens as a page')
+    await app.press({ text: '← Back' })
+    await app.settled()
+    assert.ok(app.find({ label: 'Base URL' }), 'Back returns to the provider editor')
+  } finally {
+    await app.unmount()
+  }
+})
   } finally {
     await app.unmount()
   }

@@ -2814,8 +2814,27 @@ test('classifyKeyFailure reads quota, window, auth and unknown failures apart', 
     { reason: 'quota', code: 'rate_limit_error', until: now + 30 * 60_000 }
   )
   // DashScope's AllocationQuota is documented as both a purchased-quota and a
-  // per-minute limit, so it is deliberately not treated as a spent balance.
+  // per-minute limit, so the code alone is not treated as a spent balance.
   assert.equal(classifyKeyFailure({ status: 429, code: 'Throttling.AllocationQuota', now }), null)
+  // Its message can settle it: an explicit exhausted quota is a spent balance.
+  assert.deepEqual(
+    classifyKeyFailure({
+      status: 429,
+      code: 'Throttling.AllocationQuota',
+      message: 'Your token-plan quota has been exhausted.',
+      now
+    }),
+    { reason: 'quota', code: 'Throttling.AllocationQuota', until: now + 30 * 60_000 }
+  )
+  assert.equal(
+    classifyKeyFailure({
+      status: 429,
+      code: 'Throttling.AllocationQuota',
+      message: 'You exceeded your current quota',
+      now
+    }),
+    null
+  )
   // A rolling limit with a stated reset is a window, not a spent balance.
   assert.deepEqual(
     classifyKeyFailure({ status: 429, code: 'Throttling.RateQuota', retryAfter: '20', now }),
@@ -3443,6 +3462,46 @@ test('an exhausted balance moves the request to the next key and keeps the first
       assert.equal((await proxy(base)).status, 200)
       assert.equal(calls, 3)
       assert.equal(sidecar.logs.at(-1).failures.length, 0, 'no failed hop in the clean request')
+    },
+    { 'deepseek-key-1': 'sk-first', 'deepseek-key-2': 'sk-second' }
+  )
+})
+
+test('a DashScope AllocationQuota with an exhausted message marks the key', async () => {
+  const config = pooledConfig([
+    { id: 'first', secretKey: 'deepseek-key-1', enabled: true },
+    { id: 'second', secretKey: 'deepseek-key-2', enabled: true }
+  ])
+  config.retries = 1
+  let calls = 0
+  await withSidecar(
+    config,
+    async (_url, init) => {
+      calls++
+      if (calls === 1) {
+        return new Response(JSON.stringify({
+          code: 'Throttling.AllocationQuota',
+          message: 'Your token-plan quota has been exhausted.',
+          request_id: 'req-1'
+        }), {
+          status: 429,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+      assert.match(String(init?.headers?.authorization ?? init?.headers?.Authorization ?? ''), /sk-second/)
+      return new Response(JSON.stringify({ id: 'r1', choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    },
+    async (base, sidecar) => {
+      assert.equal((await proxy(base)).status, 200)
+      assert.equal(calls, 2)
+      const blocks = sidecar.keyBlocks()
+      assert.equal(blocks.length, 1)
+      assert.equal(blocks[0].credential, 'deepseek-key-1')
+      assert.equal(blocks[0].reason, 'quota')
+      assert.equal(blocks[0].code, 'Throttling.AllocationQuota')
     },
     { 'deepseek-key-1': 'sk-first', 'deepseek-key-2': 'sk-second' }
   )
