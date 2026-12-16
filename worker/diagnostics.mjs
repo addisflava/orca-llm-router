@@ -85,7 +85,7 @@ const asText = (value) => (typeof value === 'string' && value.trim() ? value.rep
 //   Gemini      { error: { code: 429, status: 'RESOURCE_EXHAUSTED', details: [{ reason }] } }
 // Return the fields we can actually branch on, and nothing invented: an
 // unrecognized body yields null so the caller keeps treating it as unknown.
-export function describeUpstreamError(raw) {
+export function describeUpstreamError(raw, { includeMessage = false } = {}) {
   if (raw == null) return null
   let body = raw
   if (typeof raw === 'string') {
@@ -104,12 +104,14 @@ export function describeUpstreamError(raw) {
   // providers it is an HTTP number that adds nothing to the log line.
   const statusEnum = typeof error?.status === 'string' ? asText(error.status) : ''
   const type = asText(error?.type)
-  if (!code && !type && !statusEnum && !reason) return null
+  const message = asText(root.message) || asText(error?.message)
+  if (!code && !type && !statusEnum && !reason && !(includeMessage && message)) return null
   return {
     ...(code ? { code } : {}),
     ...(type ? { type } : {}),
     ...(statusEnum ? { status: statusEnum } : {}),
-    ...(reason ? { reason } : {})
+    ...(reason ? { reason } : {}),
+    ...(includeMessage && message ? { message } : {})
   }
 }
 

@@ -3464,7 +3464,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
   const markKeyFromFailure = (key, status, headers, bodyText) => {
     const id = keyIdentity(key)
     if (!id) return null
-    const described = describeUpstreamError(bodyText) ?? {}
+    const described = describeUpstreamError(bodyText, { includeMessage: true }) ?? {}
     const spent = []
     const all = []
     let sawRemaining = false
@@ -3483,6 +3483,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, onLog, now = Da
       code: described.code ?? '',
       type: described.type ?? '',
       reason: described.reason ?? '',
+      message: described.message ?? '',
       retryAfter: headers?.get?.('retry-after') ?? '',
       resets,
       now: now()

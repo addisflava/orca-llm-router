@@ -210,10 +210,12 @@ export function resetHeaderMs(value, timestamp = Date.now()) {
 // Anything else (a plain 429 with no code and no reset time, a 5xx, a timeout)
 // returns null: the caller forwards the response and remembers nothing.
 // Only codes that unambiguously mean "this account cannot pay". DashScope's
-// `Throttling.AllocationQuota` is deliberately absent: public docs describe it
-// both as a purchased-quota limit and as a per-minute consumption limit, so it
-// stays a plain 429 (forwarded, remembered as nothing) until the body is clear.
+// `Throttling.AllocationQuota` is not enough by itself: public docs describe it
+// both as a purchased-quota limit and as a per-minute consumption limit, so the
+// code stays a plain 429. Its message can settle it, though: "your token-plan
+// quota has been exhausted" is an explicit spent-balance statement.
 const QUOTA_ERROR_PATTERN = /insufficient_quota|credit_balance_exhausted|insufficient_balance|quota_exceeded|spend_limit|spend_cap|billing_hard_limit|budget_exceeded|payment_required/i
+const QUOTA_EXHAUSTED_MESSAGE_PATTERN = /quota[^.]{0,30}(?:exhausted|depleted|used up|spent)|(?:exhausted|depleted|used up|spent)[^.]{0,30}quota|(?:额度|配额)[^。]{0,20}(?:用完|耗尽|不足)/i
 const AUTH_ERROR_PATTERN = /invalid.*(api.?key|token|credential)|authentication_error|unauthorized/i
 export const KEY_BLOCK_LEASE_MS = 30 * 60_000
 
@@ -222,6 +224,7 @@ export function classifyKeyFailure({
   code = '',
   type = '',
   reason = '',
+  message = '',
   retryAfter = '',
   resets = [],
   now = Date.now(),
@@ -238,7 +241,8 @@ export function classifyKeyFailure({
     .filter((value) => value > 0)
     .sort((a, b) => a - b)[0] ?? 0
   const statedReset = retryAfterDelay || resetAt
-  if (Number(status) === 402 || QUOTA_ERROR_PATTERN.test(described)) {
+  const exhaustedMessage = Number(status) === 429 && QUOTA_EXHAUSTED_MESSAGE_PATTERN.test(message)
+  if (Number(status) === 402 || QUOTA_ERROR_PATTERN.test(described) || exhaustedMessage) {
     return { reason: 'quota', code: String(code || type || ''), until: now + (statedReset || leaseMs) }
   }
   if (Number(status) === 401 && AUTH_ERROR_PATTERN.test(described)) {
