@@ -179,7 +179,7 @@ test('provider editor exposes every endpoint and protocol, including gemini', as
   await new Promise((resolve) => setTimeout(resolve, 20))
   await app.settled()
 
-  await app.press(app.findAll({ text: 'Edit' })[0])
+  await app.press({ label: 'Edit provider gateway' })
   await app.settled()
   assert.ok(app.find({ label: 'Base URL 1' }), 'the first endpoint is editable')
   assert.ok(app.find({ label: 'Base URL 2' }), 'a second endpoint is editable')
@@ -1365,7 +1365,7 @@ test('add provider dialog exposes login, paste and session actions for a configu
   }
 })
 
-test('Show all is part of the collapsed model summary', async () => {
+test('a provider row keeps its models behind the count chip', async () => {
   const host = mockHost({
     requests: {
       'router.status': {
@@ -1382,9 +1382,8 @@ test('Show all is part of the collapsed model summary', async () => {
   const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
   try {
     await app.settled()
-    assert.ok(app.find({ text: 'Show all' }), 'the model summary offers Show all')
-    await app.press({ text: 'Show all' })
-    assert.ok(app.find({ text: 'Show less' }), 'the expanded model list can collapse again')
+    assert.ok(app.find({ text: '8 models' }), 'the count chip replaces the flat model list')
+    assert.equal(app.find({ text: 'Show all' }), null, 'models are not flattened into the row')
   } finally {
     await app.unmount()
   }
@@ -1799,7 +1798,7 @@ test('fetching models from the provider editor returns to the same editor', asyn
   await new Promise((resolve) => setTimeout(resolve, 20))
   await app.settled()
   try {
-    await app.press(app.findAll({ text: 'Edit' })[0])
+    await app.press({ label: 'Edit provider anthropic' })
     await app.settled()
     assert.ok(app.find({ label: 'Base URL' }), 'the provider editor opens as a page')
     await app.press({ text: 'Fetch models' })

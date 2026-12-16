@@ -22,7 +22,8 @@ import {
   Image,
   Input,
   KeyValue,
-  Link,
+  List,
+  ListItem,
   plugin,
   read,
   RelativeTime,
@@ -299,7 +300,6 @@ const providerEditEndpoints = atom<{ baseUrl: string; protocols: string[] }[]>('
 const providerEditModels = atom('')
 // Which provider's full model list is expanded under its header, so long
 // endpoint lists stay compact until someone asks for all of them.
-const modelsExpandedFor = atom('')
 
 const policyEditIndex = atom(-1)
 
@@ -3964,9 +3964,6 @@ function KeyUsageBar({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyPr
           ))}
         </Stack>
       ) : null}
-      {!providerItems.length && !localMeters.length ? (
-        <Box background="muted" radius="full" height={6} width="100%" />
-      ) : null}
     </Stack>
   )
 }
@@ -4145,12 +4142,14 @@ function ProviderEditPage({ name }: { name: string }) {
   )
 }
 
-function ProviderCard({ provider }: { provider: ProviderView }) {
+function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: boolean }) {
   const cfg = configProvider(provider.name)
   const enabled = cfg?.enabled !== false
   const models = provider.models ?? []
   const health = provider.health
-  const showHealthBadge = Boolean(health && health.state !== 'unknown')
+  // An unknown provider still shows a grey "no data" badge, so the row does
+  // not silently lose the slot when it has only failures or no samples yet.
+  const showHealthBadge = Boolean(health)
   const showHealthMetrics = Boolean(health && health.samples > 0)
   // The trailing status should describe the most recent outcome. A success long
   // ago followed by a failure must not keep reading "ok" - show when it failed.
@@ -4171,24 +4170,74 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
     set(keyDrafts, [...drafts, blankKeyDraft()])
   }
   return (
-    <Card>
-      <Stack gap="md">
+    <ListItem>
+      <Stack gap="sm">
         <Stack gap="xs">
-          <Row gap="xs" align="center" wrap>
-            <Heading level={3}>{provider.displayName || provider.name}</Heading>
-            <Badge tone="neutral">
-              {enabled ? (keyCount ? `${keyCount} ${keyCount === 1 ? 'key' : 'keys'}` : 'no key') : 'disabled'}
-            </Badge>
-            <Badge tone={models.length ? 'neutral' : 'warning'}>
-              {models.length ? `${models.length} ${models.length === 1 ? 'model' : 'models'}` : 'no models'}
-            </Badge>
-            {showHealthBadge ? (
-              <Badge tone={healthTone(health?.state)}>{healthLabel(health?.state)}</Badge>
-            ) : null}
+          <Row gap="sm" align="center" justify="between">
+            <Box grow minWidth={0}>
+              <Row gap="xs" align="center">
+                <Box minWidth={0}>
+                  <Text size="sm" weight="semibold" truncate>
+                    {provider.displayName || provider.name}
+                  </Text>
+                </Box>
+                {provider.baseUrl ? (
+                  <IconButton
+                    size="xs"
+                    icon="globe"
+                    label="API base URL"
+                    tooltip={provider.baseUrl}
+                  />
+                ) : null}
+              </Row>
+            </Box>
+            <Box shrink={false}>
+              <Row gap="xs" align="center">
+                <IconButton
+                  size="xs"
+                  icon="edit"
+                  label={`Edit provider ${provider.name}`}
+                  tooltip="Edit provider"
+                  onPress={() => startEditProvider(provider)}
+                />
+                <IconButton
+                  size="xs"
+                  icon="delete"
+                  label={`Remove provider ${provider.name}`}
+                  tooltip={`Remove ${provider.displayName || provider.name}`}
+                  onPress={() => set(confirmTarget, `provider:${provider.name}`)}
+                />
+              </Row>
+            </Box>
           </Row>
-          <Text muted size="xs">
-            {provider.baseUrl}
-          </Text>
+          <Row gap="xs" align="center" wrap justify="end">
+                <Badge tone="neutral">
+                  {enabled ? (keyCount ? `${keyCount} ${keyCount === 1 ? 'key' : 'keys'}` : 'no key') : 'disabled'}
+                </Badge>
+                {models.length ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    tooltip={models.slice(0, 12).join(', ') + (models.length > 12 ? `, +${models.length - 12} more` : '')}
+                  >
+                    {`${models.length} ${models.length === 1 ? 'model' : 'models'}`}
+                  </Button>
+                ) : (
+                  <Badge tone="warning">no models</Badge>
+                )}
+                {showHealthBadge ? (
+                  health?.state === 'unknown' ? (
+                    <Box border="neutral" radius="full" paddingX="sm" paddingY="xs">
+                      <Row gap="xs" align="center">
+                        <Box width={6} height={6} radius="full" background="muted" />
+                        <Text size="xs">unknown</Text>
+                      </Row>
+                    </Box>
+                  ) : (
+                    <Badge tone={healthTone(health?.state)}>{healthLabel(health?.state)}</Badge>
+                  )
+                ) : null}
+          </Row>
           {showHealthMetrics && health?.latencyMs != null ? (
             <Row gap="xs" align="center" wrap>
               <Text muted size="xs">
@@ -4216,45 +4265,6 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
           ) : null}
         </Stack>
 
-        {models.length ? (
-          <Stack gap="xs">
-            {read(modelsExpandedFor) === provider.name ? (
-              <>
-                <Box maxHeight={220} scroll="y">
-                  <Stack gap="xs">
-                    {models.map((model) => (
-                      <Text key={model} size="xs">
-                        {model}
-                      </Text>
-                    ))}
-                  </Stack>
-                </Box>
-                <Button size="xs" variant="ghost" icon="collapse" onPress={() => set(modelsExpandedFor, '')}>
-                  Show less
-                </Button>
-              </>
-            ) : (
-              <Row gap="xs" align="center">
-                <Box grow minWidth={0}>
-                  <Text muted size="xs" truncate>
-                    {models.slice(0, 6).join(', ')}
-                    {models.length > 6 ? ', ...' : ''}
-                  </Text>
-                </Box>
-                {models.length > 4 ? (
-                  <Box shrink={false}>
-                    <Link onPress={() => set(modelsExpandedFor, provider.name)}>Show all</Link>
-                  </Box>
-                ) : null}
-              </Row>
-            )}
-          </Stack>
-        ) : (
-          <Text muted size="xs">
-            No models discovered
-          </Text>
-        )}
-
         <Row gap="xs" wrap align="center">
           <Button size="xs" variant="outline" icon="activity" onPress={() => void testProvider(provider.name)}>
             Test
@@ -4262,21 +4272,6 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
           <Button size="xs" variant="ghost" icon="search" disabled={read(fetchingModels)} onPress={() => void discover(provider.name)}>
             Fetch models
           </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            icon="edit"
-            onPress={() => startEditProvider(provider)}
-          >
-            Edit
-          </Button>
-          <IconButton
-            size="xs"
-            icon="delete"
-            label={`Remove provider ${provider.name}`}
-            tooltip={`Remove ${provider.displayName || provider.name}`}
-            onPress={() => set(confirmTarget, `provider:${provider.name}`)}
-          />
         </Row>
 
         {note?.provider === provider.name ? (
@@ -4344,6 +4339,7 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
           </Row>
 
           {formOpen ? (
+            <Card title="Add key">
             <Stack gap="sm">
               {drafts.map((draft, index) => (
                 <Box key={index} background="muted" radius="md" padding="sm">
@@ -4430,6 +4426,7 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                 Stored in Orca's secret store. Limits: rpm/rph/rpd, tpm/tph/tpd, ipm/iph/ipd.
               </Text>
             </Stack>
+            </Card>
           ) : null}
 
           {pool.map((key) => {
@@ -4446,7 +4443,7 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
             ].filter(Boolean).join(' · ')
             return (
               <Stack key={key.secretKey || key.id} gap="sm">
-                <Row justify="between" align="start" gap="sm">
+                <Row justify="between" align="center" gap="sm">
                   <Box grow minWidth={120}>
                     <Row gap="xs" align="center">
                       <Box minWidth={0} maxWidth={160}>
@@ -4498,6 +4495,7 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                   </Text>
                 ) : null}
                 {editingKey ? (
+                  <Card title="Key options">
                   <Stack gap="sm">
                     <Row justify="between" align="center" gap="sm" wrap>
                       <Row gap="xs" align="center" wrap>
@@ -4601,6 +4599,7 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                       </Button>
                     </Row>
                   </Stack>
+                  </Card>
                 ) : null}
                 {read(confirmTarget) === token ? (
                   <ConfirmDelete
@@ -4616,8 +4615,10 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
             )
           })}
         </Stack>
+
+        {divided ? <Separator /> : null}
       </Stack>
-    </Card>
+    </ListItem>
   )
 }
 
@@ -5629,13 +5630,14 @@ function Providers() {
         </Button>
       </Row>
 
+      <Separator />
 
       {ups.length ? (
-        <Stack gap="sm">
-          {ups.map((provider) => (
-            <ProviderCard key={provider.name} provider={provider} />
+        <List label="Providers">
+          {ups.map((provider, index) => (
+            <ProviderRow key={provider.name} provider={provider} divided={index < ups.length - 1} />
           ))}
-        </Stack>
+        </List>
       ) : null}
     </Stack>
   )
@@ -6435,7 +6437,7 @@ function healthLabel(state?: ProviderHealthView['state']) {
   if (state === 'open') return 'circuit open'
   if (state === 'degraded') return 'degraded'
   if (state === 'stale') return 'stale'
-  return 'no data'
+  return 'unknown'
 }
 
 function Routing() {
