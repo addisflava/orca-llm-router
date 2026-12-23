@@ -997,6 +997,20 @@ function jsonSafe(value) {
   return JSON.parse(JSON.stringify(value))
 }
 
+// Orca's panel bridge validates every handler result with z.json(), which
+// rejects an object that owns an `undefined` value even though JSON.stringify
+// would drop it. Normalize every panel handler result at the registration
+// boundary so a single handler returning an unset field cannot break the panel.
+function panelSafe(value) {
+  if (value === undefined) return null
+  const safe = jsonSafe(value)
+  return safe === undefined ? null : safe
+}
+
+export function registerPanel(orca, name, handler) {
+  orca.panels.handle(name, async (...args) => panelSafe(await handler(...args)))
+}
+
 async function hostCall(orca, method, params) {
   try {
     return await orca.host.call(method, params)
@@ -1453,7 +1467,7 @@ export default async function activate(orca) {
   refreshModelsDev(orca)
 
   // --- panel requests ---
-  orca.panels.handle('router.status', async () => {
+  registerPanel(orca, 'router.status', async () => {
     await refreshSettings(orca)
     const status = sidecar.status()
     const source = config?.persistLogs === true ? persistedLogs : (sidecar.logs || [])
@@ -1470,24 +1484,24 @@ export default async function activate(orca) {
     }
     return payload
   })
-  orca.panels.handle('router.start', async () => {
+  registerPanel(orca, 'router.start', async () => {
     await refreshSettings(orca)
     await ensureRunning(orca)
     return { running: sidecar.status().running, port: sidecar.status().port }
   })
-  orca.panels.handle('router.stop', async () => {
+  registerPanel(orca, 'router.stop', async () => {
     await stopSidecar(orca)
     return { running: false }
   })
-  orca.panels.handle('router.restart', async () => {
+  registerPanel(orca, 'router.restart', async () => {
     await stopSidecar(orca)
     await refreshSettings(orca)
     await ensureRunning(orca)
     return { running: sidecar.status().running, port: sidecar.status().port }
   })
-  orca.panels.handle('router.test', async () => testProviders())
-  orca.panels.handle('router.testProvider', async ({ provider: name }) => testProviders(name))
-  orca.panels.handle('router.webchat.setup', async ({ transport }) => {
+  registerPanel(orca, 'router.test', async () => testProviders())
+  registerPanel(orca, 'router.testProvider', async ({ provider: name }) => testProviders(name))
+  registerPanel(orca, 'router.webchat.setup', async ({ transport }) => {
     if (!authTransportFor(transport).transport) throw new Error(`unknown web-chat transport: ${transport}`)
     const existing = config.providers.find((item) => item.transport === transport)
     if (existing) return { ok: true, provider: existing.name, created: false, secretKey: webchatSecretKey(existing) }
@@ -1499,7 +1513,7 @@ export default async function activate(orca) {
     await persistConfig(orca, next)
     return { ok: true, provider: provider.name, created: true, secretKey }
   })
-  orca.panels.handle('router.webchat.resetSession', async ({ provider, affinityKey, keyIdentity: kid, all }) => {
+  registerPanel(orca, 'router.webchat.resetSession', async ({ provider, affinityKey, keyIdentity: kid, all }) => {
     const target = config.providers.find((item) => item.name === provider)
     const transport = target?.transport || 'deepseek-web'
     if (all) {
@@ -1511,7 +1525,7 @@ export default async function activate(orca) {
     const removed = typeof sidecar?.resetWebChatSession === 'function' ? sidecar.resetWebChatSession(key) : false
     return { ok: true, removed, key }
   })
-  orca.panels.handle('router.webchat.sessions', async () => {
+  registerPanel(orca, 'router.webchat.sessions', async () => {
     const list = typeof sidecar?.webchatSessions?.list === 'function' ? sidecar.webchatSessions.list() : []
     return { ok: true, sessions: list }
   })
@@ -1571,7 +1585,7 @@ export default async function activate(orca) {
     bx: (auth.bx_umidtoken || auth.bx_ua || auth.bx_v) ? 'captured' : 'optional',
   })
 
-  orca.panels.handle('router.webchat.auth.start', async ({ provider: name }) => {
+  registerPanel(orca, 'router.webchat.auth.start', async ({ provider: name }) => {
     const { target, transport } = authTransportFor(name)
     if (!transport) throw new Error(`not a web-chat provider: ${name}`)
     const prior = authSessions.get(transport)
@@ -1591,7 +1605,7 @@ export default async function activate(orca) {
     return { ok: true, ...publicAuthSession(started), secretKey: webchatSecretKey(target) }
   })
 
-  orca.panels.handle('router.webchat.auth.status', async ({ provider: name }) => {
+  registerPanel(orca, 'router.webchat.auth.status', async ({ provider: name }) => {
     const { target, transport } = authTransportFor(name)
     const session = transport ? authSessions.get(transport) : null
     const secretKey = target ? webchatSecretKey(target) : ''
@@ -1610,7 +1624,7 @@ export default async function activate(orca) {
     }
   })
 
-  orca.panels.handle('router.webchat.auth.capture', async ({ provider: name, secretKey, silent, attempts }) => {
+  registerPanel(orca, 'router.webchat.auth.capture', async ({ provider: name, secretKey, silent, attempts }) => {
     const { target, transport } = authTransportFor(name)
     if (!transport) throw new Error(`not a web-chat provider: ${name}`)
     const session = authSessions.get(transport)
@@ -1672,14 +1686,14 @@ export default async function activate(orca) {
     return { ok: true, secretKey: sk, summary: summarizeAuth(auth), verified: true }
   })
 
-  orca.panels.handle('router.webchat.auth.cancel', async ({ provider: name }) => {
+  registerPanel(orca, 'router.webchat.auth.cancel', async ({ provider: name }) => {
     const { transport } = authTransportFor(name)
     const session = transport ? authSessions.get(transport) : null
     if (session) { await closeAuthBrowser(session).catch(() => {}); authSessions.delete(transport) }
     return { ok: true }
   })
 
-  orca.panels.handle('router.webchat.auth.paste', async ({ provider: name, json, secretKey }) => {
+  registerPanel(orca, 'router.webchat.auth.paste', async ({ provider: name, json, secretKey }) => {
     const { target, transport } = authTransportFor(name)
     if (!transport) throw new Error(`not a web-chat provider: ${name}`)
     let parsed
@@ -1697,20 +1711,20 @@ export default async function activate(orca) {
     return { ok: true, secretKey: sk, verified: true, summary: summarizeAuth({ ...creds, cookiesCount: creds.cookie ? 1 : 0 }) }
   })
 
-  orca.panels.handle('router.clearLogs', async () => {
+  registerPanel(orca, 'router.clearLogs', async () => {
     if (typeof sidecar?.clearLogs === 'function') sidecar.clearLogs()
     else sidecar.logs.length = 0
     clearSavedLogs()
     return { ok: true }
   })
-  orca.panels.handle('router.usage', async ({ window }) => sidecar.usage({ window: window ?? 'today' }))
-  orca.panels.handle('router.presets', async () => ({
+  registerPanel(orca, 'router.usage', async ({ window }) => sidecar.usage({ window: window ?? 'today' }))
+  registerPanel(orca, 'router.presets', async () => ({
     // Web-chat presets are configured from the dedicated Web Chat tab, not the
     // generic preset picker (they have no base URL and need browser login).
     presets: PROVIDER_PRESETS.filter((preset) => !preset.transport)
   }))
-  orca.panels.handle('router.config.get', async () => jsonSafe({ config }))
-  orca.panels.handle('router.config.save', async ({ config: next }) => {
+  registerPanel(orca, 'router.config.get', async () => jsonSafe({ config }))
+  registerPanel(orca, 'router.config.save', async ({ config: next }) => {
     const problem = validateConfig(next)
     if (problem) {
       const error = new Error(problem)
@@ -1737,17 +1751,17 @@ export default async function activate(orca) {
     }
     return { ok: true }
   })
-  orca.panels.handle('router.config.export', async () => {
+  registerPanel(orca, 'router.config.export', async () => {
     const text = JSON.stringify(config, null, 2)
     const file = join(tmpdir(), 'llm-router-config.json')
     try { writeFileSync(file, text) } catch { /* non-fatal */ }
     return jsonSafe({ config, json: text, file })
   })
-  orca.panels.handle('router.config.detectLocal', async () => {
+  registerPanel(orca, 'router.config.detectLocal', async () => {
     const detected = detectLocalRouterConfigs()
     return jsonSafe(detected)
   })
-  orca.panels.handle('router.config.importLocal', async ({ source, path, merge = true, encryptionKey }) => {
+  registerPanel(orca, 'router.config.importLocal', async ({ source, path, merge = true, encryptionKey }) => {
     let converted
     try {
       if (source === 'both') {
@@ -1811,7 +1825,7 @@ export default async function activate(orca) {
       merged: Boolean(merge && config?.providers?.length)
     }
   })
-  orca.panels.handle('router.config.import', async ({ json, path, merge = false, encryptionKey }) => {
+  registerPanel(orca, 'router.config.import', async ({ json, path, merge = false, encryptionKey }) => {
     let converted
     try {
       if (path) {
@@ -1854,7 +1868,7 @@ export default async function activate(orca) {
       merged: Boolean(merge && config?.providers?.length)
     }
   })
-  orca.panels.handle('router.provider.addPreset', async ({ presetId, name, secretKey, value }) => {
+  registerPanel(orca, 'router.provider.addPreset', async ({ presetId, name, secretKey, value }) => {
     const provider = providerFromPreset(presetId, { name, apiKeySecretKey: secretKey })
     if (!provider) {
       const error = new Error(`unknown preset: ${presetId}`)
@@ -1874,7 +1888,7 @@ export default async function activate(orca) {
     await persistConfig(orca, next)
     return { ok: true, provider: provider.name }
   })
-  orca.panels.handle('router.key.add', async ({ provider: name, secretKey, id, value, priority, weight, limits }) => {
+  registerPanel(orca, 'router.key.add', async ({ provider: name, secretKey, id, value, priority, weight, limits }) => {
     if (!secretKey) {
       const error = new Error('a key needs a secret name')
       error.code = 'invalid_params'
@@ -1911,7 +1925,7 @@ export default async function activate(orca) {
     await persistConfig(orca, next)
     return { ok: true, id: metadata.id, secretKey }
   })
-  orca.panels.handle('router.key.update', async ({ provider: name, secretKey, id, enabled, priority, weight, limits, value }) => {
+  registerPanel(orca, 'router.key.update', async ({ provider: name, secretKey, id, enabled, priority, weight, limits, value }) => {
     const next = structuredClone(config)
     const provider = next.providers.find((item) => item.name === name)
     if (!provider) {
@@ -1944,7 +1958,7 @@ export default async function activate(orca) {
     await persistConfig(orca, next)
     return { ok: true }
   })
-  orca.panels.handle('router.key.remove', async ({ provider: name, secretKey, id }) => {
+  registerPanel(orca, 'router.key.remove', async ({ provider: name, secretKey, id }) => {
     const next = structuredClone(config)
     const provider = next.providers.find((item) => item.name === name)
     if (!provider) {
@@ -1963,14 +1977,14 @@ export default async function activate(orca) {
   })
   // Escape hatch for a credential that was topped up outside Orca: the mark is
   // a lease, but the person who paid should not have to wait for it.
-  orca.panels.handle('router.keyBlock.clear', async ({ provider: name, secretKey, id }) => {
+  registerPanel(orca, 'router.keyBlock.clear', async ({ provider: name, secretKey, id }) => {
     // The panel sends both. A changed key may no longer answer to its old
     // secret name, so try each reference before giving up.
     const clear = (ref) => (ref ? sidecar?.clearKeyBlock?.(name, ref) === true : false)
     const cleared = clear(secretKey) || clear(id)
     return { ok: true, cleared }
   })
-  orca.panels.handle('router.clientKeys.create', async ({ name, expiresAt, limits }) => {
+  registerPanel(orca, 'router.clientKeys.create', async ({ name, expiresAt, limits }) => {
     const id = `key-${Date.now().toString(36)}`
     const secretKey = `clientKeys.${id}`
     const value = `llmr-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`
@@ -1980,13 +1994,13 @@ export default async function activate(orca) {
     await persistConfig(orca, next)
     return { ok: true, id, key: value, secretKey }
   })
-  orca.panels.handle('router.clientKeys.revoke', async ({ id }) => {
+  registerPanel(orca, 'router.clientKeys.revoke', async ({ id }) => {
     const next = structuredClone(config)
     next.clientKeys = next.clientKeys.filter((key) => key.id !== id)
     await persistConfig(orca, next)
     return { ok: true }
   })
-  orca.panels.handle('router.discoverModels', async ({ provider: name, baseUrl, protocols, secretKey, value }) => {
+  registerPanel(orca, 'router.discoverModels', async ({ provider: name, baseUrl, protocols, secretKey, value }) => {
     // Pull model ids without touching the stored config: the caller uses the
     // list to fill a textarea before saving. A provider name reuses its saved
     // endpoint + enabled key; a bare baseUrl/protocols is used for a form that
@@ -2013,7 +2027,7 @@ export default async function activate(orca) {
     refreshModelsDev(orca)
     return { ok: true, models, limits, provider: name ?? null }
   })
-  orca.panels.handle('router.discoverAllModels', async () => {
+  registerPanel(orca, 'router.discoverAllModels', async () => {
     // Pull model ids from every configured provider in one pass, so the panel
     // can offer one searchable list across providers. A provider that fails
     // reports its error and contributes no models; the others are unaffected.
@@ -2042,14 +2056,14 @@ export default async function activate(orca) {
     refreshModelsDev(orca)
     return { ok: true, providers: results.map(({ limits, baseUrl, ...entry }) => entry) }
   })
-  orca.panels.handle('router.testUsage', async ({ provider: name, secretKey }) => {
+  registerPanel(orca, 'router.testUsage', async ({ provider: name, secretKey }) => {
     const provider = config.providers.find((item) => item.name === name)
     if (!provider) throw new Error(`unknown provider: ${name}`)
     const usageFetch = resolveUsageFetch(provider)
     const meteredProvider = usageFetch === provider.usageFetch ? provider : { ...provider, usageFetch }
     return fetchProviderUsage(meteredProvider, { getSecret: (key) => secretsCache.get(key) ?? null, secretKey })
   })
-  orca.panels.handle('router.keyUsage', async ({ provider: name, refresh } = {}) => {
+  registerPanel(orca, 'router.keyUsage', async ({ provider: name, refresh } = {}) => {
     const providers = (config?.providers ?? []).filter((provider) => !name || provider.name === name)
     const results = await Promise.all(providers.map(async (provider) => {
       try {
@@ -2074,7 +2088,7 @@ export default async function activate(orca) {
     }
     return { providers: results }
   })
-  orca.panels.handle('router.usageProbe', async ({ provider: name } = {}) => {
+  registerPanel(orca, 'router.usageProbe', async ({ provider: name } = {}) => {
     const provider = (config?.providers ?? []).find((item) => item.name === name)
     if (!provider) {
       const error = new Error(`unknown provider: ${name}`)
@@ -2086,7 +2100,7 @@ export default async function activate(orca) {
     })
     return { provider: name, ...result }
   })
-  orca.panels.handle('router.provider.usage', async ({ provider: name, usageFetch } = {}) => {
+  registerPanel(orca, 'router.provider.usage', async ({ provider: name, usageFetch } = {}) => {
     const next = structuredClone(config)
     const provider = next.providers.find((item) => item.name === name)
     if (!provider) {
@@ -2104,7 +2118,7 @@ export default async function activate(orca) {
     }
     return { ok: true }
   })
-  orca.panels.handle('router.vpn.save', async ({ server: input, username, password } = {}) => {
+  registerPanel(orca, 'router.vpn.save', async ({ server: input, username, password } = {}) => {
     const existingId = String(input?.id ?? '').trim()
     const existing = (config.vpnServers ?? []).find((item) => item.id === existingId)
     const used = new Set((config.vpnServers ?? []).filter((item) => item.id !== existingId).map((item) => item.id))
@@ -2138,7 +2152,7 @@ export default async function activate(orca) {
     await persistConfig(orca, next)
     return { ok: true, server }
   })
-  orca.panels.handle('router.vpn.remove', async ({ id } = {}) => {
+  registerPanel(orca, 'router.vpn.remove', async ({ id } = {}) => {
     const target = (config.vpnServers ?? []).find((item) => item.id === id)
     if (!target) return { ok: true }
     const next = structuredClone(config)

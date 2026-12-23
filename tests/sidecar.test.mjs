@@ -10,6 +10,7 @@ import { connect as netConnect } from 'node:net'
 import {
   applyCodexGlobal,
   buildCodexManagedConfig,
+  registerPanel,
   injectCodexProvider,
   modelsDevCandidates,
   modelsDevIndex,
@@ -1892,13 +1893,43 @@ test('fetchProviderUsage reads configured connectors instead of dropping them', 
     kind: 'balance',
     label: 'usd',
     unit: 'CNY',
-    window: undefined,
     limit: 10,
     used: 3,
-    remaining: 7,
-    resetAt: undefined
+    remaining: 7
   })
   assert.deepEqual(seen, [{ url: 'https://usage.example.test/balance', authorization: 'Bearer sk-metered' }])
+})
+
+test('fetchProviderUsage never emits undefined-valued meter fields', async () => {
+  // Orca's panel bridge parses handler results with z.json(), which rejects an
+  // object that owns an `undefined` value, so unset fields must be omitted.
+  const provider = {
+    name: 'metered',
+    keys: [{ secretKey: 'metered-key' }],
+    usageFetch: {
+      connectors: [{
+        endpoint: 'https://usage.example.test/balance',
+        mapping: {
+          meters: [
+            { id: 'spent', kind: 'balance', used: '$.spent', unit: 'USD' },
+            { id: 'left', kind: 'balance', remaining: '$.left', unit: 'USD' }
+          ]
+        }
+      }]
+    }
+  }
+  const result = await fetchProviderUsage(provider, {
+    getSecret: () => 'sk-metered',
+    fetchImpl: async () => new Response(JSON.stringify({ spent: 3, left: 5 }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })
+  })
+  for (const meter of result.meters) {
+    const undefinedKeys = Object.entries(meter).filter(([, value]) => value === undefined).map(([key]) => key)
+    assert.deepEqual(undefinedKeys, [], `${meter.id} carries undefined fields`)
+    assert.deepEqual(JSON.parse(JSON.stringify(meter)), meter)
+  }
 })
 
 test('fetchProviderUsage targets a specific pool key', async () => {
@@ -3801,6 +3832,81 @@ test('worker key pool handlers add, update and remove keys without resurrecting 
   await call('router.key.remove', { provider: 'deepseek', secretKey: 'deepseek-b' })
   assert.equal((await keysOf()).length, 1)
   assert.equal(store.get('router.config').providers.find((provider) => provider.name === 'deepseek').keys.length, 1)
+})
+
+test('registerPanel strips undefined-valued keys from every handler result', async () => {
+  // Orca's panel bridge validates handler results with z.json(), which rejects
+  // an object owning `undefined` even though JSON.stringify drops it. The
+  // registration wrapper must normalize results at the boundary.
+  const registered = new Map()
+  const orca = { panels: { handle: (name, fn) => registered.set(name, fn) } }
+  registerPanel(orca, 'router.undefinedKeys', async () => ({
+    ok: true,
+    reason: undefined,
+    nested: { keep: 1, drop: undefined, list: [{ a: 1, b: undefined }, undefined, () => {}] },
+    missing: undefined
+  }))
+  registerPanel(orca, 'router.rejects', async () => {
+    throw new Error('boom')
+  })
+  registerPanel(orca, 'router.returnsUndefined', async () => undefined)
+  const result = await registered.get('router.undefinedKeys')({})
+  assert.deepEqual(result, { ok: true, nested: { keep: 1, list: [{ a: 1 }, null, null] } })
+  assert.equal(Object.prototype.hasOwnProperty.call(result, 'reason'), false)
+  assert.doesNotThrow(() => JSON.parse(JSON.stringify(result)))
+  assert.equal(await registered.get('router.returnsUndefined')(), null)
+  await assert.rejects(() => registered.get('router.rejects')(), /boom/)
+})
+
+test('router.usageProbe panel handler returns JSON-safe output when no connector matches', async () => {
+  // probeProviderUsage returns `reason: undefined` on success; the panel
+  // boundary must drop it so the bridge does not reject the result.
+  const store = new Map()
+  const secrets = new Map()
+  const handlers = new Map()
+  const seed = normalizeConfig({
+    providers: [{
+      ...deepseekProvider,
+      name: 'unmetered',
+      baseUrl: 'http://127.0.0.1:1/v1',
+      endpoints: [{ baseUrl: 'http://127.0.0.1:1/v1', protocols: ['openai'] }],
+      keys: [{ id: 'k', secretKey: 'unmetered-key', enabled: true }]
+    }],
+    routes: [],
+    aliases: {},
+    clientKeys: []
+  })
+  const clone = (value) => JSON.parse(JSON.stringify(value))
+  store.set('router.config', clone(seed))
+  secrets.set('unmetered-key', 'sk-test')
+  const orca = {
+    storage: {
+      get: async (key) => (store.has(key) ? clone(store.get(key)) : null),
+      set: async (key, value) => store.set(key, clone(value))
+    },
+    settings: {
+      get: async () => ({ enabled: false, port: 18080, bindHost: '127.0.0.1', timeoutMs: 600000, retries: 2, baseDelayMs: 0 })
+    },
+    secrets: {
+      get: async (key) => (secrets.has(key) ? secrets.get(key) : null),
+      set: async (key, value) => secrets.set(key, value),
+      delete: async (key) => secrets.delete(key)
+    },
+    host: { call: async () => null },
+    panels: { handle: (name, fn) => handlers.set(name, fn), post: () => {} },
+    commands: { register: () => {} },
+    hooks: { on: () => {} },
+    events: { on: () => {} },
+    log: () => {}
+  }
+  const { default: activate } = await import('../worker/main.mjs')
+  await activate(orca)
+  const result = await handlers.get('router.usageProbe')({ provider: 'unmetered' })
+  assert.equal(result.ok, false)
+  for (const [key, value] of Object.entries(result)) {
+    assert.notEqual(value, undefined, `${key} must not be undefined`)
+  }
+  assert.doesNotThrow(() => JSON.parse(JSON.stringify(result)))
 })
 
 test('router.keyUsage does not let a cached reading clear a mark written after it', async () => {
