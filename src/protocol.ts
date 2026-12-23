@@ -526,6 +526,8 @@ export interface RouterConfig {
   /** Legacy custom chains converted into routes. */
   migration?: MigrationEntry[]
   timeoutMs?: number
+  /** How long a translated cross-protocol stream may wait for the first upstream SSE event, in ms. */
+  streamFirstByteTimeoutMs?: number
   retries?: number
   baseDelayMs?: number
   logBodyCapture?: 'all' | 'errors' | 'none'
