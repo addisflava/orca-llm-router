@@ -268,7 +268,7 @@ export interface ProviderPreset {
   websiteUrl?: string
   /** Native web-chat transport id (deepseek-web | qwen-web), when the preset drives a web subscription. */
   transport?: 'deepseek-web' | 'qwen-web'
-  usage?: { endpoint: string; auth: string; mapping: { meters: unknown[] } }
+  usage?: { endpoint: string; method?: string; auth: string; mapping: { meters: unknown[] } }
 }
 
 export interface KeyUsageMeter {

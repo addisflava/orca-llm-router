@@ -116,6 +116,9 @@ export const PROVIDER_PRESETS = [
   { id: 'fenno', name: 'Fenno.ai', baseUrl: 'https://api.fenno.ai', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://api.fenno.ai/' },
   { id: 'infistar-ai', name: '无限星河', baseUrl: 'https://infistar.ai/v1', capabilities: ['openai_chat_completions'], defaultModels: ['gpt-4o'], websiteUrl: 'https://www.infistar.cc/' },
   { id: 'runapi', name: 'RunAPI', baseUrl: 'https://runapi.co/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: [], websiteUrl: 'https://runapi.co/' },
+  { id: 'oceantoken', name: 'OceanToken', baseUrl: 'https://api.oceantoken.ai/v1', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://oceantoken.ai/', usage: { endpoint: 'https://api.oceantoken.ai/oceantoken/billing/summary', method: 'POST', auth: 'provider-api-key', mapping: { meters: [
+    { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.available', unit: '$.currency' }
+  ] } } },
   { id: 'teamorouter', name: 'TeamoRouter', baseUrl: 'https://api.teamorouter.com', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://teamorouter.com/' },
   { id: 'unity2', name: 'Unity2.Ai', baseUrl: 'https://unity2.ai/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://unity2.ai/' },
   { id: 'code0', name: 'code0.ai', baseUrl: 'https://console.code0.ai', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://code0.ai/' },

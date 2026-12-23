@@ -1222,7 +1222,7 @@ test('custom provider form uses the same grouped sections as the editor', async 
 
 test('custom provider saves its grouped endpoints and usage connector', async () => {
   let saved: RouterConfig | null = null
-  let usageSaved: { provider?: string; usageFetch?: { connectors: { endpoint: string }[] } } | null = null
+  let usageSaved: { provider?: string; usageFetch?: { connectors: { endpoint: string; method?: string }[] } } | null = null
   const host = mockHost({
     requests: {
       'router.status': status as never,
@@ -1259,6 +1259,7 @@ test('custom provider saves its grouped endpoints and usage connector', async ()
       'https://one.test/credits',
       { replace: true }
     )
+    await app.select({ label: 'Method' }, 'POST')
     await app.type(
       { label: 'Meters JSON' },
       '[{"id":"balance","label":"Balance","remaining":"$.balance","unit":"USD"}]',
@@ -1277,6 +1278,7 @@ test('custom provider saves its grouped endpoints and usage connector', async ()
     )
     assert.deepEqual(provider.protocols, ['openai'], 'the enabled protocol is saved')
     assert.equal(usageSaved?.provider, 'gateway', 'the usage connector is saved with the provider')
+    assert.equal(usageSaved?.usageFetch?.connectors[0].method, 'POST', 'the chosen method is saved')
   } finally {
     await app.unmount()
   }
@@ -1681,6 +1683,67 @@ test('usage tab renders executive KPIs, optimization ROI, attribution tabs, and 
     await app.press({ text: '7d' })
     await app.settled()
     assert.equal(requestedWindow, '7d', 'switching window requests 7d from the worker')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('editing and saving an OceanToken usage source keeps its POST method', async () => {
+  const oceanConfig: RouterConfig = {
+    ...config,
+    providers: [
+      {
+        name: 'oceantoken',
+        displayName: 'OceanToken',
+        baseUrl: 'https://api.oceantoken.ai/v1',
+        protocols: ['openai'],
+        models: [],
+        keys: [{ id: 'key-1', secretKey: 'OCEAN_KEY' }],
+        usageFetch: {
+          enabled: true,
+          connectors: [{
+            id: 'oceantoken',
+            type: 'http-json',
+            endpoint: 'https://api.oceantoken.ai/oceantoken/billing/summary',
+            method: 'POST',
+            auth: 'provider-api-key',
+            mapping: { meters: [{ id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.available', unit: '$.currency' }] }
+          }]
+        }
+      }
+    ]
+  }
+  const oceanStatus = {
+    ...status,
+    providers: [{ ...status.providers[0], name: 'oceantoken', displayName: 'OceanToken', keyCount: 1 }]
+  }
+  let saved: { provider?: string; usageFetch?: any } | null = null
+  const host = mockHost({
+    requests: {
+      'router.status': oceanStatus as never,
+      'router.config.get': () => ({ config: oceanConfig }),
+      'router.usage': usage,
+      'router.presets': { presets: [] },
+      'router.keyUsage': { providers: [] },
+      'router.provider.usage': (input: { provider?: string; usageFetch?: any }) => {
+        saved = input
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+
+  try {
+    await app.press({ text: 'Edit' })
+    await app.settled()
+    assert.equal(app.valueOf({ label: 'Method' }), 'POST', 'the saved POST method is shown in the form')
+    await app.press({ text: 'Save usage source' })
+    await app.settled()
+    assert.ok(saved, 'the usage source is saved')
+    assert.equal(saved.usageFetch.connectors[0].method, 'POST', 'POST survives an edit and save')
+    assert.equal(saved.usageFetch.connectors[0].mapping.meters[0].unit, '$.currency')
   } finally {
     await app.unmount()
   }

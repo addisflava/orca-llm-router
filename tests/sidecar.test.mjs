@@ -475,6 +475,27 @@ test('full provider preset catalog is available', () => {
   assert.ok(provider.protocols.includes('openai'))
 })
 
+test('oceantoken preset serves OpenAI, Responses and Anthropic from one base URL and reads its balance', async () => {
+  const provider = providerFromPreset('oceantoken', { apiKeySecretKey: 'oceantoken-key' })
+  assert.deepEqual(provider.protocols, ['openai', 'responses', 'anthropic'])
+  assert.equal(joinUpstreamUrl(provider.baseUrl, '/v1/chat/completions'), 'https://api.oceantoken.ai/v1/chat/completions')
+  assert.equal(joinUpstreamUrl(provider.baseUrl, '/v1/responses'), 'https://api.oceantoken.ai/v1/responses')
+  assert.equal(joinUpstreamUrl(provider.baseUrl, '/v1/messages'), 'https://api.oceantoken.ai/v1/messages')
+
+  const calls = []
+  const usage = await fetchProviderUsage(provider, {
+    getSecret: (name) => (name === 'oceantoken-key' ? 'sk-test' : undefined),
+    fetchImpl: async (url, init) => {
+      calls.push({ url, method: init.method, authorization: init.headers.authorization })
+      return new Response(JSON.stringify({ available: 12.5, balance: 99, currency: 'eur' }), { status: 200 })
+    }
+  })
+  assert.deepEqual(calls, [{ url: 'https://api.oceantoken.ai/oceantoken/billing/summary', method: 'POST', authorization: 'Bearer sk-test' }])
+  const balance = usage.meters.find((meter) => meter.id === 'balance')
+  assert.equal(balance.remaining, 12.5, 'reads the available field, not balance')
+  assert.equal(balance.unit, 'eur', 'the response currency is the unit')
+})
+
 test('convertLegacyConfig imports providers, rules, keys and profiles', () => {
   const result = convertLegacyConfig({
     Providers: [{

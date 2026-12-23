@@ -86,7 +86,7 @@ const usageNote = atom<{
   tone: 'neutral' | 'success' | 'danger'
   action?: 'configure'
 } | null>(null)
-const usageDraft = atom({ endpoint: '', auth: 'provider-api-key', meters: '' })
+const usageDraft = atom({ endpoint: '', method: 'GET', auth: 'provider-api-key', meters: '' })
 const usageDetected = atom<{ provider: string; endpoint: string; connector: UsageConnector } | null>(null)
 type UsageWindow = 'today' | '1h' | '7d' | '30d'
 const usageTimeWindow = atom<UsageWindow>('usageTimeWindow', 'today', { persist: 'plugin' })
@@ -150,7 +150,7 @@ const customName = atom('')
 const customEndpoints = atom<{ baseUrl: string; protocols: string[] }[]>([{ baseUrl: '', protocols: ['openai'] }])
 const customModels = atom('')
 const customKeys = atom<KeyDraft[]>([blankKeyDraft()])
-const customUsageDraft = atom<{ endpoint: string; auth: string; meters: string }>({ endpoint: '', auth: 'provider-api-key', meters: '' })
+const customUsageDraft = atom<{ endpoint: string; method: string; auth: string; meters: string }>({ endpoint: '', method: 'GET', auth: 'provider-api-key', meters: '' })
 
 // Naming fields stay quiet: the effective provider name is shown inline and
 // only becomes an input when its edit icon is pressed. `fetchingModels`
@@ -715,6 +715,7 @@ async function addCustomProvider() {
               id: 'custom',
               type: 'http-json',
               endpoint: usageEndpoint,
+              method: usage.method === 'POST' ? 'POST' : 'GET',
               auth: usage.auth === 'none' ? 'none' : 'provider-api-key',
               mapping: { meters: meters as UsageMeterMapping[] }
             }]
@@ -730,7 +731,7 @@ async function addCustomProvider() {
   set(customEndpoints, [{ baseUrl: '', protocols: ['openai'] }])
   set(customModels, '')
   set(customKeys, [blankKeyDraft()])
-  set(customUsageDraft, { endpoint: '', auth: 'provider-api-key', meters: '' })
+  set(customUsageDraft, { endpoint: '', method: 'GET', auth: 'provider-api-key', meters: '' })
   set(addProviderOpen, false)
   closeModelPicker()
   await refresh()
@@ -1590,6 +1591,7 @@ function startEditProvider(provider: ProviderView) {
   set(providerEditModels, formatModelLines(cfg?.models))
   set(usageDraft, {
     endpoint: connector?.endpoint ?? '',
+    method: connector?.method?.toUpperCase() === 'POST' ? 'POST' : 'GET',
     auth: connector?.auth === 'none' ? 'none' : 'provider-api-key',
     meters: connector?.mapping?.meters?.length ? JSON.stringify(connector.mapping.meters, null, 2) : ''
   })
@@ -1624,6 +1626,7 @@ async function saveUsageSource(name: string) {
           id: 'custom',
           type: 'http-json',
           endpoint,
+          method: draft.method === 'POST' ? 'POST' : 'GET',
           auth: draft.auth === 'none' ? 'none' : 'provider-api-key',
           mapping: { meters: meters as UsageMeterMapping[] }
         }]
@@ -4360,6 +4363,15 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
               onChange={(value) => set(usageDraft, { ...read(usageDraft), endpoint: value })}
             />
             <Select
+              label="Method"
+              value={read(usageDraft).method}
+              options={[
+                { value: 'GET', label: 'GET' },
+                { value: 'POST', label: 'POST' }
+              ]}
+              onChange={(value) => set(usageDraft, { ...read(usageDraft), method: value })}
+            />
+            <Select
               label="Auth"
               value={read(usageDraft).auth}
               options={[
@@ -5687,6 +5699,15 @@ function Providers() {
                   placeholder="https://api.example.com/v1/credits"
                   value={read(customUsageDraft).endpoint}
                   onChange={(value) => set(customUsageDraft, { ...read(customUsageDraft), endpoint: value })}
+                />
+                <Select
+                  label="Method"
+                  value={read(customUsageDraft).method}
+                  options={[
+                    { value: 'GET', label: 'GET' },
+                    { value: 'POST', label: 'POST' }
+                  ]}
+                  onChange={(value) => set(customUsageDraft, { ...read(customUsageDraft), method: value })}
                 />
                 <Select
                   label="Auth"

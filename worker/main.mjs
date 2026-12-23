@@ -1135,10 +1135,16 @@ function normalizeUsageMeter(meter, index) {
   return mapped
 }
 
+function normalizeUsageMethod(value) {
+  const text = String(value ?? '').trim().toUpperCase()
+  return text === 'POST' ? 'POST' : text === 'GET' ? 'GET' : undefined
+}
+
 // Panel saves only: accept the connector shape the panel builds, trim it, and
 // drop anything the usage reader cannot use.
-function normalizeUsageFetchInput(value) {
+export function normalizeUsageFetchInput(value, previous) {
   if (!value || typeof value !== 'object') return undefined
+  const previousConnectors = Array.isArray(previous?.connectors) ? previous.connectors : []
   const connectors = (Array.isArray(value.connectors) ? value.connectors : [])
     .map((connector, index) => {
       const endpoint = String(connector?.endpoint ?? '').trim()
@@ -1147,12 +1153,17 @@ function normalizeUsageFetchInput(value) {
         .map((meter, meterIndex) => normalizeUsageMeter(meter, meterIndex))
         .filter(Boolean)
       if (!meters.length) return null
+      const id = String(connector.id ?? `connector-${index + 1}`)
+      // A panel payload without a method must not silently downgrade a POST
+      // connector (e.g. OceanToken) to GET.
+      const prior = previousConnectors.find((entry) => String(entry?.id ?? '') === id) ?? previousConnectors[index]
+      const method = normalizeUsageMethod(connector.method) ?? normalizeUsageMethod(prior?.method) ?? 'GET'
       return {
-        id: String(connector.id ?? `connector-${index + 1}`),
+        id,
         type: connector.type ?? 'http-json',
         endpoint,
         auth: connector.auth === 'none' ? 'none' : 'provider-api-key',
-        method: connector.method ?? 'GET',
+        method,
         ...(connector.headers && typeof connector.headers === 'object' ? { headers: connector.headers } : {}),
         ...(connector.body != null ? { body: connector.body } : {}),
         mapping: { meters }
@@ -2108,7 +2119,7 @@ export default async function activate(orca) {
       error.code = 'invalid_params'
       throw error
     }
-    const normalized = normalizeUsageFetchInput(usageFetch)
+    const normalized = normalizeUsageFetchInput(usageFetch, provider.usageFetch)
     if (normalized) provider.usageFetch = normalized
     else delete provider.usageFetch
     await persistConfig(orca, next)

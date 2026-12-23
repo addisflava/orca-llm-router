@@ -17,7 +17,7 @@ process.env.XDG_CONFIG_HOME = join(home, 'xdg')
 process.env.TMPDIR = join(home, 'tmp')
 mkdirSync(process.env.TMPDIR, { recursive: true })
 
-const { applyGlobalAgentConfig, restoreGlobalAgentConfig, openCodeProfileRouted, codexProfileRouted, globalPublishFlags } = await import('../worker/main.mjs')
+const { applyGlobalAgentConfig, restoreGlobalAgentConfig, openCodeProfileRouted, codexProfileRouted, globalPublishFlags, normalizeUsageFetchInput } = await import('../worker/main.mjs')
 const { DEFAULT_CONFIG, normalizeConfig } = await import('../worker/sidecar.mjs')
 
 const codexFile = join(process.env.CODEX_HOME, 'config.toml')
@@ -221,4 +221,26 @@ test('turning the gateway off also withdraws the per-agent global writes', () =>
   const off = globalPublishFlags(geminiConfig, { enabled: false, routeOutsideOrca: false })
   assert.equal(off.others, false, 'turning the gateway off leaves no other-agent global write active')
   assert.equal(on.others !== off.others, true, 'the settings refresh detects the switch')
+})
+
+test('normalizeUsageFetchInput keeps an existing connector method when the payload omits one', () => {
+  const meters = [{ id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.available', unit: '$.currency' }]
+  const previous = {
+    enabled: true,
+    connectors: [{ id: 'oceantoken', type: 'http-json', endpoint: 'https://api.oceantoken.ai/oceantoken/billing/summary', method: 'POST', auth: 'provider-api-key', mapping: { meters } }]
+  }
+  const saved = normalizeUsageFetchInput(
+    { enabled: true, connectors: [{ id: 'oceantoken', endpoint: 'https://api.oceantoken.ai/oceantoken/billing/summary', auth: 'provider-api-key', mapping: { meters } }] },
+    previous
+  )
+  assert.equal(saved.connectors[0].method, 'POST', 'the prior POST method is preserved')
+  const explicit = normalizeUsageFetchInput(
+    { enabled: true, connectors: [{ id: 'oceantoken', endpoint: 'https://api.oceantoken.ai/oceantoken/billing/summary', method: 'POST', mapping: { meters } }] },
+    previous
+  )
+  assert.equal(explicit.connectors[0].method, 'POST', 'an explicit method wins')
+  const fresh = normalizeUsageFetchInput(
+    { enabled: true, connectors: [{ id: 'custom', endpoint: 'https://usage.example.test/credits', mapping: { meters } }] }
+  )
+  assert.equal(fresh.connectors[0].method, 'GET', 'new connectors still default to GET')
 })
