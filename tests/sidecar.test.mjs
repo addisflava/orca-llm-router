@@ -1091,6 +1091,48 @@ test('applyCodexGlobal keeps a .orca-backup sidecar so a cleared store can still
   }
 })
 
+test('a fresh install keeps an empty .orca-backup so a cleared store can still withdraw the block', async () => {
+  const first = codexGlobalHarness()
+  try {
+    // No ~/.codex/config.toml exists yet.
+    await applyCodexGlobal(first.orca, first.options)
+    assert.match(readFileSync(first.path, 'utf8'), /orca-router/)
+    assert.equal(readFileSync(`${first.path}.orca-backup`, 'utf8'), '')
+  } finally {
+    first.cleanup()
+  }
+  // A worker with an empty store sees only the sidecar: the block held no
+  // values of the person's, so stripping it is the whole restore.
+  const second = codexGlobalHarness()
+  try {
+    writeFileSync(second.path, buildCodexManagedConfig('', second.options))
+    writeFileSync(`${second.path}.orca-backup`, '')
+    assert.equal(await restoreCodexGlobal(second.orca), true)
+    assert.doesNotMatch(readFileSync(second.path, 'utf8'), /orca-router/)
+    assert.equal(existsSync(`${second.path}.orca-backup`), false)
+  } finally {
+    second.cleanup()
+  }
+})
+
+test('restoreCodexGlobal does not create an empty config.toml for a stale record', async () => {
+  const harness = codexGlobalHarness()
+  try {
+    harness.store.set('router.codexConfigBackup', {
+      path: harness.path,
+      keys: {},
+      providerTable: null,
+      appliedAt: new Date().toISOString(),
+      fallback: true
+    })
+    assert.equal(await restoreCodexGlobal(harness.orca), false)
+    assert.equal(existsSync(harness.path), false)
+    assert.equal(harness.store.has('router.codexConfigBackup'), false)
+  } finally {
+    harness.cleanup()
+  }
+})
+
 test('normalizeResponsesCustomTools turns grammar tools into text for third-party providers', () => {
   const body = {
     model: 'm',
@@ -1213,6 +1255,22 @@ async function withSidecar(config, fetchImpl, fn, secrets = {}) {
     await sidecar.stop()
   }
 }
+
+test('a start rejected synchronously does not wedge the next start', async () => {
+  const sidecar = createSidecar({
+    getConfig: () => testConfig(),
+    getSecret: () => null,
+    fetchImpl: async () => { throw new Error('unused') },
+    onLog: () => {}
+  })
+  try {
+    await assert.rejects(() => sidecar.start('127.0.0.1', -1))
+    const addr = await sidecar.start('127.0.0.1', 0)
+    assert.ok(addr && addr.port > 0)
+  } finally {
+    await sidecar.stop()
+  }
+})
 
 test('provider health normalization clamps its bounds', () => {
   assert.deepEqual(normalizeProviderHealth(), { enabled: false, smoothing: 0.3, staleMs: 300_000 })

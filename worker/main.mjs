@@ -639,8 +639,13 @@ export async function applyCodexGlobal(orca, options) {
     // dropped our block) remembers only the values we replace. Merge instead of
     // overwrite so a rewrite that drops one of the person's keys cannot erase
     // it, while a value changed while the router was stopped still wins.
-    if (existsSync(path) && !existsSync(codexBackupFile(path))) {
-      try { writeFileSync(codexBackupFile(path), current) } catch { /* backup is best-effort */ }
+    // Record the sidecar even when the file did not exist yet (an empty copy):
+    // a later cleared store then still knows our block can simply be stripped.
+    if (!existsSync(codexBackupFile(path))) {
+      try {
+        mkdirSync(dirname(path), { recursive: true })
+        writeFileSync(codexBackupFile(path), current)
+      } catch { /* backup is best-effort */ }
     }
     const mergedKeys = {
       ...(backup?.keys ?? {}),
@@ -719,11 +724,26 @@ export async function restoreCodexGlobal(orca) {
     if (keyLines.length) next = `${keyLines.join('\n')}\n\n${next}`
     if (backup.providerTable) next = `${next ? `${next}\n\n` : ''}${backup.providerTable}`
   }
-  writeCodexConfigFile(path, next ? `${next}\n` : '')
+  const result = next ? `${next}\n` : ''
+  if (!managed && next === current.replace(/\n+$/, '')) {
+    // Our block is already gone and the backup has nothing left to put back:
+    // drop the stale record without rewriting the file, and never create an
+    // empty config.toml when the file is missing.
+    lastCodexBackup = null
+    await storageDelete(orca, CODEX_CONFIG_BACKUP_KEY)
+    try { rmSync(codexBackupFile(path), { force: true }) } catch { /* best-effort */ }
+    return false
+  }
+  writeCodexConfigFile(path, result)
   lastCodexBackup = null
   await storageDelete(orca, CODEX_CONFIG_BACKUP_KEY)
   try { rmSync(codexBackupFile(path), { force: true }) } catch { /* best-effort */ }
-  codexConfigLog('info', `codex config: removed the managed provider and profile from ${path}`)
+  codexConfigLog(
+    'info',
+    managed
+      ? `codex config: removed the managed provider and profile from ${path}`
+      : `codex config: restored the original provider settings in ${path}`
+  )
   return true
 }
 

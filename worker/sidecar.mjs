@@ -5164,10 +5164,20 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
           }
           reject(error)
         })
-        next.listen(port, host, () => {
-          bound = { host, port: next.address().port }
-          resolve(bound)
-        })
+        try {
+          next.listen(port, host, () => {
+            bound = { host, port: next.address().port }
+            resolve(bound)
+          })
+        } catch (error) {
+          // A bad port or host throws synchronously instead of emitting
+          // 'error'; clear the server too so a later start can try again.
+          if (server === next) {
+            server = null
+            bound = null
+          }
+          reject(error)
+        }
       })
     },
     async stop() {
