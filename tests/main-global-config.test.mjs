@@ -64,6 +64,50 @@ test('global routing outside Orca is opt-in and the directory name is compliant'
   assert.equal(manifest.id, 'llm-router')
 })
 
+test('publishing follows the switches, not whether the gateway has started yet', () => {
+  // Activation republishes before sidecar.start() resolves. The decision comes
+  // from the switches alone (`globalPublishFlags`), never from `sidecar.running`:
+  // reading `running` there made a fresh worker delete the blocks it was about
+  // to rewrite, and left them deleted when the start failed, so a Codex session
+  // that resumes by provider name then reported modelProviderNotConfigured.
+  assert.deepEqual(globalPublishFlags(config, { enabled: true, routeOutsideOrca: true }), {
+    codex: true,
+    opencode: true,
+    others: false
+  })
+  assert.deepEqual(globalPublishFlags(config, { enabled: true, routeOutsideOrca: false }), {
+    codex: false,
+    opencode: false,
+    others: false
+  })
+  assert.deepEqual(globalPublishFlags(config, { enabled: false, routeOutsideOrca: true }), {
+    codex: false,
+    opencode: false,
+    others: false
+  })
+})
+
+test('an Agents-tab toggle decides the Codex publish without touching the sidecar', () => {
+  const state = { enabled: true, routeOutsideOrca: false }
+  const codexOff = normalizeConfig({
+    ...structuredClone(config),
+    agentProfiles: [{ agent: 'codex', name: 'Codex', enabled: false, scope: 'system-default' }]
+  })
+  assert.deepEqual(globalPublishFlags(codexOff, state), { codex: false, opencode: false, others: false })
+
+  const codexOn = normalizeConfig({
+    ...structuredClone(config),
+    agentProfiles: [{ agent: 'codex', name: 'Codex', enabled: true, scope: 'system-default' }]
+  })
+  assert.deepEqual(globalPublishFlags(codexOn, state), { codex: true, opencode: false, others: false })
+
+  const otherAgentOn = normalizeConfig({
+    ...structuredClone(config),
+    agentProfiles: [{ agent: 'gemini', name: 'Gemini', enabled: true, scope: 'system-default' }]
+  })
+  assert.deepEqual(globalPublishFlags(otherAgentOn, state), { codex: false, opencode: false, others: true })
+})
+
 test('applyGlobalAgentConfig publishes both global configs and restore undoes both', async () => {
   mkdirSync(process.env.CODEX_HOME, { recursive: true })
   mkdirSync(opencodeDir, { recursive: true })
@@ -86,12 +130,14 @@ test('applyGlobalAgentConfig publishes both global configs and restore undoes bo
   assert.equal(written.providers['orca-router'].settings.baseURL, 'http://127.0.0.1:18080/v1')
   assert.deepEqual(written.mcp, original.mcp)
   assert.ok(store.has('router.codexConfigBackup'))
+  assert.equal(readFileSync(`${codexFile}.orca-backup`, 'utf8'), originalCodex)
 
   await restoreGlobalAgentConfig(orca)
   assert.doesNotMatch(readFileSync(codexFile, 'utf8'), /orca-router/)
   assert.match(readFileSync(codexFile, 'utf8'), /^model = "gpt-5\.5"$/m)
   assert.deepEqual(JSON.parse(readFileSync(opencodeFile, 'utf8')), original)
   assert.equal(existsSync(`${opencodeFile}.orca-backup`), false)
+  assert.equal(existsSync(`${codexFile}.orca-backup`), false)
   assert.equal(store.has('router.codexConfigBackup'), false)
 })
 

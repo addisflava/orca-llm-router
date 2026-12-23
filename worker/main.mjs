@@ -578,22 +578,75 @@ function writeCodexConfigFile(path, text) {
   renameSync(temporary, path)
 }
 
+// Global-config writes are rare, so one line in `orca plugin logs` is what tells
+// a stripped Codex block apart from one that was never written. A failure used
+// to disappear into `.catch(() => {})` and stayed invisible until a resume broke.
+function codexConfigLog(level, message) {
+  try {
+    if (level === 'error' || level === 'warn') console.warn(`[llm-router] ${message}`)
+    else console.info(`[llm-router] ${message}`)
+  } catch {
+    /* logging must never break routing */
+  }
+}
+
+function reportCodexConfigFailure(action) {
+  return (error) => {
+    codexConfigLog('error', `codex config: ${action} failed: ${error?.message ?? error}`)
+  }
+}
+
+// The storage record is the primary backup, but clearing Orca's plugin store
+// would leave the managed block installed with nothing to restore. Keep the
+// pre-edit file beside Codex's own config (the same sidecar shape OpenCode
+// uses) so the original values survive that, and remove it with the block.
+function codexBackupFile(path) {
+  return `${path}.orca-backup`
+}
+
+function codexBackupFromText(path, text) {
+  return {
+    path,
+    keys: extractTopLevelKeys(text, CODEX_CAPTURE_TOP_LEVEL),
+    providerTable: extractTomlTable(text, 'model_providers.orca-router'),
+    appliedAt: new Date().toISOString()
+  }
+}
+
+function readCodexBackupFile(path) {
+  try {
+    return codexBackupFromText(path, readFileSync(codexBackupFile(path), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
 export async function applyCodexGlobal(orca, options) {
   if (!orca || !options?.catalogPath) return null
   const { path, text: current } = readCodexConfigFile()
   const managed = current.includes(CODEX_CONFIG_MARKER_BEGIN) || current.includes('[model_providers.orca-router]')
   const stored = await storageGet(orca, CODEX_CONFIG_BACKUP_KEY)
-  const backup =
-    stored.ok && stored.value?.path === path
-      ? stored.value
-      : lastCodexBackup?.path === path
-        ? lastCodexBackup
-        : null
+  const recorded = [
+    stored.ok && stored.value?.path === path ? stored.value : null,
+    lastCodexBackup?.path === path ? lastCodexBackup : null,
+    readCodexBackupFile(path)
+  ].filter(Boolean)
+  // A `fallback` record only says the original values were unreadable; prefer
+  // any real backup (including the sidecar copy) over it.
+  const backup = recorded.find((entry) => entry.fallback !== true) ?? recorded[0] ?? null
   if (!managed) {
     // First apply (and any later apply after Codex rewrote the file and
     // dropped our block) remembers only the values we replace. Merge instead of
     // overwrite so a rewrite that drops one of the person's keys cannot erase
     // it, while a value changed while the router was stopped still wins.
+    // Record the sidecar even when the file did not exist yet (an empty copy):
+    // a later cleared store then still knows our block can simply be stripped.
+    if (!existsSync(codexBackupFile(path))) {
+      try {
+        mkdirSync(dirname(path), { recursive: true })
+        writeFileSync(codexBackupFile(path), current)
+      } catch { /* backup is best-effort */ }
+    }
     const mergedKeys = {
       ...(backup?.keys ?? {}),
       ...extractTopLevelKeys(current, CODEX_CAPTURE_TOP_LEVEL)
@@ -618,6 +671,14 @@ export async function applyCodexGlobal(orca, options) {
   } else if (!backup || backup.path !== path) {
     // Marker present without a usable backup (for example storage was cleared):
     // restore what we can by stripping our own block.
+    // Keep an empty sidecar too: it records that our block holds no values of
+    // the person's, so a second cleared store can still withdraw the block.
+    if (!existsSync(codexBackupFile(path))) {
+      try {
+        mkdirSync(dirname(path), { recursive: true })
+        writeFileSync(codexBackupFile(path), '')
+      } catch { /* backup is best-effort */ }
+    }
     const fallback = {
       path,
       keys: {},
@@ -633,6 +694,7 @@ export async function applyCodexGlobal(orca, options) {
   const next = buildCodexManagedConfig(current, options)
   if (next === current) return path
   writeCodexConfigFile(path, next)
+  codexConfigLog('info', `codex config: published the managed provider and profile to ${path}`)
   return path
 }
 
@@ -640,14 +702,25 @@ export async function restoreCodexGlobal(orca) {
   if (!orca) return false
   const { path, text: current } = readCodexConfigFile()
   const stored = await storageGet(orca, CODEX_CONFIG_BACKUP_KEY)
-  const backup =
-    stored.ok && stored.value?.path === path
-      ? stored.value
-      : lastCodexBackup?.path === path
-        ? lastCodexBackup
-        : null
+  const recorded = [
+    stored.ok && stored.value?.path === path ? stored.value : null,
+    lastCodexBackup?.path === path ? lastCodexBackup : null,
+    readCodexBackupFile(path)
+  ].filter(Boolean)
+  // Prefer a real backup; a `fallback` record still counts as the record that
+  // says our block is there and nothing original is left to put back.
+  const backup = recorded.find((entry) => entry.fallback !== true) ?? recorded[0] ?? null
   const managed = current.includes(CODEX_CONFIG_MARKER_BEGIN) || current.includes('[model_providers.orca-router]')
   if (!managed && !backup) return false
+  // No record at all (a store cleared before the sidecar copy existed, or a
+  // host under test whose store never held one): the managed block is the only
+  // copy of the model pin and reasoning effort, so leave the file byte-identical
+  // and say why. A `fallback` record is different: `applyCodexGlobal` wrote it
+  // after finding our own block, so stripping that block is the restore.
+  if (managed && !backup) {
+    codexConfigLog('warn', `codex config: left ${path} unchanged; no usable backup to restore`)
+    return false
+  }
   let next = stripCodexManagedBlocks(current)
   next = stripTomlTable(next, 'model_providers.orca-router')
   next = stripTopLevelKeys(next, CODEX_OWNED_TOP_LEVEL)
@@ -659,9 +732,26 @@ export async function restoreCodexGlobal(orca) {
     if (keyLines.length) next = `${keyLines.join('\n')}\n\n${next}`
     if (backup.providerTable) next = `${next ? `${next}\n\n` : ''}${backup.providerTable}`
   }
-  writeCodexConfigFile(path, next ? `${next}\n` : '')
+  const result = next ? `${next}\n` : ''
+  if (!managed && next === current.replace(/^\n+/, '').replace(/\n+$/, '')) {
+    // Our block is already gone and the backup has nothing left to put back:
+    // drop the stale record without rewriting the file, and never create an
+    // empty config.toml when the file is missing.
+    lastCodexBackup = null
+    await storageDelete(orca, CODEX_CONFIG_BACKUP_KEY)
+    try { rmSync(codexBackupFile(path), { force: true }) } catch { /* best-effort */ }
+    return false
+  }
+  writeCodexConfigFile(path, result)
   lastCodexBackup = null
   await storageDelete(orca, CODEX_CONFIG_BACKUP_KEY)
+  try { rmSync(codexBackupFile(path), { force: true }) } catch { /* best-effort */ }
+  codexConfigLog(
+    'info',
+    managed
+      ? `codex config: removed the managed provider and profile from ${path}`
+      : `codex config: restored the original provider settings in ${path}`
+  )
   return true
 }
 
@@ -684,7 +774,7 @@ export async function applyGlobalAgentConfig(orca, current, { codex = true, open
         catalogPath: catalog.path,
         model: catalog.model,
         reasoningEffort: profile?.reasoningEffort
-      }).catch(() => {})
+      }).catch(reportCodexConfigFailure('publish'))
     }
   }
   if (opencode) {
@@ -697,8 +787,18 @@ export async function applyGlobalAgentConfig(orca, current, { codex = true, open
 }
 
 export async function restoreGlobalAgentConfig(orca, { codex = true, opencode = true } = {}) {
-  if (codex) await restoreCodexGlobal(orca).catch(() => {})
-  if (opencode && restoreOpenCodeUserConfig()) reloadOpenCodeConfig()
+  const removed = { codex: false, opencode: false }
+  if (codex) {
+    removed.codex = await restoreCodexGlobal(orca).catch((error) => {
+      reportCodexConfigFailure('remove')(error)
+      return false
+    })
+  }
+  if (opencode) {
+    removed.opencode = restoreOpenCodeUserConfig()
+    if (removed.opencode) reloadOpenCodeConfig()
+  }
+  return removed
 }
 
 // Orca's structured agent sessions (the Agents tab) read each agent's own
@@ -745,16 +845,6 @@ function profilePublishesGlobally(profile) {
   return profile.scope !== 'router-only'
 }
 
-function codexGlobalActive(current = config) {
-  if (!settings.enabled || sidecar?.status().running !== true) return false
-  return settings.routeOutsideOrca || codexProfileRouted(current)
-}
-
-function openCodeGlobalActive(current = config) {
-  if (!settings.enabled || sidecar?.status().running !== true) return false
-  return settings.routeOutsideOrca || openCodeProfileRouted(current)
-}
-
 // Every other agent that reads its provider from its own config file is also
 // opt-in: only a stored profile with `enabled: true` publishes the router
 // catalog to Gemini, Qwen, Crush, Droid and the rest.
@@ -771,17 +861,18 @@ function enabledAgentIds(current = config) {
   return ids
 }
 
-function otherAgentGlobalActive(current = config) {
-  if (!settings.enabled || sidecar?.status().running !== true) return false
-  return enabledAgentIds(current).size > 0
-}
-
 async function syncGlobalAgentConfig(orca, current) {
   if (!orca) return false
-  const codex = codexGlobalActive(current)
-  const opencode = openCodeGlobalActive(current)
-  const others = otherAgentGlobalActive(current)
-  if (!codex) await restoreCodexGlobal(orca).catch(() => {})
+  // `globalPublishFlags` answers what the switches ask for; a block on disk
+  // points agents at this worker, so publishing also needs a live gateway.
+  // Without this, a stop or a start that failed was undone by the next config
+  // save or settings refresh.
+  const live = sidecar?.status().running === true
+  const wanted = globalPublishFlags(current)
+  const codex = live && wanted.codex
+  const opencode = live && wanted.opencode
+  const others = live && wanted.others
+  if (!codex) await restoreCodexGlobal(orca).catch(reportCodexConfigFailure('remove'))
   if (!opencode) restoreOpenCodeUserConfig()
   if (!codex && !opencode && !others) {
     restoreAgentConfigs()
@@ -1174,8 +1265,10 @@ export function normalizeUsageFetchInput(value, previous) {
   return { enabled: value.enabled !== false, connectors }
 }
 
-// Which global publishers are on right now: Codex and the OpenCode user
+// Which global publishers the switches ask for: Codex and the OpenCode user
 // config, plus every other agent whose "Write global config" switch is on.
+// This is intent only; `syncGlobalAgentConfig` publishes it while the gateway
+// is running and withdraws it otherwise.
 export function globalPublishFlags(current = config, state = settings) {
   const on = state?.enabled === true
   const outside = state?.routeOutsideOrca === true
@@ -1210,7 +1303,7 @@ async function refreshSettings(orca) {
   // covers every other agent that writes its own global config.
   const now = globalPublishFlags()
   if (was.codex !== now.codex || was.opencode !== now.opencode || was.others !== now.others) {
-    await syncGlobalAgentConfig(orca, config).catch(() => {})
+    await syncGlobalAgentConfig(orca, config).catch(reportCodexConfigFailure('sync'))
   }
 }
 
@@ -1252,8 +1345,16 @@ async function ensureRunning(orca) {
     await syncGlobalAgentConfig(orca, config)
   } catch (error) {
     diagnosticsLog('error', `sidecar failed to start: ${error?.message ?? error}`)
-    // The sidecar is down, so the global writes must not be left behind.
-    await syncGlobalAgentConfig(orca, config).catch(() => {})
+    // The gateway never came up, so the global writes must not be left behind.
+    // Taking the restore path directly keeps this from depending on `running`.
+    const restored = await restoreGlobalAgentConfig(orca).catch(reportCodexConfigFailure('remove'))
+    restoreAgentConfigs()
+    codexConfigLog(
+      'error',
+      `codex config: gateway failed to start, ` +
+      `${restored?.codex ? 'removed the managed Codex profile' : 'no managed Codex profile removed'}: ` +
+      `${error?.message ?? error}`
+    )
     await hostCall(orca, 'notifications.show', {
       title: 'Orca LLM Router',
       body: `Sidecar failed to start: ${error?.message ?? error}`
@@ -1265,8 +1366,10 @@ async function stopSidecar(orca) {
   await sidecar?.stop?.().catch(() => {})
   diagnosticsLog('info', 'gateway stopped')
   boundAddress = null
-  // The sidecar is stopped now, so this always takes the restore path.
-  await syncGlobalAgentConfig(orca, config)
+  // Stopping is explicit: nothing may keep pointing at a closed port, so take
+  // the restore path directly instead of inferring it from the stopped sidecar.
+  await restoreGlobalAgentConfig(orca).catch(reportCodexConfigFailure('remove'))
+  restoreAgentConfigs()
   await announce(orca, false, settings.port)
 }
 
@@ -1474,7 +1577,7 @@ export default async function activate(orca) {
   // A previous run or an older version may have left the global Codex block
   // or OpenCode provider behind. With the opt-in off this clears them; with it
   // on the current provider/catalog is (re)published.
-  await syncGlobalAgentConfig(orca, config).catch(() => {})
+  await syncGlobalAgentConfig(orca, config).catch(reportCodexConfigFailure('sync'))
   refreshModelsDev(orca)
 
   // --- panel requests ---
@@ -2512,7 +2615,7 @@ function refreshModelsDev(orca) {
   void syncModelsDevWindows(orca)
     .then(async (changed) => {
       if (!changed) return
-      await syncGlobalAgentConfig(orca, config).catch(() => {})
+      await syncGlobalAgentConfig(orca, config).catch(reportCodexConfigFailure('sync'))
     })
     .catch(() => {})
 }

@@ -5143,7 +5143,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     start(host = '127.0.0.1', port = 18080) {
       return new Promise((resolve, reject) => {
         if (server) return resolve(bound)
-        server = createServer((req, res) => {
+        const next = createServer((req, res) => {
           // One diagnostics context per request: the model and route are filled
           // in once routing resolves, so a stall reported 30 s later can still
           // name the request that caused it.
@@ -5153,11 +5153,31 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
             res.end(JSON.stringify({ error: { message: String(error?.message ?? error) } }))
           })
         })
-        server.once('error', reject)
-        server.listen(port, host, () => {
-          bound = { host, port: server.address().port }
-          resolve(bound)
+        server = next
+        next.once('error', (error) => {
+          // A failed listen must not leave the half-started server in place, or
+          // the next start resolves with no address and the gateway never
+          // comes up until the worker is reloaded.
+          if (!next.listening && server === next) {
+            server = null
+            bound = null
+          }
+          reject(error)
         })
+        try {
+          next.listen(port, host, () => {
+            bound = { host, port: next.address().port }
+            resolve(bound)
+          })
+        } catch (error) {
+          // A bad port or host throws synchronously instead of emitting
+          // 'error'; clear the server too so a later start can try again.
+          if (server === next) {
+            server = null
+            bound = null
+          }
+          reject(error)
+        }
       })
     },
     async stop() {
