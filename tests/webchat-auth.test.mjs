@@ -1,5 +1,8 @@
 // Tests for the CDP auth capture logic (fake CDP client — no real browser).
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import {
@@ -163,23 +166,25 @@ test('captureAuth with close:false keeps the connection open across polls', asyn
   assert.equal(second.auth.cookie, 'cna=1')
 })
 
-test('desktopEnv restores the desktop session variables for a display-less worker', () => {
+test('desktopEnv fills the session variables from XDG_RUNTIME_DIR when the worker has no display', () => {
   const saved = {}
   const keys = ['DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']
   for (const key of keys) {
     saved[key] = process.env[key]
     delete process.env[key]
   }
+  const runtime = mkdtempSync(join(tmpdir(), 'orca-desktop-env-'))
   try {
+    writeFileSync(join(runtime, 'bus'), '')
+    writeFileSync(join(runtime, 'wayland-0'), '')
+    process.env.XDG_RUNTIME_DIR = runtime
     const env = desktopEnv()
-    const uid = typeof process.getuid === 'function' ? process.getuid() : null
-    if (uid != null) {
-      assert.equal(env.XDG_RUNTIME_DIR, `/run/user/${uid}`)
-      assert.equal(env.DBUS_SESSION_BUS_ADDRESS, `unix:path=/run/user/${uid}/bus`)
-      assert.equal(env.WAYLAND_DISPLAY, 'wayland-0')
-    }
+    assert.equal(env.XDG_RUNTIME_DIR, runtime)
+    assert.equal(env.DBUS_SESSION_BUS_ADDRESS, `unix:path=${runtime}/bus`)
+    assert.equal(env.WAYLAND_DISPLAY, 'wayland-0')
     assert.ok(env.PATH, 'the rest of the environment is preserved')
   } finally {
+    rmSync(runtime, { recursive: true, force: true })
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
