@@ -715,7 +715,9 @@ export function normalizeConfig(input) {
     timeoutMs: Number(source.timeoutMs ?? 600000),
     streamFirstByteTimeoutMs: (() => {
       const value = Number(source.streamFirstByteTimeoutMs ?? DEFAULT_CONFIG.streamFirstByteTimeoutMs)
-      return Number.isFinite(value) && value > 0 ? value : DEFAULT_CONFIG.streamFirstByteTimeoutMs
+      if (!Number.isFinite(value) || value <= 0) return DEFAULT_CONFIG.streamFirstByteTimeoutMs
+      // Node timers overflow above 2^31-1 ms and fire immediately.
+      return Math.min(value, 2_147_483_647)
     })(),
     retries: Number(source.retries ?? 2),
     baseDelayMs: Number(source.baseDelayMs ?? 200),
@@ -4099,6 +4101,11 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
           if (responseProtocol === 'gemini') delete translated.stream
           else translated.stream = false
         }
+        // The streaming translation aggregates usage from the final chunk; an
+        // OpenAI-compatible provider only sends that chunk when asked.
+        if (incrementalTranslation && responseProtocol === 'openai') {
+          translated.stream_options = { ...(translated.stream_options ?? {}), include_usage: true }
+        }
         payload = JSON.stringify(translated)
         bufferForStream = wantsStream && clientProtocol !== 'gemini'
       } else {
@@ -4729,14 +4736,14 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
             ...(cacheStatus ? { 'x-router-cache': cacheStatus } : {})
           }
           const capture = cachePlan && cacheStatus === 'miss' ? createResponseCapture(res, 1_048_576) : null
-          await streamResponse(upstreamRes, responseProtocol, clientProtocol, capture ? capture.res : res, forwardedModel, bufferForStream, target.provider, key, entry, { config, routingHeaders, chatRequest, wantsStream: forwarded.wantsStream })
+          const streamOk = await streamResponse(upstreamRes, responseProtocol, clientProtocol, capture ? capture.res : res, forwardedModel, bufferForStream, target.provider, key, entry, { config, routingHeaders, chatRequest, wantsStream: forwarded.wantsStream })
           // Error records wait for the body so the durable line can name the
           // provider's own error code and limit headers.
           emitRecord(entry)
           // A credential that just served a request is usable, whatever earlier
           // verdict a provider gave it: success outranks a stale block.
           if (status < 400 && key) clearKeyBlock(keyIdentity(key))
-          if (capture && status < 400) {
+          if (capture && status < 400 && streamOk !== false) {
             const captured = capture.result()
             if (captured) {
               responseCache.set({
@@ -5112,6 +5119,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
         if (firstTimer) clearTimeout(firstTimer)
         clearInterval(pingTimer)
       }
+      if (!failure && translator.failed) failure = translator.failure || 'upstream stream failed'
       if (captured) noteBody(captured)
       if (failure) entry.error = failure
       if (upstreamRes.status < 400) {
@@ -5119,7 +5127,8 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
         if (tokens) applyUsage(entry, tokens, computeCost(pricing, tokens, provider, model))
         recordKeyUsage(key, tokens ? tokens.input + tokens.output || null : null, 0)
       }
-      return
+      // A stream that ended in an error event is not a cacheable answer.
+      return !failure
     }
 
     res.writeHead(upstreamRes.status, withUpstreamStatusHeaders({ 'content-type': upstreamRes.headers.get('content-type') ?? 'application/json', 'cache-control': 'no-cache', connection: 'keep-alive' }))

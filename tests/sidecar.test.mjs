@@ -1952,6 +1952,9 @@ test('streams a cross-protocol Anthropic response before the upstream ends', asy
     assert.ok(frames.some((frame) => frame.type === 'message_delta' && frame.delta?.stop_reason === 'end_turn'))
     assert.ok(frames.some((frame) => frame.type === 'message_stop'))
     assert.equal(forwarded.stream, true, 'the upstream request streamed')
+    // OpenAI-compatible providers only send the final usage chunk on request;
+    // without it the translator would never see token counts.
+    assert.equal(forwarded.stream_options?.include_usage, true)
     assert.equal(forwarded.model, 'deepseek-chat')
     // Usage is aggregated from the stream and applied once it ends.
     assert.deepEqual(sidecar.logs[0].tokens, { input: 5, output: 2, cache: 0 })
@@ -2050,6 +2053,127 @@ test('translates chat-completions reasoning and tool calls into Anthropic blocks
   const partials = frames.filter((item) => item.delta?.type === 'input_json_delta').map((item) => item.delta.partial_json).join('')
   assert.equal(partials, '{"a":1}')
   assert.equal(frames.find((item) => item.type === 'message_delta').delta.stop_reason, 'tool_use')
+})
+
+test('a failed cross-protocol stream is not stored in the response cache', async () => {
+  const config = pooledConfig([{ id: 'k', secretKey: 'deepseek-key-1', enabled: true }])
+  config.responseCache = normalizeResponseCache({ enabled: true, mode: 'exact', ttlMs: 60_000, maxEntries: 10 })
+  config.streamFirstByteTimeoutMs = 120
+  let calls = 0
+  await withSidecar(
+    config,
+    async () => {
+      calls++
+      return new Response(new ReadableStream({ pull() {} }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    },
+    async (base, sidecar) => {
+      const body = { model: 'deepseek/deepseek-chat', max_tokens: 8, stream: true, messages: [{ role: 'user', content: 'do not cache an error' }] }
+      for (let round = 1; round <= 2; round++) {
+        const res = await fetch(`${base}/v1/messages`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body)
+        })
+        assert.equal(res.status, 200)
+        assert.match(await res.text(), /event: error/)
+        assert.notEqual(res.headers.get('x-router-cache'), 'hit', `round ${round} was served from the cache`)
+      }
+      assert.equal(calls, 2, 'the upstream was called for both requests')
+      assert.equal(sidecar.stats.cacheHits, 0)
+      assert.match(sidecar.logs[0].error ?? '', /no stream event within 120 ms/)
+    },
+    { 'deepseek-key-1': 'secret' }
+  )
+})
+
+test('streamFirstByteTimeoutMs is clamped to the node timer range', () => {
+  assert.equal(normalizeConfig({ streamFirstByteTimeoutMs: 1e12 }).streamFirstByteTimeoutMs, 2_147_483_647)
+  assert.equal(normalizeConfig({ streamFirstByteTimeoutMs: 0 }).streamFirstByteTimeoutMs, DEFAULT_CONFIG.streamFirstByteTimeoutMs)
+})
+
+test('translator serializes parallel tool calls into non-overlapping blocks', () => {
+  const translator = createAnthropicSseTranslator({ model: 'm', upstreamProtocol: 'openai' })
+  const frame = (payload) => `data: ${JSON.stringify(payload)}\n\n`
+  let body = translator.start()
+  body += translator.push(frame({ choices: [{ index: 0, delta: { tool_calls: [
+    { index: 0, id: 'call_a', function: { name: 'alpha', arguments: '{"a"' } },
+    { index: 1, id: 'call_b', function: { name: 'beta', arguments: '{"b"' } }
+  ] } }] })).text
+  body += translator.push(frame({ choices: [{ index: 0, delta: { tool_calls: [
+    { index: 0, function: { arguments: ':1}' } },
+    { index: 1, function: { arguments: ':2}' } }
+  ] }, finish_reason: 'tool_calls' }] })).text
+  body += translator.finish()
+  const frames = parseSseFrames(body)
+  // Anthropic clients read one content block at a time.
+  let open = null
+  for (const item of frames) {
+    if (item.type === 'content_block_start') {
+      assert.equal(open, null, `block ${item.index} started while ${open} was still open`)
+      open = item.index
+    } else if (item.type === 'content_block_stop') {
+      assert.equal(item.index, open)
+      open = null
+    }
+  }
+  assert.equal(open, null)
+  const starts = frames.filter((item) => item.type === 'content_block_start')
+  assert.deepEqual(starts.map((item) => item.content_block.name), ['alpha', 'beta'])
+  const args = Object.fromEntries(starts.map((block) => [
+    block.index,
+    frames
+      .filter((item) => item.type === 'content_block_delta' && item.index === block.index)
+      .map((item) => item.delta.partial_json)
+      .join('')
+  ]))
+  assert.deepEqual(args, { [starts[0].index]: '{"a":1}', [starts[1].index]: '{"b":2}' })
+})
+
+test('translator keeps text after a tool in its own block and drains a trailing line', () => {
+  const translator = createAnthropicSseTranslator({ model: 'm', upstreamProtocol: 'openai' })
+  const frame = (payload) => `data: ${JSON.stringify(payload)}\n\n`
+  let body = translator.start()
+  body += translator.push(frame({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'shell', arguments: '{}' } }] } }] })).text
+  body += translator.push(frame({ choices: [{ index: 0, delta: { content: 'after' } }] })).text
+  // The final event arrives without a trailing newline.
+  body += translator.push(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'length' }] })}`).text
+  body += translator.finish()
+  const frames = parseSseFrames(body)
+  const blockEvents = frames.filter((item) => item.type.startsWith('content_block_')).map((item) => item.type)
+  assert.deepEqual(blockEvents, [
+    'content_block_start', 'content_block_delta', 'content_block_stop',
+    'content_block_start', 'content_block_delta', 'content_block_stop'
+  ])
+  assert.equal(frames.find((item) => item.type === 'content_block_start' && item.content_block.type === 'text').index, 1)
+  assert.equal(frames.find((item) => item.type === 'message_delta').delta.stop_reason, 'max_tokens')
+})
+
+test('translator reports an error payload carried inside an HTTP 200 chat stream', () => {
+  const translator = createAnthropicSseTranslator({ model: 'm', upstreamProtocol: 'openai' })
+  let body = translator.start()
+  body += translator.push(`data: ${JSON.stringify({ error: { message: 'quota exhausted' } })}\n\n`).text
+  body += translator.finish()
+  const frames = parseSseFrames(body)
+  assert.equal(frames.at(-1).type, 'error')
+  assert.match(frames.at(-1).error.message, /quota exhausted/)
+  assert.equal(frames.some((item) => item.type === 'message_stop'), false)
+  assert.equal(translator.failed, true)
+})
+
+test('translator matches a Responses function call that only carries call_id', () => {
+  const translator = createAnthropicSseTranslator({ model: 'm', upstreamProtocol: 'responses' })
+  const frame = (type, payload) => `event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`
+  let body = translator.start()
+  body += translator.push(frame('response.output_item.added', { output_index: 1, item: { call_id: 'call_1', type: 'function_call', name: 'shell', arguments: '' } })).text
+  body += translator.push(frame('response.function_call_arguments.delta', { output_index: 1, delta: '{"cmd":"ls"}' })).text
+  body += translator.push(frame('response.completed', { response: { status: 'completed' } })).text
+  body += translator.finish()
+  const frames = parseSseFrames(body)
+  const start = frames.find((item) => item.type === 'content_block_start' && item.content_block?.type === 'tool_use')
+  assert.equal(start.content_block.id, 'call_1')
+  assert.equal(start.content_block.name, 'shell')
+  const partial = frames.filter((item) => item.delta?.type === 'input_json_delta').map((item) => item.delta.partial_json).join('')
+  assert.equal(partial, '{"cmd":"ls"}')
 })
 
 test('conditional rules rewrite the model before forwarding', async () => {

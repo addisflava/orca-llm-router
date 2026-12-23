@@ -45,8 +45,9 @@ export function createAnthropicSseTranslator({ model = '', upstreamProtocol = 'o
   const out = []
   let pending = ''
   let nextIndex = 0
-  let textIndex = null
-  let thinkingIndex = null
+  // Anthropic streams one content block at a time: track the open block so a
+  // new block always starts only after the previous one has stopped.
+  let openBlock = null
   let sawText = false
   // Tool blocks are keyed by their upstream identity (chat index or Responses
   // item id); each becomes its own Anthropic content block.
@@ -92,34 +93,34 @@ export function createAnthropicSseTranslator({ model = '', upstreamProtocol = 'o
     }))
   }
 
-  const closeText = () => {
-    if (textIndex == null) return
-    out.push(sse('content_block_stop', { type: 'content_block_stop', index: textIndex }))
-    textIndex = null
+  const closeOpenBlock = () => {
+    if (!openBlock) return
+    const block = openBlock
+    openBlock = null
+    if (block.kind === 'tool') block.tool.closed = true
+    out.push(sse('content_block_stop', { type: 'content_block_stop', index: block.index }))
   }
 
-  const closeThinking = () => {
-    if (thinkingIndex == null) return
-    out.push(sse('content_block_stop', { type: 'content_block_stop', index: thinkingIndex }))
-    thinkingIndex = null
+  const startBlock = (kind, contentBlock, tool = null) => {
+    closeOpenBlock()
+    const index = nextIndex++
+    out.push(sse('content_block_start', { type: 'content_block_start', index, content_block: contentBlock }))
+    openBlock = { kind, index, tool }
+    if (tool) {
+      tool.index = index
+      tool.opened = true
+    }
+    return index
   }
 
   const pushText = (delta) => {
     if (!delta) return
     sawText = true
     ensureStart()
-    if (textIndex == null) {
-      closeThinking()
-      textIndex = nextIndex++
-      out.push(sse('content_block_start', {
-        type: 'content_block_start',
-        index: textIndex,
-        content_block: { type: 'text', text: '' }
-      }))
-    }
+    const index = openBlock?.kind === 'text' ? openBlock.index : startBlock('text', { type: 'text', text: '' })
     out.push(sse('content_block_delta', {
       type: 'content_block_delta',
-      index: textIndex,
+      index,
       delta: { type: 'text_delta', text: delta }
     }))
   }
@@ -127,18 +128,10 @@ export function createAnthropicSseTranslator({ model = '', upstreamProtocol = 'o
   const pushThinking = (delta) => {
     if (!delta) return
     ensureStart()
-    if (thinkingIndex == null) {
-      closeText()
-      thinkingIndex = nextIndex++
-      out.push(sse('content_block_start', {
-        type: 'content_block_start',
-        index: thinkingIndex,
-        content_block: { type: 'thinking', thinking: '' }
-      }))
-    }
+    const index = openBlock?.kind === 'thinking' ? openBlock.index : startBlock('thinking', { type: 'thinking', thinking: '' })
     out.push(sse('content_block_delta', {
       type: 'content_block_delta',
-      index: thinkingIndex,
+      index,
       delta: { type: 'thinking_delta', thinking: delta }
     }))
   }
@@ -146,7 +139,7 @@ export function createAnthropicSseTranslator({ model = '', upstreamProtocol = 'o
   const toolFor = (key, seed = {}) => {
     let tool = tools.get(key)
     if (!tool) {
-      tool = { index: nextIndex++, id: '', name: '', args: '', input: '', custom: false, opened: false, closed: false, streamed: false }
+      tool = { index: null, id: '', name: '', args: '', pending: '', input: '', custom: false, opened: false, closed: false, streamed: false }
       tools.set(key, tool)
     }
     if (seed.id && !tool.id) tool.id = seed.id
@@ -155,53 +148,50 @@ export function createAnthropicSseTranslator({ model = '', upstreamProtocol = 'o
     return tool
   }
 
-  const openTool = (tool) => {
-    if (tool.opened || !tool.name) return
-    ensureStart()
-    closeText()
-    closeThinking()
-    tool.opened = true
-    out.push(sse('content_block_start', {
-      type: 'content_block_start',
+  // An Anthropic stream carries one content block at a time, while a
+  // chat-completions stream may interleave the arguments of several parallel
+  // tool calls. Only the tool whose block is open streams; the others buffer
+  // in `pending` and are written one block at a time when the stream ends.
+  const flushTool = (tool) => {
+    if (!tool.pending || openBlock?.tool !== tool) return
+    out.push(sse('content_block_delta', {
+      type: 'content_block_delta',
       index: tool.index,
-      content_block: {
-        type: 'tool_use',
-        id: tool.id || `toolu_router_${Math.random().toString(36).slice(2, 12)}`,
-        name: tool.name,
-        input: {}
-      }
+      delta: { type: 'input_json_delta', partial_json: tool.pending }
     }))
-    // Arguments can arrive before the name in a chat-completions stream; flush
-    // whatever was buffered once the block exists.
-    if (tool.args) {
-      out.push(sse('content_block_delta', {
-        type: 'content_block_delta',
-        index: tool.index,
-        delta: { type: 'input_json_delta', partial_json: tool.args }
-      }))
-      tool.streamed = true
-    }
+    tool.pending = ''
+    tool.streamed = true
+  }
+
+  const openTool = (tool) => {
+    if (openBlock?.tool === tool) return true
+    if (openBlock?.kind === 'tool') return false
+    if (tool.closed || !tool.name) return false
+    ensureStart()
+    startBlock('tool', {
+      type: 'tool_use',
+      id: tool.id || `toolu_router_${Math.random().toString(36).slice(2, 12)}`,
+      name: tool.name,
+      input: {}
+    }, tool)
+    flushTool(tool)
+    return true
   }
 
   const pushToolArgs = (tool, delta) => {
     if (!delta) return
     tool.args += delta
-    if (!tool.opened) {
-      openTool(tool)
+    if (openBlock?.tool === tool) {
+      out.push(sse('content_block_delta', {
+        type: 'content_block_delta',
+        index: tool.index,
+        delta: { type: 'input_json_delta', partial_json: delta }
+      }))
+      tool.streamed = true
       return
     }
-    out.push(sse('content_block_delta', {
-      type: 'content_block_delta',
-      index: tool.index,
-      delta: { type: 'input_json_delta', partial_json: delta }
-    }))
-    tool.streamed = true
-  }
-
-  const closeTool = (tool) => {
-    if (!tool.opened || tool.closed) return
-    tool.closed = true
-    out.push(sse('content_block_stop', { type: 'content_block_stop', index: tool.index }))
+    tool.pending += delta
+    openTool(tool)
   }
 
   // Responses `custom_tool_call` carries freeform input rather than JSON. The
@@ -210,16 +200,10 @@ export function createAnthropicSseTranslator({ model = '', upstreamProtocol = 'o
   const finishCustomTool = (tool) => {
     if (!tool.name) return
     if (!tool.args) tool.args = JSON.stringify({ input: tool.input })
-    openTool(tool)
-    if (!tool.streamed) {
-      out.push(sse('content_block_delta', {
-        type: 'content_block_delta',
-        index: tool.index,
-        delta: { type: 'input_json_delta', partial_json: tool.args }
-      }))
-      tool.streamed = true
-    }
-    closeTool(tool)
+    if (!tool.streamed) tool.pending = tool.args
+    if (!openTool(tool)) return
+    flushTool(tool)
+    closeOpenBlock()
   }
 
   const noteUsage = (raw) => {
@@ -245,16 +229,17 @@ export function createAnthropicSseTranslator({ model = '', upstreamProtocol = 'o
 
   const settleResponseOutput = (response) => {
     let sawTool = false
-    for (const item of response?.output ?? []) {
+    const output = Array.isArray(response?.output) ? response.output : []
+    for (const [outputIndex, item] of output.entries()) {
       if (!item || typeof item !== 'object') continue
       if (item.type === 'function_call') {
         sawTool = true
-        const tool = toolFor(item.id ?? item.call_id ?? 'fn', { id: item.call_id ?? item.id, name: item.name })
+        const tool = toolFor(item.id ?? outputIndex, { id: item.call_id ?? item.id, name: item.name })
         if (!tool.args && typeof item.arguments === 'string' && item.arguments) pushToolArgs(tool, item.arguments)
         openTool(tool)
       } else if (item.type === 'custom_tool_call') {
         sawTool = true
-        const tool = toolFor(item.id ?? item.call_id ?? 'custom', { id: item.call_id ?? item.id, name: item.name, custom: true })
+        const tool = toolFor(item.id ?? outputIndex, { id: item.call_id ?? item.id, name: item.name, custom: true })
         if (item.input != null) tool.input = String(item.input)
         finishCustomTool(tool)
       } else if (item.type === 'message' && !sawText) {
@@ -266,6 +251,10 @@ export function createAnthropicSseTranslator({ model = '', upstreamProtocol = 'o
   }
 
   const handleChat = (event) => {
+    if (event.error) {
+      failure ??= typeof event.error === 'string' ? event.error : (event.error.message ?? 'upstream stream error')
+      return
+    }
     if (Array.isArray(event.choices)) {
       for (const choice of event.choices) {
         const delta = choice?.delta ?? choice?.message ?? {}
@@ -301,9 +290,9 @@ export function createAnthropicSseTranslator({ model = '', upstreamProtocol = 'o
       case 'response.output_item.added': {
         const item = event.item ?? {}
         if (item.type === 'function_call') {
-          openTool(toolFor(item.id ?? item.call_id ?? event.output_index ?? 0, { id: item.call_id ?? item.id, name: item.name }))
+          openTool(toolFor(item.id ?? event.output_index ?? 0, { id: item.call_id ?? item.id, name: item.name }))
         } else if (item.type === 'custom_tool_call') {
-          const tool = toolFor(item.id ?? item.call_id ?? event.output_index ?? 0, { id: item.call_id ?? item.id, name: item.name, custom: true })
+          const tool = toolFor(item.id ?? event.output_index ?? 0, { id: item.call_id ?? item.id, name: item.name, custom: true })
           if (typeof item.input === 'string' && item.input) tool.input = item.input
           openTool(tool)
         }
@@ -340,11 +329,11 @@ export function createAnthropicSseTranslator({ model = '', upstreamProtocol = 'o
       case 'response.output_item.done': {
         const item = event.item ?? {}
         if (item.type === 'function_call') {
-          const tool = toolFor(item.id ?? item.call_id ?? event.output_index ?? 0, { id: item.call_id ?? item.id, name: item.name })
+          const tool = toolFor(item.id ?? event.output_index ?? 0, { id: item.call_id ?? item.id, name: item.name })
           if (!tool.args && typeof item.arguments === 'string' && item.arguments) pushToolArgs(tool, item.arguments)
           openTool(tool)
         } else if (item.type === 'custom_tool_call') {
-          const tool = toolFor(item.id ?? item.call_id ?? event.output_index ?? 0, { id: item.call_id ?? item.id, name: item.name, custom: true })
+          const tool = toolFor(item.id ?? event.output_index ?? 0, { id: item.call_id ?? item.id, name: item.name, custom: true })
           if (item.input != null) tool.input = String(item.input)
           finishCustomTool(tool)
         }
@@ -372,6 +361,26 @@ export function createAnthropicSseTranslator({ model = '', upstreamProtocol = 'o
     }
   }
 
+  const consumeLine = (line) => {
+    if (line.endsWith('\r')) line = line.slice(0, -1)
+    if (!line.startsWith('data:')) return 0
+    const payload = line.slice(5).trim()
+    if (!payload || payload === '[DONE]') return 0
+    let event = null
+    try { event = JSON.parse(payload) } catch { return 0 }
+    if (upstreamProtocol === 'responses') handleResponses(event)
+    else handleChat(event)
+    return 1
+  }
+
+  // A final SSE line without a trailing newline is still a complete event.
+  const drainPending = () => {
+    if (!pending) return 0
+    const line = pending
+    pending = ''
+    return consumeLine(line)
+  }
+
   return {
     /** First frame (message_start); emit it as soon as response headers are sent. */
     start() {
@@ -390,17 +399,9 @@ export function createAnthropicSseTranslator({ model = '', upstreamProtocol = 'o
       for (;;) {
         const index = pending.indexOf('\n')
         if (index < 0) break
-        let line = pending.slice(0, index)
+        const line = pending.slice(0, index)
         pending = pending.slice(index + 1)
-        if (line.endsWith('\r')) line = line.slice(0, -1)
-        if (!line.startsWith('data:')) continue
-        const payload = line.slice(5).trim()
-        if (!payload || payload === '[DONE]') continue
-        let event = null
-        try { event = JSON.parse(payload) } catch { continue }
-        events++
-        if (upstreamProtocol === 'responses') handleResponses(event)
-        else handleChat(event)
+        events += consumeLine(line)
       }
       return { text: take(), events }
     },
@@ -408,18 +409,26 @@ export function createAnthropicSseTranslator({ model = '', upstreamProtocol = 'o
     finish() {
       if (finished) return ''
       finished = true
+      drainPending()
       ensureStart()
-      closeText()
-      closeThinking()
+      // Close the block that is still open. An unfinished custom tool still has
+      // its whole JSON in `args`, so write that out before stopping the block.
+      if (openBlock?.kind === 'tool' && openBlock.tool.custom && !openBlock.tool.streamed) {
+        const tool = openBlock.tool
+        if (!tool.args) tool.args = JSON.stringify({ input: tool.input })
+        tool.pending = tool.args
+        flushTool(tool)
+      }
+      closeOpenBlock()
       let sawTool = false
       for (const tool of tools.values()) {
         if (tool.name) sawTool = true
+        if (tool.closed) continue
         if (tool.custom) {
           finishCustomTool(tool)
           continue
         }
-        if (!tool.opened && tool.args) openTool(tool)
-        closeTool(tool)
+        if (openTool(tool)) closeOpenBlock()
       }
       if (failure) {
         out.push(sse('error', { type: 'error', error: { type: 'api_error', message: failure } }))
