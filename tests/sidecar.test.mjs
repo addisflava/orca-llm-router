@@ -1133,6 +1133,30 @@ test('restoreCodexGlobal does not create an empty config.toml for a stale record
   }
 })
 
+test('a pre-existing managed block records an empty .orca-backup so a cleared store can restore', async () => {
+  const first = codexGlobalHarness()
+  try {
+    writeFileSync(first.path, buildCodexManagedConfig('', first.options))
+    await applyCodexGlobal(first.orca, first.options)
+    // No record of what the person had before our block: the fallback record
+    // says so, and the sidecar says there is nothing of theirs to put back.
+    assert.equal(first.store.get('router.codexConfigBackup').fallback, true)
+    assert.equal(readFileSync(`${first.path}.orca-backup`, 'utf8'), '')
+  } finally {
+    first.cleanup()
+  }
+  const second = codexGlobalHarness()
+  try {
+    writeFileSync(second.path, buildCodexManagedConfig('', second.options))
+    writeFileSync(`${second.path}.orca-backup`, '')
+    assert.equal(await restoreCodexGlobal(second.orca), true)
+    assert.doesNotMatch(readFileSync(second.path, 'utf8'), /orca-router/)
+    assert.equal(existsSync(`${second.path}.orca-backup`), false)
+  } finally {
+    second.cleanup()
+  }
+})
+
 test('normalizeResponsesCustomTools turns grammar tools into text for third-party providers', () => {
   const body = {
     model: 'm',

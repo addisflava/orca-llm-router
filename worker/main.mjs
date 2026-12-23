@@ -671,6 +671,14 @@ export async function applyCodexGlobal(orca, options) {
   } else if (!backup || backup.path !== path) {
     // Marker present without a usable backup (for example storage was cleared):
     // restore what we can by stripping our own block.
+    // Keep an empty sidecar too: it records that our block holds no values of
+    // the person's, so a second cleared store can still withdraw the block.
+    if (!existsSync(codexBackupFile(path))) {
+      try {
+        mkdirSync(dirname(path), { recursive: true })
+        writeFileSync(codexBackupFile(path), '')
+      } catch { /* backup is best-effort */ }
+    }
     const fallback = {
       path,
       keys: {},
@@ -725,7 +733,7 @@ export async function restoreCodexGlobal(orca) {
     if (backup.providerTable) next = `${next ? `${next}\n\n` : ''}${backup.providerTable}`
   }
   const result = next ? `${next}\n` : ''
-  if (!managed && next === current.replace(/\n+$/, '')) {
+  if (!managed && next === current.replace(/^\n+/, '').replace(/\n+$/, '')) {
     // Our block is already gone and the backup has nothing left to put back:
     // drop the stale record without rewriting the file, and never create an
     // empty config.toml when the file is missing.
