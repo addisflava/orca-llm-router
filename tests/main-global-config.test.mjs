@@ -130,12 +130,14 @@ test('applyGlobalAgentConfig publishes both global configs and restore undoes bo
   assert.equal(written.providers['orca-router'].settings.baseURL, 'http://127.0.0.1:18080/v1')
   assert.deepEqual(written.mcp, original.mcp)
   assert.ok(store.has('router.codexConfigBackup'))
+  assert.equal(readFileSync(`${codexFile}.orca-backup`, 'utf8'), originalCodex)
 
   await restoreGlobalAgentConfig(orca)
   assert.doesNotMatch(readFileSync(codexFile, 'utf8'), /orca-router/)
   assert.match(readFileSync(codexFile, 'utf8'), /^model = "gpt-5\.5"$/m)
   assert.deepEqual(JSON.parse(readFileSync(opencodeFile, 'utf8')), original)
   assert.equal(existsSync(`${opencodeFile}.orca-backup`), false)
+  assert.equal(existsSync(`${codexFile}.orca-backup`), false)
   assert.equal(store.has('router.codexConfigBackup'), false)
 })
 

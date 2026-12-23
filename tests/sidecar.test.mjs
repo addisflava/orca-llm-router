@@ -2,7 +2,7 @@
 // Run: node --test tests/
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
@@ -1043,11 +1043,12 @@ test('restoreCodexGlobal leaves a managed block alone when no backup is availabl
   }
 })
 
-test('a fallback record is not a backup: the managed block stays', async () => {
+test('a fallback record lets restore withdraw the managed block instead of leaving it stale', async () => {
   const harness = codexGlobalHarness()
   try {
-    // applyCodexGlobal writes this when it finds a block but could not read what
-    // the person had before it, so the file holds the only copy of those keys.
+    // applyCodexGlobal writes this when it finds our block but could not read
+    // what the person had before it. Older versions left such a record behind
+    // forever, so the block kept pointing at a closed gateway.
     harness.store.set('router.codexConfigBackup', {
       path: harness.path,
       keys: {},
@@ -1056,11 +1057,37 @@ test('a fallback record is not a backup: the managed block stays', async () => {
       fallback: true
     })
     writeFileSync(harness.path, buildCodexManagedConfig('', harness.options))
-    const before = readFileSync(harness.path, 'utf8')
-    assert.equal(await restoreCodexGlobal(harness.orca), false)
-    assert.equal(readFileSync(harness.path, 'utf8'), before)
+    assert.equal(await restoreCodexGlobal(harness.orca), true)
+    assert.doesNotMatch(readFileSync(harness.path, 'utf8'), /orca-router/)
+    assert.equal(harness.store.has('router.codexConfigBackup'), false)
   } finally {
     harness.cleanup()
+  }
+})
+
+test('applyCodexGlobal keeps a .orca-backup sidecar so a cleared store can still restore', async () => {
+  const first = codexGlobalHarness()
+  try {
+    writeFileSync(first.path, 'model = "gpt-5.5"\n')
+    await applyCodexGlobal(first.orca, first.options)
+    assert.equal(readFileSync(`${first.path}.orca-backup`, 'utf8'), 'model = "gpt-5.5"\n')
+  } finally {
+    first.cleanup()
+  }
+  // A different config path is enough to make the in-memory backup irrelevant,
+  // as it is after the worker restarts with an empty plugin store.
+  const second = codexGlobalHarness()
+  try {
+    writeFileSync(second.path, buildCodexManagedConfig('', second.options))
+    writeFileSync(`${second.path}.orca-backup`, 'model = "gpt-5.5"\nmodel_reasoning_effort = "xhigh"\n')
+    assert.equal(await restoreCodexGlobal(second.orca), true)
+    const restored = readFileSync(second.path, 'utf8')
+    assert.match(restored, /^model = "gpt-5\.5"$/m)
+    assert.match(restored, /^model_reasoning_effort = "xhigh"$/m)
+    assert.doesNotMatch(restored, /orca-router/)
+    assert.equal(existsSync(`${second.path}.orca-backup`), false)
+  } finally {
+    second.cleanup()
   }
 })
 
@@ -5781,4 +5808,90 @@ test('the upstream fetch runs inside the request context', async () => {
   assert.ok(seen, 'fetch ran without a request context')
   assert.match(seen.id, /^r-/)
   assert.equal(seen.model, 'deepseek/deepseek-chat')
+})
+
+test('a failed gateway start withdraws the Codex block and a stopped gateway does not republish it', async () => {
+  const store = new Map()
+  const secrets = new Map()
+  const handlers = new Map()
+  const clone = (value) => JSON.parse(JSON.stringify(value))
+  const savedCodexHome = process.env.CODEX_HOME
+  const codexHome = mkdtempSync(join(tmpdir(), 'orca-codex-activate-'))
+  process.env.CODEX_HOME = codexHome
+  const codexFile = join(codexHome, 'config.toml')
+  writeFileSync(codexFile, 'model = "gpt-5.5"\n')
+
+  // Hold the port the worker will be told to listen on.
+  const blocker = createServer((req, res) => res.end())
+  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve))
+  const port = blocker.address().port
+
+  const seed = normalizeConfig({
+    providers: [structuredClone(deepseekProvider)],
+    defaultFallback: { mode: 'retry', models: [], retryCount: 0 },
+    retries: 0,
+    routes: [],
+    aliases: {},
+    clientKeys: [],
+    agentProfiles: []
+  })
+  store.set('router.config', clone(seed))
+  const orca = {
+    storage: {
+      get: async (key) => (store.has(key) ? clone(store.get(key)) : null),
+      set: async (key, value) => { store.set(key, clone(value)) },
+      delete: async (key) => { store.delete(key) }
+    },
+    settings: {
+      get: async () => ({
+        enabled: true,
+        routeOutsideOrca: true,
+        port,
+        bindHost: '127.0.0.1',
+        timeoutMs: 600000,
+        retries: 2,
+        baseDelayMs: 0
+      })
+    },
+    secrets: {
+      get: async (key) => (secrets.has(key) ? secrets.get(key) : null),
+      set: async (key, value) => { secrets.set(key, value) },
+      delete: async (key) => { secrets.delete(key) }
+    },
+    host: { call: async () => null },
+    panels: { handle: (name, fn) => handlers.set(name, fn), post: () => {} },
+    commands: { register: () => {} },
+    hooks: { on: () => {} },
+    events: { on: () => {} },
+    log: () => {}
+  }
+  const call = (name, input) => handlers.get(name)(input)
+  let running = false
+  try {
+    await activate(orca)
+    // The port was taken, so the gateway never came up: the block must not be
+    // left pointing Codex at an address nothing is listening on.
+    assert.doesNotMatch(readFileSync(codexFile, 'utf8'), /orca-router/)
+
+    await new Promise((resolve) => blocker.close(resolve))
+    const started = await call('router.start', {})
+    running = started.running
+    assert.equal(running, true, 'a later start can retry the port that failed')
+    assert.match(readFileSync(codexFile, 'utf8'), /# BEGIN Orca LLM Router managed profile/)
+
+    await call('router.stop', {})
+    running = false
+    assert.doesNotMatch(readFileSync(codexFile, 'utf8'), /orca-router/)
+    assert.match(readFileSync(codexFile, 'utf8'), /^model = "gpt-5\.5"$/m)
+
+    // A config save while the gateway is stopped must not republish the block.
+    const { config: live } = await call('router.config.get', {})
+    await call('router.config.save', { config: live })
+    assert.doesNotMatch(readFileSync(codexFile, 'utf8'), /orca-router/)
+  } finally {
+    if (running) await call('router.stop', {}).catch(() => {})
+    if (blocker.listening) await new Promise((resolve) => blocker.close(resolve))
+    process.env.CODEX_HOME = savedCodexHome
+    rmSync(codexHome, { recursive: true, force: true })
+  }
 })
