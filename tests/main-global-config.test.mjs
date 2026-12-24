@@ -309,3 +309,49 @@ test('normalizeUsageFetchInput keeps an existing connector method when the paylo
   )
   assert.equal(fresh.connectors[0].method, 'GET', 'new connectors still default to GET')
 })
+
+test('an OpenCode config with comments is left untouched and the skipped write is reported once', async () => {
+  mkdirSync(opencodeDir, { recursive: true })
+  const jsonc = '{\n  // comments and trailing commas are valid JSONC\n  "provider": {},\n}\n'
+  writeFileSync(opencodeFile, jsonc)
+  const warnings = []
+  const originalWarn = console.warn
+  console.warn = (...args) => { warnings.push(args.join(' ')) }
+  try {
+    const { orca } = storageHarness()
+    await applyGlobalAgentConfig(orca, config, { codex: false, opencode: true })
+    await applyGlobalAgentConfig(orca, config, { codex: false, opencode: true })
+    await restoreGlobalAgentConfig(orca, { codex: false, opencode: true })
+  } finally {
+    console.warn = originalWarn
+  }
+  assert.equal(readFileSync(opencodeFile, 'utf8'), jsonc, 'comments are never stripped by a JSON round-trip')
+  assert.equal(warnings.filter((line) => /comments or could not be parsed/.test(line)).length, 1)
+  assert.equal(existsSync(`${opencodeFile}.orca-backup`), false, 'no backup is taken for a file we cannot write')
+  rmSync(opencodeFile, { force: true })
+})
+
+test('an OpenCode config with trailing commas is parsed, merged, and restored byte for byte', async () => {
+  mkdirSync(opencodeDir, { recursive: true })
+  const original = '{\n  "$schema": "https://opencode.ai/config.json",\n  "provider": {},\n}\n'
+  writeFileSync(opencodeFile, original)
+  const { orca } = storageHarness()
+  await applyGlobalAgentConfig(orca, config, { codex: false, opencode: true })
+  const written = JSON.parse(readFileSync(opencodeFile, 'utf8'))
+  assert.ok(written.provider['orca-router'])
+  assert.deepEqual(Object.keys(written.provider['orca-router'].models), ['demo/demo/model'])
+  await restoreGlobalAgentConfig(orca, { codex: false, opencode: true })
+  assert.equal(readFileSync(opencodeFile, 'utf8'), original)
+  rmSync(opencodeFile, { force: true })
+})
+
+test('OpenCode restore can remove the router from a trailing-comma JSONC file without a backup', async () => {
+  mkdirSync(opencodeDir, { recursive: true })
+  writeFileSync(opencodeFile, '{\n  "theme": "dark",\n  "provider": { "orca-router": { "models": {} } },\n}\n')
+  const { orca } = storageHarness()
+  await restoreGlobalAgentConfig(orca, { codex: false, opencode: true })
+  const written = JSON.parse(readFileSync(opencodeFile, 'utf8'))
+  assert.equal(written.theme, 'dark')
+  assert.equal(written.provider['orca-router'], undefined)
+  rmSync(opencodeFile, { force: true })
+})

@@ -294,19 +294,6 @@ function applyYaml(path, lines) {
   if (next !== original) { remember(path); atomicWrite(path, next) }
 }
 
-function applyJsonEnv(path, assignments) {
-  if (existsSync(path) && !isFile(path)) return
-  let existing = {}
-  if (isFile(path)) {
-    try { existing = JSON.parse(readFileSync(path, 'utf8')) } catch { return }
-  }
-  const env = { ...(existing.env && typeof existing.env === 'object' ? existing.env : {}) }
-  for (const [key, value] of assignments) env[key] = String(value)
-  const next = `${JSON.stringify({ ...existing, env }, null, 2)}\n`
-  const original = isFile(path) ? readFileSync(path, 'utf8') : ''
-  if (next !== original) { remember(path); atomicWrite(path, next) }
-}
-
 function applyJson(path, change) {
   if (existsSync(path) && !isFile(path)) return
   let existing = {}
@@ -316,6 +303,522 @@ function applyJson(path, change) {
   const original = isFile(path) ? readFileSync(path, 'utf8') : ''
   const next = `${JSON.stringify(change(existing), null, 2)}\n`
   if (next !== original) { remember(path); atomicWrite(path, next) }
+}
+
+function readJsonFile(path) {
+  if (existsSync(path) && !isFile(path)) return { ok: false, value: {} }
+  if (!isFile(path)) return { ok: true, value: {} }
+  try {
+    const value = JSON.parse(readFileSync(path, 'utf8'))
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, value: {} }
+    return { ok: true, value }
+  } catch {
+    return { ok: false, value: {} }
+  }
+}
+
+/** Rewrite a text config in place; the original file is backed up first. */
+function transformFile(path, transform) {
+  if (existsSync(path) && !isFile(path)) return false
+  const original = isFile(path) ? readFileSync(path, 'utf8') : ''
+  let next
+  try { next = transform(original) } catch { return false }
+  if (typeof next !== 'string' || next === original) return false
+  remember(path)
+  atomicWrite(path, next.endsWith('\n') ? next : `${next}\n`)
+  return true
+}
+
+// --- Model ownership -------------------------------------------------------
+// Agents' pickers write their own model choice back to these files (Cline's
+// globalState, OMP's config.yml, Hermes' config.yaml, ...). The router only
+// seeds the value when it is empty, takes over on first write, and repairs a
+// value the router itself published after that model disappears. It never
+// re-pins the first router model on every sync.
+const MODEL_STATE_FILE = join(BACKUP_DIR, 'agent-model-state.json')
+const MODEL_STATE_CORRUPT = Symbol('agent-model-state-corrupt')
+
+function readModelState() {
+  if (!existsSync(MODEL_STATE_FILE)) return {}
+  try {
+    const raw = JSON.parse(readFileSync(MODEL_STATE_FILE, 'utf8'))
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not an object')
+    return raw
+  } catch {
+    // A corrupt state file must not turn every user-picked model into a
+    // "first write" takeover. Treat every agent as already managed and let
+    // the next successful save replace the file.
+    return { [MODEL_STATE_CORRUPT]: true }
+  }
+}
+
+function saveModelState(state) {
+  if (!Object.keys(state).length) {
+    try { rmSync(MODEL_STATE_FILE, { force: true }) } catch { /* already gone */ }
+    return
+  }
+  ensureBackupDir()
+  try {
+    const temporary = `${MODEL_STATE_FILE}.${process.pid}.tmp`
+    writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 })
+    renameSync(temporary, MODEL_STATE_FILE)
+  } catch {
+    try { rmSync(`${MODEL_STATE_FILE}.${process.pid}.tmp`, { force: true }) } catch { /* best effort */ }
+  }
+}
+
+function modelContext(state, id, rawModelIds = []) {
+  const prior = state[id] && typeof state[id] === 'object' && !Array.isArray(state[id]) ? state[id] : null
+  const entry = prior
+    ? { ...prior, applied: { ...(prior.applied && typeof prior.applied === 'object' ? prior.applied : {}) } }
+    : { published: [], applied: {} }
+  const published = new Set([...(Array.isArray(entry.published) ? entry.published : []), ...rawModelIds.filter(Boolean)])
+  entry.published = [...published]
+  state[id] = entry
+  return { prior, entry, published, applied: entry.applied, managed: Boolean(prior) || state[MODEL_STATE_CORRUPT] === true }
+}
+
+function planAgentModel({ current, rawModelIds = [], fallback = '', context }) {
+  const value = String(current ?? '').trim()
+  const next = String(fallback ?? '').trim()
+  if (!value) return { state: 'empty', write: Boolean(next), value: next || value }
+  if (rawModelIds.includes(value)) return { state: 'routable', write: false, value }
+  const ours = context.published.has(value) || Object.values(context.applied).includes(value)
+  if (ours) return { state: 'gone', write: Boolean(next), value: next || value }
+  if (!context.managed) return { state: 'takeover', write: Boolean(next), value: next || value }
+  return { state: 'foreign', write: false, value }
+}
+
+function rememberApplied(context, slot, value) {
+  if (value) context.applied[slot] = value
+}
+
+function lastApplied(context, slot) {
+  return context.applied?.[slot] ?? null
+}
+
+function fallbackModel(config, modelIds = []) {
+  const wanted = String(config?.defaultModel ?? '').trim()
+  if (wanted) {
+    if (modelIds.includes(wanted)) return wanted
+    const matched = modelIds.find((id) => id.endsWith(`/${wanted}`))
+    if (matched) return matched
+  }
+  return modelIds[0] ?? ''
+}
+
+// --- Minimal block-YAML helpers -------------------------------------------
+// The plugin has no YAML dependency. These helpers only touch simple block
+// mappings/lists (what these agent configs use) and refuse anything they do
+// not understand instead of corrupting it.
+function yamlScalarValue(raw) {
+  const text = String(raw ?? '').trim()
+  if (!text) return ''
+  if (text.startsWith('"')) {
+    const match = /^"((?:\\.|[^"\\])*)"/.exec(text)
+    if (match) return match[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\')
+  }
+  if (text.startsWith("'")) {
+    const match = /^'((?:''|[^'])*)'/.exec(text)
+    if (match) return match[1].replace(/''/g, "'")
+  }
+  const comment = /\s+#.*$/.exec(text)
+  return (comment ? text.slice(0, comment.index) : text).trim()
+}
+
+function yamlTrailingComment(raw) {
+  const text = String(raw ?? '').trimEnd()
+  if (!text) return ''
+  if (text.trimStart().startsWith('"') || text.trimStart().startsWith("'")) return ''
+  const match = /\s+(#.*)$/.exec(text)
+  return match ? ` ${match[1]}` : ''
+}
+
+const YAML_TOP_KEY = /^([A-Za-z0-9_.-]+):(.*)$/
+const YAML_MAP_LINE = /^(\s+)([A-Za-z0-9_.-]+):(.*)$/
+const YAML_LIST_ITEM = /^(\s*)-\s+/
+
+function splitYaml(text) {
+  const lines = String(text ?? '').split('\n')
+  if (lines.length && lines[lines.length - 1] === '') lines.pop()
+  return lines
+}
+
+function joinYaml(lines) {
+  while (lines.length && lines[lines.length - 1].trim() === '') lines.pop()
+  return lines.length ? `${lines.join('\n')}\n` : ''
+}
+
+function yamlSectionRange(lines, key) {
+  let start = -1
+  for (let i = 0; i < lines.length; i++) {
+    const m = YAML_TOP_KEY.exec(lines[i])
+    if (m && m[1] === key) { start = i; break }
+  }
+  if (start === -1) return null
+  const after = YAML_TOP_KEY.exec(lines[start])[2].trim()
+  const bare = after.replace(/\s+#.*$/, '').trim()
+  if (bare === '[]' || bare === '{}') return { start, end: start + 1, inline: false, empty: true }
+  if (after && !after.startsWith('#')) return { start, end: start, inline: true }
+  let end = start + 1
+  while (end < lines.length) {
+    const line = lines[end]
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#') || /^\s/.test(line) || /^-\s/.test(line) || /^(---|\.\.\.)\s*$/.test(line)) { end++; continue }
+    break
+  }
+  return { start, end, inline: false }
+}
+
+function yamlTopLevelScalar(text, key) {
+  for (const line of splitYaml(text)) {
+    const m = YAML_TOP_KEY.exec(line)
+    if (!m || m[1] !== key) continue
+    const after = m[2].trim()
+    if (!after || after.startsWith('#')) return ''
+    return yamlScalarValue(after)
+  }
+  return ''
+}
+
+function yamlSectionScalar(text, section, child) {
+  const lines = splitYaml(text)
+  let value = ''
+  for (let start = 0; start < lines.length; start++) {
+    const m = YAML_TOP_KEY.exec(lines[start])
+    if (!m || m[1] !== section) continue
+    const after = m[2].trim()
+    if (after && !after.startsWith('#')) continue
+    let end = start + 1
+    while (end < lines.length) {
+      const line = lines[end]
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith('#') || /^\s/.test(line) || /^-\s/.test(line) || /^(---|\.\.\.)\s*$/.test(line)) { end++; continue }
+      break
+    }
+    for (let i = start + 1; i < end; i++) {
+      const mm = YAML_MAP_LINE.exec(lines[i])
+      if (mm && mm[2] === child) value = yamlScalarValue(mm[3])
+    }
+    start = end - 1
+  }
+  return value
+}
+
+function yamlListChunkHasValue(chunk, key, value) {
+  return chunk.some((line) => {
+    const m = YAML_MAP_LINE.exec(line)
+    return Boolean(m) && m[2] === key && yamlScalarValue(m[3]) === value
+  })
+}
+
+function reindentYamlBlock(block, indent) {
+  if (indent === 2) return block
+  const delta = indent - 2
+  return block.map((line) => {
+    const match = /^(\s*)(.*)$/.exec(line)
+    return `${' '.repeat(Math.max(0, match[1].length + delta))}${match[2]}`
+  })
+}
+
+function nextYamlContentIndex(lines, from) {
+  for (let i = from; i < lines.length; i++) {
+    const trimmed = lines[i].trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    return i
+  }
+  return -1
+}
+
+function upsertYamlScalar(text, key, value) {
+  const lines = splitYaml(text)
+  const index = lines.findIndex((line) => {
+    const m = YAML_TOP_KEY.exec(line)
+    return m && m[1] === key
+  })
+  if (index !== -1) {
+    const match = YAML_TOP_KEY.exec(lines[index])
+    const after = match[2].trim()
+    if (!after || after.startsWith('#')) {
+      const next = nextYamlContentIndex(lines, index + 1)
+      if (next !== -1 && (/^\s/.test(lines[next]) || /^-\s/.test(lines[next]))) return null
+    }
+    lines[index] = `${key}: ${value}${yamlTrailingComment(match[2])}`
+  } else {
+    lines.push(`${key}: ${value}`)
+  }
+  return joinYaml(lines)
+}
+
+function upsertYamlSectionScalar(text, section, child, value) {
+  const lines = splitYaml(text)
+  const range = yamlSectionRange(lines, section)
+  if (!range) {
+    if (lines.length && lines[lines.length - 1].trim() !== '') lines.push('')
+    lines.push(`${section}:`, `  ${child}: ${value}`)
+    return joinYaml(lines)
+  }
+  if (range.inline) return null
+  if (range.empty) lines[range.start] = `${section}:`
+  let directIndent = Infinity
+  for (let i = range.start + 1; i < range.end; i++) {
+    const m = YAML_MAP_LINE.exec(lines[i])
+    if (m) directIndent = Math.min(directIndent, m[1].length)
+  }
+  let childIndex = -1
+  let childIndent = ''
+  for (let i = range.start + 1; i < range.end; i++) {
+    const m = YAML_MAP_LINE.exec(lines[i])
+    if (!m || m[1].length !== directIndent) continue
+    if (m[2] === child) { childIndex = i; childIndent = m[1] }
+  }
+  if (childIndex !== -1) {
+    const match = YAML_MAP_LINE.exec(lines[childIndex])
+    lines[childIndex] = `${childIndent}${child}: ${value}${yamlTrailingComment(match?.[3] ?? '')}`
+  } else {
+    const indent = Number.isFinite(directIndent) ? ' '.repeat(directIndent) : '  '
+    lines.splice(range.start + 1, 0, `${indent}${child}: ${value}`)
+  }
+  return joinYaml(lines)
+}
+
+function yamlListChunks(body) {
+  let itemIndent = Infinity
+  for (const line of body) {
+    const match = YAML_LIST_ITEM.exec(line)
+    if (match) itemIndent = Math.min(itemIndent, match[1].length)
+  }
+  const chunks = []
+  let prefix = []
+  let current = null
+  for (const line of body) {
+    const match = YAML_LIST_ITEM.exec(line)
+    if (match && match[1].length === itemIndent) {
+      if (current) chunks.push(current)
+      else if (prefix.length) { chunks.push(prefix); prefix = [] }
+      current = [line]
+    } else if (current) {
+      current.push(line)
+    } else {
+      prefix.push(line)
+    }
+  }
+  if (current) chunks.push(current)
+  else if (prefix.length) chunks.push(prefix)
+  return chunks
+}
+
+function upsertYamlListEntry(text, section, match, entryLines) {
+  const lines = splitYaml(text)
+  const range = yamlSectionRange(lines, section)
+  if (!range) {
+    if (!entryLines.length) return joinYaml(lines)
+    if (lines.length && lines[lines.length - 1].trim() !== '') lines.push('')
+    lines.push(`${section}:`, ...entryLines)
+    return joinYaml(lines)
+  }
+  if (range.inline) return null
+  if (range.empty) lines[range.start] = `${section}:`
+  const body = lines.slice(range.start + 1, range.end)
+  const chunks = yamlListChunks(body)
+  const itemIndent = (() => {
+    for (const chunk of chunks) {
+      const m = YAML_LIST_ITEM.exec(chunk[0] ?? '')
+      if (m) return m[1]
+    }
+    return '  '
+  })()
+  const kept = []
+  for (const chunk of chunks) {
+    if (YAML_LIST_ITEM.test(chunk[0] ?? '') && match(chunk)) continue
+    kept.push(chunk)
+  }
+  while (kept.length && kept[kept.length - 1].every((line) => line.trim() === '')) kept.pop()
+  const indent = itemIndent.length
+  const block = reindentYamlBlock(entryLines, indent)
+  const nextBody = [...kept.flat(), ...block]
+  if (!nextBody.length) {
+    lines[range.start] = `${section}: []`
+    lines.splice(range.start + 1, range.end - range.start - 1)
+    return joinYaml(lines)
+  }
+  lines.splice(range.start + 1, range.end - range.start - 1, ...nextBody)
+  return joinYaml(lines)
+}
+
+function upsertYamlSectionMapEntry(text, section, child, entryLines) {
+  const lines = splitYaml(text)
+  const range = yamlSectionRange(lines, section)
+  if (!range) {
+    if (lines.length && lines[lines.length - 1].trim() !== '') lines.push('')
+    lines.push(`${section}:`, ...entryLines)
+    return joinYaml(lines)
+  }
+  if (range.inline) return null
+  if (range.empty) lines[range.start] = `${section}:`
+  const body = lines.slice(range.start + 1, range.end)
+  let directIndent = Infinity
+  for (const line of body) {
+    const m = YAML_MAP_LINE.exec(line)
+    if (m) directIndent = Math.min(directIndent, m[1].length)
+  }
+  let childKey = -1
+  let childIndent = -1
+  for (let i = 0; i < body.length; i++) {
+    const m = YAML_MAP_LINE.exec(body[i])
+    if (!m || m[1].length !== directIndent) continue
+    if (m[2] === child) { childKey = i; childIndent = m[1].length }
+  }
+  let nextBody
+  if (childKey !== -1) {
+    let end = childKey + 1
+    while (end < body.length) {
+      const line = body[end]
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith('#')) {
+        let probe = end
+        while (probe < body.length) {
+          const candidate = body[probe].trim()
+          if (candidate && !candidate.startsWith('#')) break
+          probe++
+        }
+        if (probe >= body.length) break
+        if (/^\s*/.exec(body[probe])[0].length <= childIndent) break
+        end = probe
+        continue
+      }
+      if (/^\s*/.exec(line)[0].length <= childIndent) break
+      end++
+    }
+    nextBody = [...body.slice(0, childKey), ...reindentYamlBlock(entryLines, childIndent), ...body.slice(end)]
+  } else {
+    const indent = Number.isFinite(directIndent) ? directIndent : 2
+    nextBody = [...body, ...reindentYamlBlock(entryLines, indent)]
+  }
+  lines.splice(range.start + 1, range.end - range.start - 1, ...nextBody)
+  return joinYaml(lines)
+}
+
+// --- Minimal TOML helpers (JCode) ------------------------------------------
+const TOML_TABLE = /^\s*\[([^\]]+)\]\s*(#.*)?$/
+const TOML_KEY = /^\s*([A-Za-z0-9_.-]+)\s*=\s*(.*)$/
+
+function tomlTableRange(lines, table) {
+  const start = lines.findIndex((line) => {
+    const m = TOML_TABLE.exec(line)
+    return m && m[1] === table
+  })
+  if (start === -1) return null
+  let end = start + 1
+  while (end < lines.length && !TOML_TABLE.test(lines[end])) end++
+  return { start, end }
+}
+
+function tomlUnquote(raw) {
+  const text = String(raw ?? '').trim()
+  if (text.startsWith('"')) {
+    const m = /^"((?:\\.|[^"\\])*)"/.exec(text)
+    if (m) return m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\')
+  }
+  if (text.startsWith("'")) {
+    const m = /^'([^']*)'/.exec(text)
+    if (m) return m[1]
+  }
+  return text.replace(/\s+#.*$/, '').trim()
+}
+
+function tomlTableValue(text, table, key) {
+  const lines = splitYaml(text)
+  const range = tomlTableRange(lines, table)
+  if (!range) return ''
+  let value = ''
+  for (let i = range.start + 1; i < range.end; i++) {
+    const m = TOML_KEY.exec(lines[i])
+    if (m && m[1] === key) value = tomlUnquote(m[2])
+  }
+  return value
+}
+
+function upsertTomlTable(text, table, bodyLines) {
+  const lines = splitYaml(text)
+  const range = tomlTableRange(lines, table)
+  if (!range) {
+    if (lines.length && lines[lines.length - 1].trim() !== '') lines.push('')
+    lines.push(`[${table}]`, ...bodyLines)
+    return joinYaml(lines)
+  }
+  lines.splice(range.start + 1, range.end - range.start - 1, ...bodyLines)
+  return joinYaml(lines)
+}
+
+function upsertTomlTableKey(text, table, key, rawValue) {
+  const lines = splitYaml(text)
+  const range = tomlTableRange(lines, table)
+  if (!range) {
+    if (lines.length && lines[lines.length - 1].trim() !== '') lines.push('')
+    lines.push(`[${table}]`, `${key} = ${rawValue}`)
+    return joinYaml(lines)
+  }
+  for (let i = range.start + 1; i < range.end; i++) {
+    const m = TOML_KEY.exec(lines[i])
+    if (m && m[1] === key) {
+      lines[i] = `${key} = ${rawValue}`
+      return joinYaml(lines)
+    }
+  }
+  lines.splice(range.start + 1, 0, `${key} = ${rawValue}`)
+  return joinYaml(lines)
+}
+
+// --- OpenCode's own model history ------------------------------------------
+// OpenCode keeps its last-used model in ~/.local/state/opencode/model.json.
+// The router never writes a default there, but when a provider model is
+// removed the recent/variant entry it left behind is dead. Drop only entries
+// that point at orca-router and name a model the router no longer lists.
+const OPENCODE_MODEL_STATE = join(stateHome, 'opencode', 'model.json')
+
+function pruneOpenCodeModelState(modelIds = []) {
+  if (!modelIds.length || !isFile(OPENCODE_MODEL_STATE)) return
+  let state
+  try { state = JSON.parse(readFileSync(OPENCODE_MODEL_STATE, 'utf8')) } catch { return }
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return
+  const known = new Set(modelIds)
+  const stale = (providerId, modelId) => providerId === 'orca-router' && !known.has(String(modelId ?? ''))
+  let changed = false
+  if (Array.isArray(state.recent)) {
+    const recent = state.recent.filter((item) => {
+      if (stale(item?.providerID, item?.modelID)) { changed = true; return false }
+      return true
+    })
+    state.recent = recent
+  }
+  if (Array.isArray(state.favorite)) {
+    state.favorite = state.favorite.filter((item) => {
+      if (typeof item === 'string') {
+        if (!item.startsWith('orca-router/')) return true
+        const dead = !known.has(item.slice('orca-router/'.length))
+        if (dead) changed = true
+        return !dead
+      }
+      if (stale(item?.providerID, item?.modelID)) { changed = true; return false }
+      return true
+    })
+  }
+  if (state.variant && typeof state.variant === 'object' && !Array.isArray(state.variant)) {
+    for (const key of Object.keys(state.variant)) {
+      if (!key.startsWith('orca-router/')) continue
+      if (known.has(key.slice('orca-router/'.length))) continue
+      delete state.variant[key]
+      changed = true
+    }
+  }
+  if (!changed) return
+  try {
+    const info = statSync(OPENCODE_MODEL_STATE)
+    const temporary = `${OPENCODE_MODEL_STATE}.${process.pid}.tmp`
+    writeFileSync(temporary, `${JSON.stringify(state)}\n`, { mode: info.mode & 0o777 })
+    renameSync(temporary, OPENCODE_MODEL_STATE)
+  } catch { /* OpenCode's state is best-effort; never fail a sync */ }
 }
 
 function tomlString(value) {
@@ -459,11 +962,12 @@ export function writeAgentConfigs(config, { base, token, modelIds = [], agents =
   migrateLegacyBackups()
   const root = String(base).replace(/\/+$/, '')
   const v1 = `${root}/v1`
-  const first = modelIds[0] ?? ''
+  const first = fallbackModel(config, modelIds)
   const targets = AGENT_CONFIG_TARGETS
   const written = []
   const active = new Set(agents)
   const on = (id) => active.has(id) && agentConfigInstalled(id)
+  const modelState = readModelState()
   // A switch-off restores that agent's files instead of leaving a managed block
   // behind. Agents that are not enabled or not installed are never written.
   for (const [id, group] of Object.entries(AGENT_GROUPS)) {
@@ -488,11 +992,32 @@ export function writeAgentConfigs(config, { base, token, modelIds = [], agents =
 
   if (on('codebuddy')) {
     // CodeBuddy is a Claude Code fork with its own env keys in settings.json.
-    applyJsonEnv(targets.codebuddy.settings, [
-      ['CODEBUDDY_BASE_URL', root],
-      ['CODEBUDDY_API_KEY', token],
-      ...(first ? [['CODEBUDDY_MODEL', first]] : [])
-    ])
+    const read = readJsonFile(targets.codebuddy.settings)
+    if (read.ok) {
+      const context = modelContext(modelState, 'codebuddy', modelIds)
+      const plan = planAgentModel({
+        current: typeof read.value.model === 'string' ? read.value.model : read.value.env?.CODEBUDDY_MODEL,
+        rawModelIds: modelIds,
+        fallback: first,
+        context
+      })
+      applyJson(targets.codebuddy.settings, (existing) => {
+        const env = { ...(existing.env && typeof existing.env === 'object' ? existing.env : {}) }
+        env.CODEBUDDY_BASE_URL = root
+        env.CODEBUDDY_API_KEY = token
+        if (plan.write && plan.value) {
+          env.CODEBUDDY_MODEL = plan.value
+          rememberApplied(context, 'env', plan.value)
+        } else if (typeof existing.model === 'string' && existing.model && env.CODEBUDDY_MODEL && (
+          env.CODEBUDDY_MODEL === lastApplied(context, 'env') ||
+          !context.managed ||
+          context.published.has(env.CODEBUDDY_MODEL)
+        )) {
+          delete env.CODEBUDDY_MODEL
+        }
+        return { ...existing, env }
+      })
+    }
     // Its product config enables the CustomModelsJSON feature, so a models.json
     // adds every router model to the picker (url is the /v1 base, like CCR's
     // WorkBuddy writer).
@@ -512,86 +1037,185 @@ export function writeAgentConfigs(config, { base, token, modelIds = [], agents =
     written.push('codebuddy')
   }
 
-  // Gemini CLI and Qwen Code read an OpenAI-compatible provider from their
-  // .env plus a settings.json env block (OmniRoute's setup-gemini / setup-qwen).
-  for (const agent of ['gemini', 'qwen-code']) {
-    if (!on(agent)) continue
-    const target = targets[agent]
-    const assignments = agent === 'gemini'
-      ? [
-          ['GOOGLE_GEMINI_BASE_URL', root],
-          ['GEMINI_DEFAULT_AUTH_TYPE', 'openai'],
-          ['GEMINI_API_KEY', token],
-          ...(first ? [['GEMINI_MODEL', first]] : [])
-        ]
-      : [
-          ['OPENAI_BASE_URL', v1],
-          ['OPENAI_API_KEY', token],
-          ...(first ? [['OPENAI_MODEL', first]] : [])
-        ]
-    applyEnvFile(target.env, assignments)
-    applyJsonEnv(target.settings, assignments)
-    written.push(agent)
+  // Gemini CLI throttles to `model.name` in settings.json when its picker
+  // remembers a model, and its env block outranks that key. Seed GEMINI_MODEL
+  // only when the agent has no choice of its own, and drop our env override if
+  // the person later picks a model in Gemini.
+  if (on('gemini')) {
+    const read = readJsonFile(targets.gemini.settings)
+    if (read.ok) {
+      const context = modelContext(modelState, 'gemini', modelIds)
+      const plan = planAgentModel({
+        current: read.value.model?.name || read.value.env?.GEMINI_MODEL,
+        rawModelIds: modelIds,
+        fallback: first,
+        context
+      })
+      const assignments = [
+        ['GOOGLE_GEMINI_BASE_URL', root],
+        ['GEMINI_DEFAULT_AUTH_TYPE', 'openai'],
+        ['GEMINI_API_KEY', token],
+        ...(plan.write && plan.value ? [['GEMINI_MODEL', plan.value]] : [])
+      ]
+      applyEnvFile(targets.gemini.env, assignments)
+      applyJson(targets.gemini.settings, (existing) => {
+        const env = { ...(existing.env && typeof existing.env === 'object' ? existing.env : {}) }
+        env.GOOGLE_GEMINI_BASE_URL = root
+        env.GEMINI_DEFAULT_AUTH_TYPE = 'openai'
+        env.GEMINI_API_KEY = token
+        if (plan.write && plan.value) {
+          env.GEMINI_MODEL = plan.value
+          rememberApplied(context, 'env', plan.value)
+        } else if (existing.model?.name && env.GEMINI_MODEL && (
+          env.GEMINI_MODEL === lastApplied(context, 'env') ||
+          !context.managed ||
+          context.published.has(env.GEMINI_MODEL)
+        )) {
+          delete env.GEMINI_MODEL
+        }
+        return { ...existing, env }
+      })
+    }
+    written.push('gemini')
   }
 
   // Qwen Code's `modelProviders` setting is what its /model picker reads, so
   // publish the whole router catalog there. Keep any provider entries the user
   // already pointed somewhere else; only replace ones aimed at our gateway.
-  if (on('qwen-code')) applyJson(targets['qwen-code'].settings, (existing) => {
-    const providers = { ...(existing.modelProviders ?? {}) }
-    const prior = Array.isArray(providers.openai) ? providers.openai : []
-    const kept = prior.filter((model) => model?.baseUrl !== v1)
-    const security = { ...(existing.security ?? {}) }
-    return {
-      ...existing,
-      modelProviders: {
-        ...providers,
-        openai: [
-          ...modelIds.map((id) => ({ id, name: id, baseUrl: v1, envKey: 'OPENAI_API_KEY' })),
-          ...kept
-        ]
-      },
-      security: { ...security, auth: { ...(security.auth ?? {}), selectedType: 'openai' } },
-      ...(first ? {
-        model: {
-          ...(existing.model && typeof existing.model === 'object' ? existing.model : {}),
-          name: first
+  if (on('qwen-code')) {
+    const read = readJsonFile(targets['qwen-code'].settings)
+    if (read.ok) {
+      const existing = read.value
+      const context = modelContext(modelState, 'qwen-code', modelIds)
+      const plan = planAgentModel({
+        current: existing.model?.name || existing.env?.OPENAI_MODEL,
+        rawModelIds: modelIds,
+        fallback: first,
+        context
+      })
+      const assignments = [
+        ['OPENAI_BASE_URL', v1],
+        ['OPENAI_API_KEY', token],
+        ...(plan.write && plan.value ? [['OPENAI_MODEL', plan.value]] : [])
+      ]
+      applyEnvFile(targets['qwen-code'].env, assignments)
+      applyJson(targets['qwen-code'].settings, (current) => {
+        const env = { ...(current.env && typeof current.env === 'object' ? current.env : {}) }
+        env.OPENAI_BASE_URL = v1
+        env.OPENAI_API_KEY = token
+        if (plan.write && plan.value) {
+          env.OPENAI_MODEL = plan.value
+          rememberApplied(context, 'env', plan.value)
+        } else if (current.model?.name && env.OPENAI_MODEL && (
+          env.OPENAI_MODEL === lastApplied(context, 'env') ||
+          !context.managed ||
+          context.published.has(env.OPENAI_MODEL)
+        )) {
+          delete env.OPENAI_MODEL
         }
-      } : {})
+        const providers = { ...(current.modelProviders ?? {}) }
+        const prior = Array.isArray(providers.openai) ? providers.openai : []
+        const kept = prior.filter((model) => model?.baseUrl !== v1)
+        const security = { ...(current.security ?? {}) }
+        const next = {
+          ...current,
+          env,
+          modelProviders: {
+            ...providers,
+            openai: [
+              ...modelIds.map((id) => ({ id, name: id, baseUrl: v1, envKey: 'OPENAI_API_KEY' })),
+              ...kept
+            ]
+          },
+          security: { ...security, auth: { ...(security.auth ?? {}), selectedType: 'openai' } }
+        }
+        if (plan.write && plan.value) {
+          next.model = {
+            ...(current.model && typeof current.model === 'object' ? current.model : {}),
+            name: plan.value
+          }
+          rememberApplied(context, 'model', plan.value)
+        }
+        return next
+      })
     }
-  })
+    written.push('qwen-code')
+  }
 
   // Aider (LiteLLM) and Goose take a ROOT url — they append /v1 themselves.
   if (on('aider')) {
-    applyYaml(targets.aider.yaml, [
-      `openai-api-base: ${root}`,
-      `openai-api-key: ${token}`,
-      ...(first ? [`model: openai/${first}`] : [])
-    ])
+    const rawModelIds = modelIds.map((id) => `openai/${id}`)
+    const fallback = first ? `openai/${first}` : ''
+    transformFile(targets.aider.yaml, (text) => {
+      const clean = stripManaged(text)
+      const context = modelContext(modelState, 'aider', rawModelIds)
+      const currentModel = yamlTopLevelScalar(clean, 'model') || yamlTopLevelScalar(text, 'model')
+      const plan = planAgentModel({ current: currentModel, rawModelIds, fallback, context })
+      let next = upsertYamlScalar(clean, 'openai-api-base', root)
+      if (next === null) return text
+      next = upsertYamlScalar(next, 'openai-api-key', token)
+      if (next === null) return text
+      const keep = plan.write ? plan.value : currentModel
+      if (keep && yamlTopLevelScalar(next, 'model') !== keep) {
+        next = upsertYamlScalar(next, 'model', keep)
+        if (next === null) return text
+      }
+      if (plan.write && plan.value) rememberApplied(context, 'model', plan.value)
+      return next
+    })
     written.push('aider')
   }
   if (on('goose')) {
-    applyYaml(targets.goose.yaml, [
-      `OPENAI_HOST: ${root}`,
-      `OPENAI_API_KEY: ${token}`,
-      ...(first ? ['GOOSE_DEFAULT_MODEL: openai/' + first] : [])
-    ])
+    transformFile(targets.goose.yaml, (text) => {
+      const clean = stripManaged(text)
+      const context = modelContext(modelState, 'goose', modelIds)
+      const currentModel = yamlTopLevelScalar(clean, 'GOOSE_MODEL') || yamlTopLevelScalar(text, 'GOOSE_MODEL')
+      const plan = planAgentModel({ current: currentModel, rawModelIds: modelIds, fallback: first, context })
+      let next = upsertYamlScalar(clean, 'OPENAI_HOST', root)
+      if (next === null) return text
+      next = upsertYamlScalar(next, 'OPENAI_API_KEY', token)
+      if (next === null) return text
+      const provider = yamlTopLevelScalar(next, 'GOOSE_PROVIDER')
+      const keep = plan.write ? plan.value : currentModel
+      if (keep) {
+        if (plan.write || (plan.state === 'routable' && (!provider || provider === 'openai'))) {
+          next = upsertYamlScalar(next, 'GOOSE_PROVIDER', 'openai')
+          if (next === null) return text
+        }
+        if (yamlTopLevelScalar(next, 'GOOSE_MODEL') !== keep) {
+          next = upsertYamlScalar(next, 'GOOSE_MODEL', keep)
+          if (next === null) return text
+        }
+      }
+      if (plan.write && plan.value) rememberApplied(context, 'model', plan.value)
+      return next
+    })
     written.push('goose')
   }
 
   // Continue has a real model list, so its picker can show the whole catalog.
-  const models = modelIds.map((id) => [
-    `  - name: ${id}`,
-    '    provider: openai',
-    `    model: ${id}`,
-    `    apiBase: ${v1}`,
-    `    apiKey: ${token}`
-  ].join('\n')).join('\n')
   if (on('continue')) {
-    applyYaml(targets.continue.yaml, [
-      'models:',
-      ...(models ? [models] : ['  []'])
+    const entries = modelIds.flatMap((id) => [
+      `  - name: ${id}`,
+      '    provider: openai',
+      `    model: ${id}`,
+      `    apiBase: ${v1}`,
+      `    apiKey: ${token}`
     ])
+    transformFile(targets.continue.yaml, (text) => {
+      const clean = stripManaged(text)
+      const context = modelContext(modelState, 'continue', [])
+      const previousBase = lastApplied(context, 'apiBase')
+      const next = upsertYamlListEntry(
+        clean,
+        'models',
+        (chunk) => yamlListChunkHasValue(chunk, 'apiBase', v1) ||
+          (previousBase ? yamlListChunkHasValue(chunk, 'apiBase', previousBase) : false),
+        entries
+      )
+      if (next !== null) rememberApplied(context, 'apiBase', v1)
+      return next ?? text
+    })
     written.push('continue')
   }
 
@@ -617,15 +1241,26 @@ export function writeAgentConfigs(config, { base, token, modelIds = [], agents =
 
   // Kilo CLI and Cline CLI keep an OpenAI-compatible provider in JSON configs.
   if (on('kilo')) {
-    applyJson(targets.kilo.json, (existing) => ({
-      ...existing,
-      'openai-compatible': {
-        ...(existing['openai-compatible'] ?? {}),
-        apiKey: token,
-        baseUrl: v1,
-        ...(first ? { model: first } : {})
-      }
-    }))
+    const read = readJsonFile(targets.kilo.json)
+    if (read.ok) {
+      const context = modelContext(modelState, 'kilo', modelIds)
+      const plan = planAgentModel({
+        current: read.value['openai-compatible']?.model,
+        rawModelIds: modelIds,
+        fallback: first,
+        context
+      })
+      applyJson(targets.kilo.json, (existing) => ({
+        ...existing,
+        'openai-compatible': {
+          ...(existing['openai-compatible'] ?? {}),
+          apiKey: token,
+          baseUrl: v1,
+          ...(plan.write && plan.value ? { model: plan.value } : {})
+        }
+      }))
+      if (plan.write && plan.value) rememberApplied(context, 'model', plan.value)
+    }
     // Kilo's config schema has a real provider block with a model map (the same
     // shape OpenCode uses).
     const kiloProvider = {
@@ -642,13 +1277,42 @@ export function writeAgentConfigs(config, { base, token, modelIds = [], agents =
     written.push('kilo')
   }
   if (on('cline')) {
-    applyJson(targets.cline.state, (existing) => ({
-      ...existing,
-      actModeApiProvider: 'openai',
-      planModeApiProvider: 'openai',
-      openAiBaseUrl: root,
-      ...(first ? { openAiModelId: first, planModeOpenAiModelId: first } : {})
-    }))
+    const read = readJsonFile(targets.cline.state)
+    if (read.ok) {
+      const existing = read.value
+      const context = modelContext(modelState, 'cline', modelIds)
+      const act = planAgentModel({
+        current: existing.openAiModelId,
+        rawModelIds: modelIds,
+        fallback: first,
+        context
+      })
+      const planMode = planAgentModel({
+        current: existing.planModeOpenAiModelId,
+        rawModelIds: modelIds,
+        fallback: first,
+        context
+      })
+      // Follow the agent's own provider switch once it has been changed away
+      // from the one this writer published, instead of forcing it back on
+      // every sync.
+      const appliedProvider = context.applied.provider
+      const actProvider = existing.actModeApiProvider
+      const planProvider = existing.planModeApiProvider
+      const actOurs = !actProvider || actProvider === appliedProvider || appliedProvider === undefined
+      const planOurs = !planProvider || planProvider === appliedProvider || appliedProvider === undefined
+      applyJson(targets.cline.state, (current) => ({
+        ...current,
+        openAiBaseUrl: root,
+        ...(actOurs ? { actModeApiProvider: 'openai' } : {}),
+        ...(planOurs ? { planModeApiProvider: 'openai' } : {}),
+        ...(actOurs && act.write && act.value ? { openAiModelId: act.value } : {}),
+        ...(planOurs && planMode.write && planMode.value ? { planModeOpenAiModelId: planMode.value } : {})
+      }))
+      if (actOurs || planOurs) rememberApplied(context, 'provider', 'openai')
+      if (actOurs && act.write && act.value) rememberApplied(context, 'act', act.value)
+      if (planOurs && planMode.write && planMode.value) rememberApplied(context, 'plan', planMode.value)
+    }
     applyJson(targets.cline.secrets, (existing) => ({ ...existing, openAiApiKey: token }))
     written.push('cline')
   }
@@ -672,101 +1336,193 @@ export function writeAgentConfigs(config, { base, token, modelIds = [], agents =
   }
   // Droid CLI reads a customModels array and shows all of them in its picker.
   if (on('droid')) {
-    applyJson(targets.droid.json, (existing) => ({
-      ...existing,
-      customModels: modelIds.map((id, index) => ({
-        model: id,
-        id: `custom:orca-router-${index}`,
-        index,
-        baseUrl: v1,
-        apiKey: token,
-        displayName: id,
-        provider: 'openai'
-      }))
-    }))
+    applyJson(targets.droid.json, (existing) => {
+      const prior = Array.isArray(existing.customModels) ? existing.customModels : []
+      // Keep the user's own custom models; replace only the entries this
+      // writer published (same id prefix, or the same router endpoint).
+      const kept = prior.filter((item) => {
+        if (typeof item?.id === 'string' && item.id.startsWith('custom:orca-router-')) return false
+        return item?.baseUrl !== v1
+      })
+      const maxIndex = kept.reduce((max, item) => (Number.isFinite(item?.index) ? Math.max(max, item.index) : max), -1)
+      const ours = modelIds.map((id, offset) => {
+        const index = maxIndex + 1 + offset
+        return {
+          model: id,
+          id: `custom:orca-router-${index}`,
+          index,
+          baseUrl: v1,
+          apiKey: token,
+          displayName: id,
+          provider: 'openai'
+        }
+      })
+      return { ...existing, customModels: [...kept, ...ours] }
+    })
     written.push('droid')
   }
   // OpenClaw's provider map carries the model list; pin the first as default.
   if (on('openclaw')) {
-    applyJson(targets.openclaw.json, (existing) => {
-      const next = {
-        ...existing,
-        models: {
-          ...(existing.models ?? {}),
-          providers: {
-            ...(existing.models?.providers ?? {}),
-            'orca-router': {
-              baseUrl: v1,
-              apiKey: token,
-              api: 'openai-completions',
-              models: modelIds.map((id) => ({ id, name: id.split('/').pop() || id }))
+    const read = readJsonFile(targets.openclaw.json)
+    if (read.ok) {
+      const existing = read.value
+      const rawModelIds = modelIds.map((id) => `orca-router/${id}`)
+      const fallback = first ? `orca-router/${first}` : ''
+      const context = modelContext(modelState, 'openclaw', rawModelIds)
+      const currentModel = existing.agents?.defaults?.model
+      const plan = planAgentModel({
+        current: typeof currentModel === 'string' ? currentModel : currentModel?.primary,
+        rawModelIds,
+        fallback,
+        context
+      })
+      applyJson(targets.openclaw.json, (current) => {
+        const next = {
+          ...current,
+          models: {
+            ...(current.models ?? {}),
+            providers: {
+              ...(current.models?.providers ?? {}),
+              'orca-router': {
+                baseUrl: v1,
+                apiKey: token,
+                api: 'openai-completions',
+                models: modelIds.map((id) => ({ id, name: id.split('/').pop() || id }))
+              }
             }
           }
         }
-      }
-      if (first) {
-        next.agents = {
-          ...(existing.agents ?? {}),
-          defaults: { ...(existing.agents?.defaults ?? {}), model: { primary: `orca-router/${first}` } }
+        if (plan.write && plan.value) {
+          const prior = current.agents?.defaults?.model
+          next.agents = {
+            ...(current.agents ?? {}),
+            defaults: {
+              ...(current.agents?.defaults ?? {}),
+              model: {
+                ...(prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : {}),
+                primary: plan.value
+              }
+            }
+          }
+          rememberApplied(context, 'model', plan.value)
         }
-      }
-      return next
-    })
+        return next
+      })
+    }
     written.push('openclaw')
   }
   // OMP discovers models itself with `openai-models-list`, so its picker always
   // reflects the gateway's current /v1/models.
   if (on('omp')) {
-    applyYaml(targets.ompModels.yaml, [
-      'providers:',
-      '  orca-router:',
-      `    baseUrl: ${v1}`,
-      `    apiKey: ${token}`,
-      '    api: openai-completions',
-      '    authHeader: true',
-      '    discovery:',
-      '      type: openai-models-list',
-      '      injectV1: false'
-    ])
-    if (first) {
-      applyYaml(targets.ompConfig.yaml, [
-        'modelRoles:',
-        `  default: orca-router/${first}`
-      ])
-    }
+    transformFile(targets.ompModels.yaml, (text) => {
+      const clean = stripManaged(text)
+      const provider = [
+        '  orca-router:',
+        `    baseUrl: ${v1}`,
+        `    apiKey: ${token}`,
+        '    api: openai-completions',
+        '    authHeader: true',
+        '    discovery:',
+        '      type: openai-models-list',
+        '      injectV1: false'
+      ]
+      return upsertYamlSectionMapEntry(clean, 'providers', 'orca-router', provider) ?? text
+    })
+    transformFile(targets.ompConfig.yaml, (text) => {
+      const clean = stripManaged(text)
+      const rawModelIds = modelIds.map((id) => `orca-router/${id}`)
+      const context = modelContext(modelState, 'omp', rawModelIds)
+      const currentModel = yamlSectionScalar(clean, 'modelRoles', 'default') || yamlSectionScalar(text, 'modelRoles', 'default')
+      const plan = planAgentModel({
+        current: currentModel,
+        rawModelIds,
+        fallback: first ? `orca-router/${first}` : '',
+        context
+      })
+      const keep = plan.write ? plan.value : currentModel
+      if (!keep) return clean
+      if (yamlSectionScalar(clean, 'modelRoles', 'default') === keep) return clean
+      const next = upsertYamlSectionScalar(clean, 'modelRoles', 'default', keep)
+      if (next === null) return text
+      if (plan.write && plan.value) rememberApplied(context, 'model', plan.value)
+      return next
+    })
     written.push('omp')
   }
   // Hermes reads custom_providers with a model map plus per-role pins.
   if (on('hermes')) {
-    applyYaml(targets.hermes.yaml, [
-      'custom_providers:',
-      '  - name: orca-router',
-      `    base_url: ${v1}`,
-      '    key_env: LLM_ROUTER_API_KEY',
-      '    models:',
-      ...(modelIds.length ? modelIds.map((id) => `      ${JSON.stringify(id)}: {}`) : ['      {}']),
-      ...(first ? [
-        'model:',
-        '  default: ' + first,
-        '  provider: orca-router'
-      ] : [])
-    ])
+    transformFile(targets.hermes.yaml, (text) => {
+      const clean = stripManaged(text)
+      const context = modelContext(modelState, 'hermes', modelIds)
+      const currentModel = yamlSectionScalar(clean, 'model', 'default') || yamlSectionScalar(text, 'model', 'default')
+      const plan = planAgentModel({ current: currentModel, rawModelIds: modelIds, fallback: first, context })
+      let next = clean
+      const keep = plan.write ? plan.value : currentModel
+      if (keep && yamlSectionScalar(next, 'model', 'default') !== keep) {
+        next = upsertYamlSectionScalar(next, 'model', 'default', keep)
+        if (next === null) return text
+      }
+      if (keep) {
+        const provider = yamlSectionScalar(next, 'model', 'provider')
+        if (provider !== 'orca-router' && (plan.write || (plan.state === 'routable' && !provider))) {
+          next = upsertYamlSectionScalar(next, 'model', 'provider', 'orca-router')
+          if (next === null) return text
+        }
+      }
+      const providerLines = [
+        '  - name: orca-router',
+        `    base_url: ${v1}`,
+        '    key_env: LLM_ROUTER_API_KEY',
+        '    models:',
+        ...(modelIds.length ? modelIds.map((id) => `      ${JSON.stringify(id)}: {}`) : ['      {}'])
+      ]
+      next = upsertYamlListEntry(
+        next,
+        'custom_providers',
+        (chunk) => chunk.some((line) => /name:\s*['"]?orca-router['"]?(?:\s+#.*)?\s*$/.test(line.trim())),
+        providerLines
+      )
+      if (next === null) return text
+      if (plan.write && plan.value) rememberApplied(context, 'model', plan.value)
+      return next
+    })
     applyEnvFile(targets.hermes.env, [['LLM_ROUTER_API_KEY', token]])
     written.push('hermes')
   }
-  // jcode keeps a single pinned provider profile in TOML.
+  // jcode keeps provider profiles in TOML. Its default model lives under
+  // [provider] (default_provider/default_model), not inside the provider table.
   if (on('jcode')) {
-    applyYaml(targets.jcode.toml, [
-      '[providers.orca-router]',
-      'type = "openai-compatible"',
-      `base_url = ${tomlString(v1)}`,
-      `api_key = ${tomlString(token)}`,
-      ...(first ? [`default_model = ${tomlString(first)}`] : []),
-      'requires_api_key = false'
-    ])
+    transformFile(targets.jcode.toml, (text) => {
+      const clean = stripManaged(text)
+      const context = modelContext(modelState, 'jcode', modelIds)
+      const currentModel = tomlTableValue(clean, 'provider', 'default_model') || tomlTableValue(text, 'provider', 'default_model')
+      const plan = planAgentModel({ current: currentModel, rawModelIds: modelIds, fallback: first, context })
+      let next = upsertTomlTable(clean, 'providers.orca-router', [
+        'type = "openai-compatible"',
+        `base_url = ${tomlString(v1)}`,
+        `api_key = ${tomlString(token)}`,
+        'requires_api_key = false'
+      ])
+      if (plan.write && plan.value) {
+        next = upsertTomlTableKey(next, 'provider', 'default_provider', tomlString('orca-router'))
+        next = upsertTomlTableKey(next, 'provider', 'default_model', tomlString(plan.value))
+        rememberApplied(context, 'model', plan.value)
+      } else if (currentModel) {
+        const provider = tomlTableValue(next, 'provider', 'default_provider')
+        if (provider === 'orca-router' && tomlTableValue(next, 'provider', 'default_model') !== currentModel) {
+          next = upsertTomlTableKey(next, 'provider', 'default_model', tomlString(currentModel))
+        }
+      }
+      return next
+    })
     written.push('jcode')
   }
 
+  if (modelIds.length) pruneOpenCodeModelState(modelIds)
+  for (const id of Object.keys(modelState)) {
+    if (!on(id)) delete modelState[id]
+  }
+  saveModelState(modelState)
   return written
 }
 
@@ -856,6 +1612,7 @@ export function restoreAgentConfigs() {
     rmSync(backup, { force: true })
   }
   rmSync(MANIFEST, { force: true })
+  rmSync(MODEL_STATE_FILE, { force: true })
   for (const backup of readdirSafe(BACKUP_DIR)) {
     // Only hex-encoded absolute paths are ours. `.DS_Store`, `created.json`
     // and stray files must never become an empty path that writes in the CWD.

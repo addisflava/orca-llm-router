@@ -1020,6 +1020,7 @@ const OPENCODE_USER_DIR = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.
 const OPENCODE_USER_FILE = join(OPENCODE_USER_DIR, 'opencode.jsonc')
 const OPENCODE_USER_BACKUP = `${OPENCODE_USER_FILE}.orca-backup`
 const LEGACY_ROUTER_PROVIDERS = ['claude-code-router']
+let opencodeJsoncWarned = false
 
 // OpenCode v2 keeps a background service that loads config once at startup.
 // Rewriting ~/.config/opencode/opencode.jsonc is not enough: without a reload
@@ -1040,6 +1041,69 @@ function reloadOpenCodeConfig() {
   }
 }
 
+// OpenCode's config file is JSONC. Strip comments/trailing commas so a file
+// that only uses JSONC syntax can still be merged, but report whether the
+// original carried comments: those cannot be round-tripped and must not be
+// silently lost.
+function parseOpenCodeJsonc(text) {
+  const source = String(text ?? '')
+  let stripped = ''
+  let hasComments = false
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]
+    if (inString) {
+      stripped += ch
+      if (escaped) { escaped = false; continue }
+      if (ch === '\\') { escaped = true; continue }
+      if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') { inString = true; stripped += ch; continue }
+    if (ch === '/' && source[i + 1] === '/') {
+      hasComments = true
+      i += 2
+      while (i < source.length && source[i] !== '\n') i++
+      if (i < source.length) stripped += '\n'
+      continue
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      hasComments = true
+      i += 2
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++
+      i++
+      continue
+    }
+    stripped += ch
+  }
+  let cleaned = ''
+  inString = false
+  escaped = false
+  for (let i = 0; i < stripped.length; i++) {
+    const ch = stripped[i]
+    if (inString) {
+      cleaned += ch
+      if (escaped) { escaped = false; continue }
+      if (ch === '\\') { escaped = true; continue }
+      if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') { inString = true; cleaned += ch; continue }
+    if (ch === ',') {
+      let j = i + 1
+      while (j < stripped.length && /\s/.test(stripped[j])) j++
+      if (stripped[j] === '}' || stripped[j] === ']') continue
+    }
+    cleaned += ch
+  }
+  try {
+    return { ok: true, value: JSON.parse(cleaned), hasComments }
+  } catch {
+    return { ok: false, hasComments }
+  }
+}
+
 function syncOpenCodeUserConfig(config, { base, token }) {
   // Callers only invoke this after an explicit opt-in (Agents tab toggle or
   // routeOutsideOrca), so create the config dir/file when OpenCode has not
@@ -1050,10 +1114,29 @@ function syncOpenCodeUserConfig(config, { base, token }) {
   if (existsSync(OPENCODE_USER_FILE)) {
     try {
       before = readFileSync(OPENCODE_USER_FILE, 'utf8')
+    } catch {
+      return null
+    }
+    try {
       existing = JSON.parse(before)
     } catch {
-      // JSONC with comments (or a broken file): never rewrite what we cannot
-      // round-trip. The per-launch config still covers Orca-started agents.
+      const jsonc = parseOpenCodeJsonc(before)
+      if (!jsonc.ok || jsonc.hasComments) {
+        // Comments cannot be round-tripped through JSON.stringify. Leave the
+        // file alone and say so; Orca launches still use a generated config.
+        if (!opencodeJsoncWarned) {
+          opencodeJsoncWarned = true
+          console.warn(`[llm-router] OpenCode config ${OPENCODE_USER_FILE} has comments or could not be parsed; the global provider was not written. Orca launches still use a generated config.`)
+        }
+        return null
+      }
+      existing = jsonc.value
+    }
+    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {
+      if (!opencodeJsoncWarned) {
+        opencodeJsoncWarned = true
+        console.warn(`[llm-router] OpenCode config ${OPENCODE_USER_FILE} is not a JSON object; the global provider was not written.`)
+      }
       return null
     }
     if (!existsSync(OPENCODE_USER_BACKUP)) {
@@ -1067,6 +1150,7 @@ function syncOpenCodeUserConfig(config, { base, token }) {
   const { document: generated } = buildOpenCodeConfig(config, { base, token, agentId: 'opencode' })
   const document = mergeOpenCodeConfig(existing, generated, LEGACY_ROUTER_PROVIDERS)
   const serialized = `${JSON.stringify(document, null, 2)}\n`
+  opencodeJsoncWarned = false
   if (serialized === before) return OPENCODE_USER_FILE
   try {
     mkdirSync(dirname(OPENCODE_USER_FILE), { recursive: true })
@@ -1095,7 +1179,17 @@ export function restoreOpenCodeUserConfig() {
       return true
     }
     if (!existsSync(OPENCODE_USER_FILE)) return false
-    const document = JSON.parse(readFileSync(OPENCODE_USER_FILE, 'utf8'))
+    let document
+    try {
+      document = JSON.parse(readFileSync(OPENCODE_USER_FILE, 'utf8'))
+    } catch {
+      const jsonc = parseOpenCodeJsonc(readFileSync(OPENCODE_USER_FILE, 'utf8'))
+      if (!jsonc.ok || jsonc.hasComments) {
+        console.warn(`[llm-router] OpenCode config ${OPENCODE_USER_FILE} could not be parsed during restore; leaving it untouched.`)
+        return false
+      }
+      document = jsonc.value
+    }
     if (!document || typeof document !== 'object') return false
     let changed = false
     if (document.provider && typeof document.provider === 'object' && 'orca-router' in document.provider) {
