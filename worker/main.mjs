@@ -2622,8 +2622,9 @@ function refreshModelsDev(orca) {
 
 async function testProviders(only) {
   const results = []
-  // "Test all" skips switched-off providers; a single provider's Test button
-  // still probes it so it can be checked before turning it back on.
+  // "Test all" skips switched-off providers. A direct router.testProvider
+  // call can still name one, but the collapsed provider row offers no Test
+  // button: switch the provider back on to probe it from the panel.
   for (const provider of effectiveConfig().providers.filter((item) => (only ? item.name === only : item.enabled !== false))) {
     const started = Date.now()
     const key = (provider.keys ?? []).map((entry) => secretsCache.get(entry.secretKey)).find(Boolean)

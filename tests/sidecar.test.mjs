@@ -84,6 +84,7 @@ import { createAnthropicSseTranslator } from '../worker/anthropic-stream.mjs'
 import {
   classifyKeyFailure,
   createSchedulerState,
+  looksLikeCredentialRejection,
   normalizeCircuitBreaker,
   normalizeProviderHealth,
   normalizeScheduler,
@@ -463,6 +464,7 @@ test('normalizeConfig migrates legacy upstreams/routes', () => {
 
 test('a provider has its own switch, separate from its key pool', () => {
   const normalized = normalizeConfig({
+    version: 5,
     providers: [
       {
         name: 'keyed',
@@ -2687,6 +2689,36 @@ test('credential pool rotates to the next key after an auth error', async () => 
   )
 })
 
+test('a 401 that only says the key is invalid in its message rotates', async () => {
+  const config = pooledConfig([
+    { id: 'bad', secretKey: 'deepseek-key-1', enabled: true },
+    { id: 'good', secretKey: 'deepseek-key-2', enabled: true }
+  ])
+  config.retries = 1
+  let calls = 0
+  await withSidecar(
+    config,
+    async () => {
+      calls++
+      if (calls === 1) {
+        return new Response(JSON.stringify({ error: { message: 'Invalid API key provided' } }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+      return new Response(JSON.stringify({ id: 'r1', choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    },
+    async (base) => {
+      assert.equal((await proxy(base)).status, 200, 'the second credential serves it')
+      assert.equal(calls, 2)
+    },
+    { 'deepseek-key-1': 'sk-first', 'deepseek-key-2': 'sk-second' }
+  )
+})
+
 test('credential pool round-robins between keys across requests', async () => {
   const config = pooledConfig([
     { id: 'first', secretKey: 'deepseek-key-1', enabled: true },
@@ -2827,11 +2859,27 @@ test('scheduler normalization and Retry-After parsing are bounded', () => {
 
 test('a v3 config migrates its legacy 420 exhausted status to 429', () => {
   const migrated = normalizeConfig({ version: 3, scheduler: { exhaustedStatus: 420 } })
-  assert.equal(migrated.version, 4)
+  assert.equal(migrated.version, 5)
   assert.equal(migrated.scheduler.exhaustedStatus, 429)
   const explicit = normalizeConfig({ version: 4, scheduler: { exhaustedStatus: 420 } })
-  assert.equal(explicit.version, 4)
+  assert.equal(explicit.version, 5)
   assert.equal(explicit.scheduler.exhaustedStatus, 420, 'a v4 config can still opt into 420 explicitly')
+})
+
+test('a pre-v5 keyed provider switch migrates to the independent switch', () => {
+  const legacy = normalizeConfig({
+    version: 4,
+    providers: [{
+      name: 'keyed',
+      baseUrl: 'https://api.example.com/v1',
+      enabled: false,
+      keys: [{ id: 'off', secretKey: 'keyed-off', enabled: false }]
+    }]
+  })
+  assert.equal(legacy.version, 5)
+  assert.equal(legacy.providers[0].enabled, true, 'a pre-v5 keyed flag was derived from the keys, not a provider switch')
+  const explicit = normalizeConfig({ version: 5, providers: [{ ...legacy.providers[0], enabled: false }] })
+  assert.equal(explicit.providers[0].enabled, false, 'a v5 provider switch is explicit')
 })
 
 test('classifyKeyFailure reads quota, window, auth and unknown failures apart', () => {
@@ -2958,6 +3006,27 @@ test('classifyKeyFailure reads quota, window, auth and unknown failures apart', 
   assert.equal(classifyKeyFailure({ status: 401, message: 'The Secret Manager API is disabled for this project', now }), null)
   assert.equal(classifyKeyFailure({ status: 401, message: 'Invalid request: token budget exceeded for this organization', now }), null)
   assert.equal(classifyKeyFailure({ status: 401, message: 'model not enabled for this region', now }), null)
+  assert.equal(
+    looksLikeCredentialRejection({ message: 'Unauthorized: the token exchange failed because the service is disabled' }),
+    false
+  )
+  assert.equal(looksLikeCredentialRejection({ code: 'unauthorized' }), true, 'a bare unauthorized code still counts')
+  // Rolling-window wording and negations are not spent balances, including
+  // the forms that name the next/current window explicitly.
+  for (const message of [
+    '当前分钟配额不足',
+    '本小时配额已用完',
+    '配额没有耗尽',
+    'You have exhausted your quota for the next minute',
+    'You have used up your quota for the current 60 seconds',
+    'Your quota is exhausted for the next minute'
+  ]) {
+    assert.equal(
+      classifyKeyFailure({ status: 429, code: 'Throttling.AllocationQuota', message, now }),
+      null,
+      `rolling or negated wording stays a plain 429: ${message}`
+    )
+  }
   // Nothing to act on: forwarded as-is, remembered as nothing.
   assert.equal(classifyKeyFailure({ status: 429, now }), null)
   assert.equal(classifyKeyFailure({ status: 429, code: 'rate_limit_error', now }), null)

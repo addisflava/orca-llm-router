@@ -529,11 +529,11 @@ test('each kind of held key gets its own framed icon', async () => {
   await new Promise((resolve) => setTimeout(resolve, 20))
   await app.settled()
   try {
-    const spent = app.find({ label: /Quota exhausted/ })
+    const spent = app.find({ label: /quota exhausted/ })
     assert.equal(spent?.props.icon, 'error', 'a spent balance is the error glyph')
-    const windowed = app.find({ label: /Rate limited/ })
+    const windowed = app.find({ label: /rate limited/ })
     assert.equal(windowed?.props.icon, 'warning', 'a rolling limit is the warning glyph')
-    const rejected = app.find({ label: /Key rejected/ })
+    const rejected = app.find({ label: /key rejected/ })
     assert.equal(rejected?.props.icon, 'plug', 'a rejected credential is the plug glyph')
     for (const mark of [spent, windowed, rejected]) {
       assert.equal(mark?.props.variant, 'outline', 'every held key sits in a frame')
@@ -541,7 +541,7 @@ test('each kind of held key gets its own framed icon', async () => {
     assert.equal(spent?.props.tone, 'danger', 'a spent balance frames red')
     assert.equal(windowed?.props.tone, undefined, 'a rolling limit keeps the neutral frame')
     assert.equal(rejected?.props.tone, 'danger', 'a rejected credential frames red')
-    assert.match(String(rejected?.label), /until the key is edited/, 'an auth mark has no countdown')
+    assert.match(String(rejected?.props?.tooltip ?? ''), /until the key is edited/, 'an auth mark has no countdown')
   } finally {
     await app.unmount()
   }
@@ -1158,6 +1158,38 @@ test('custom provider form uses the same grouped sections as the editor', async 
     await app.press({ text: 'Add endpoint' })
     await app.settled()
     assert.ok(app.find({ label: 'Base URL 2' }), 'a second endpoint can be edited')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('leaving Add provider discards the custom form draft', async () => {
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': { config },
+      'router.usage': usage,
+      'router.presets': { presets: [] },
+      'router.keyUsage': { providers: [] }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    await app.press({ text: 'Add provider' })
+    await app.press({ text: 'Custom provider' })
+    await app.settled()
+    await app.type({ label: 'Name' }, 'scratch', { replace: true })
+    await app.toggle(app.find({ label: 'Enabled' }))
+    assert.equal(app.valueOf(app.find({ label: 'Enabled' })), false, 'the draft switch can be turned off')
+    await app.press({ text: '← Back' })
+    await app.settled()
+    await app.press({ text: 'Add provider' })
+    await app.press({ text: 'Custom provider' })
+    await app.settled()
+    assert.equal(app.valueOf(app.find({ label: 'Enabled' })), true, 'the switch starts on again after Back')
+    assert.equal(app.valueOf(app.find({ label: 'Name' })), '', 'the custom draft is discarded on Back')
   } finally {
     await app.unmount()
   }
@@ -1823,7 +1855,7 @@ test('editing and saving an OceanToken usage source keeps its POST method', asyn
   await app.settled()
 
   try {
-    await app.press({ text: 'Edit' })
+    await app.press({ label: 'Edit provider oceantoken' })
     await app.settled()
     assert.equal(app.valueOf({ label: 'Method' }), 'POST', 'the saved POST method is shown in the form')
     await app.press({ text: 'Save usage source' })
@@ -1956,10 +1988,6 @@ test('fetching models from the provider editor returns to the same editor', asyn
     await app.press({ text: '← Back' })
     await app.settled()
     assert.ok(app.find({ label: 'Base URL' }), 'Back returns to the provider editor')
-  } finally {
-    await app.unmount()
-  }
-})
   } finally {
     await app.unmount()
   }

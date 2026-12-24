@@ -223,8 +223,8 @@ const QUOTA_ERROR_PATTERN = /insufficient_quota|credit_balance_exhausted|insuffi
 // negation ("... not been exhausted") stays a plain 429 forwarded verbatim.
 const DASHSCOPE_QUOTA_CODE = /Throttling\.AllocationQuota/i
 const QUOTA_EXHAUSTED_MESSAGE_PATTERN = /quota[^.]{0,30}(?:exhausted|depleted|used up)|(?:exhausted|depleted|used up)[^.]{0,30}quota|(?:额度|配额)[^。]{0,20}(?:用完|耗尽|不足)/i
-const QUOTA_WINDOW_MESSAGE_PATTERN = /\b(?:this|the current|each)\s+(?:second|minute|hour|day|week|month)\b|\bper[-\s]+(?:second|minute|hour|day|week|month)\b|每(?:秒|分钟|小时|天|周|月)/i
-const NEGATED_QUOTA_MESSAGE_PATTERN = /\b(?:not|never|no longer|isn'?t|wasn'?t|hasn'?t|haven'?t)\b[^.]{0,24}(?:exhausted|depleted|used up)|未[^。]{0,6}(?:用完|耗尽)/i
+const QUOTA_WINDOW_MESSAGE_PATTERN = /\b(?:this|that|the current|the next|each|next)\s+(?:\d+\s+)?(?:second|minute|hour|day|week|month)s?\b|\bper[-\s]+(?:second|minute|hour|day|week|month)s?\b|(?:本|该|当前|这|下(?:一|个)?|每)\s*(?:\d+\s*)?(?:秒|分钟|小时|天|周|月)/i
+const NEGATED_QUOTA_MESSAGE_PATTERN = /\b(?:not|never|no longer|isn'?t|wasn'?t|aren'?t|weren'?t|hasn'?t|haven'?t|didn'?t|doesn'?t)\b[^.]{0,24}(?:exhausted|depleted|used up)|(?:没有|没|尚未|并未|还未|未)[^。]{0,6}(?:用完|耗尽)/i
 // Providers word a rejected credential differently: `invalid_api_key`,
 // `API_KEY_INVALID`, "Invalid API key provided", "Your API token has expired",
 // and Gemini's "API key not valid. Please pass a valid API key."

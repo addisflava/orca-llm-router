@@ -181,7 +181,7 @@ export function resolveUsageFetch(provider) {
 // Config defaults and normalization (including legacy upstreams -> providers).
 // ---------------------------------------------------------------------------
 export const DEFAULT_CONFIG = {
-  version: 4,
+  version: 5,
   token: 'orca-router',
   providers: [],
   // A route is a model name agents send, backed by one or more
@@ -651,6 +651,17 @@ export function normalizeConfig(input) {
   } else if (Array.isArray(providers)) {
     providers = providers.map(normalizeProvider)
   }
+  // v5 makes the provider switch independent from the key pool. Before v5 a
+  // keyed provider's `enabled` was derived from its keys and persisted that
+  // way, so a stored `false` was not an explicit provider switch: it just
+  // meant every key was off. Turn the switch on and let the key switches
+  // decide usability, so enabling a key later makes the provider routable
+  // again without a second trip to the form.
+  if (sourceVersion < 5 && Array.isArray(providers)) {
+    providers = providers.map((provider) => (
+      (provider.keys ?? []).length ? { ...provider, enabled: true } : provider
+    ))
+  }
   // Version gate: v3 stores `routes` (the failover unit) and `policies`
   // (global request matchers). Legacy configs (version < 3) used `routes`
   // for the policies and `resolvers`/`modelGroups` for the routes.
@@ -700,7 +711,7 @@ export function normalizeConfig(input) {
     : (source.scheduler ?? DEFAULT_CONFIG.scheduler)
   return {
     ...structuredClone(DEFAULT_CONFIG),
-    version: 4,
+    version: 5,
     token: source.token ?? DEFAULT_CONFIG.token,
     defaultModel: typeof source.defaultModel === 'string' ? source.defaultModel : DEFAULT_CONFIG.defaultModel,
     providers: providers ?? [],

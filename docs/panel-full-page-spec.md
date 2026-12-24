@@ -3,7 +3,7 @@
 - 状态：已实现（2026-12-06）；待提交。
 - 2026-12-10：移除 Providers 顶部的全局 **Fetch all models**；保留每个 provider 的 **Fetch models** 和 Route 目标里的 **Fetch all models from all providers**。
 - 起草：2026-12-06，worktree `panel-fullpage`（分支 `feat/panel-fullpage`，基于 `diag/fetch-observability` / `b543559`）。
-- 范围：只改 `src/panel.tsx` 的面板呈现与页面状态；不改 worker、协议、配置结构、路由与调度行为。
+- 范围：主体是 `src/panel.tsx` 的面板呈现与页面状态。2026-12-24 同 PR 另含两项：provider 独立开关（含配置 `version` 5 迁移）与 DashScope 429 / 403 判定修正；其余协议、路由与调度行为不改。
 
 ## 1. 问题和目标
 

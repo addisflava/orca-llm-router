@@ -680,9 +680,29 @@ async function closeWebchatFlows() {
   set(webchatReconnectFor, '')
 }
 
+function resetAddProviderDraft() {
+  set(addMode, 'preset')
+  set(presetId, '')
+  set(presetName, '')
+  set(presetKeys, [blankKeyDraft()])
+  set(presetNameEditing, false)
+  set(customName, '')
+  set(customEnabled, true)
+  set(customEndpoints, [{ baseUrl: '', protocols: ['openai'] }])
+  set(customModels, '')
+  set(customKeys, [blankKeyDraft()])
+  set(customUsageDraft, { endpoint: '', auth: 'provider-api-key', meters: '' })
+}
+
+function openAddProvider() {
+  resetAddProviderDraft()
+  set(addProviderOpen, true)
+}
+
 function exitAddProvider() {
   closeModelPicker()
   void closeWebchatFlows()
+  resetAddProviderDraft()
   set(addProviderOpen, false)
 }
 
@@ -3657,8 +3677,7 @@ function Overview() {
               tone="accent"
               onPress={() => {
                 set(tab, 'providers')
-                set(addMode, 'preset')
-                set(addProviderOpen, true)
+                openAddProvider()
               }}
             >
               Add a provider
@@ -5668,10 +5687,7 @@ function Providers() {
           variant="solid"
           tone="accent"
           icon="add"
-          onPress={() => {
-            set(addMode, 'preset')
-            set(addProviderOpen, true)
-          }}
+          onPress={openAddProvider}
         >
           Add provider
         </Button>
