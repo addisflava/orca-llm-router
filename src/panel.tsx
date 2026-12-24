@@ -770,7 +770,7 @@ async function addCustomProvider() {
   set(error, '')
   flash('')
   const saved = await saveConfig((next) => {
-    next.providers.push({ name, baseUrl: endpoints[0].baseUrl, endpoints, protocols, models, keys: [], enabled: read(customEnabled) })
+    next.providers.push({ name, type: 'custom', baseUrl: endpoints[0].baseUrl, endpoints, protocols, models, keys: [], enabled: read(customEnabled) })
   })
   if (!saved) return
   let added = 0
@@ -2338,6 +2338,18 @@ async function exportConfig() {
     flash(`Config exported to ${result.file} (${result.json.length} bytes).`)
   } catch (cause) {
     set(error, `Export failed: ${(cause as Error).message}`)
+  }
+}
+
+async function refreshModelsDevCatalog() {
+  set(error, '')
+  flash('')
+  try {
+    const result = await plugin.request('router.modelsDev.refresh', {})
+    flash(`models.dev catalog refreshed (${result.providers} provider${result.providers === 1 ? '' : 's'}).`)
+    await refresh()
+  } catch (cause) {
+    set(error, `models.dev refresh failed: ${(cause as Error).message}`)
   }
 }
 
@@ -4011,6 +4023,9 @@ function KeyUsageBar({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyPr
 function ProviderEditPage({ name }: { name: string }) {
   const provider = read(providers).find((item) => item.name === name)
   const cfg = configProvider(name)
+  // A preset provider's base URL comes from models.dev (or the preset's local
+  // fallback) and cannot be edited here; only custom providers own their URL.
+  const presetOwned = cfg?.type === 'preset' && Boolean(cfg?.preset)
   const usageNoteFor = read(usageNote)
   const note = usageNoteFor?.provider === name ? usageNoteFor : null
   if (!provider) {
@@ -4064,7 +4079,9 @@ function ProviderEditPage({ name }: { name: string }) {
             </Row>
             <FormGroup
               title={read(providerEditEndpoints).length > 1 ? 'Endpoints' : 'Endpoint'}
-              description="Base URLs and the protocols each one serves."
+              description={presetOwned
+                ? 'Base URL comes from models.dev for this preset and cannot be changed.'
+                : 'Base URLs and the protocols each one serves.'}
             >
                 {read(providerEditEndpoints).map((endpoint, index) => (
               <Stack key={index} gap="xs">
@@ -4078,10 +4095,11 @@ function ProviderEditPage({ name }: { name: string }) {
                       labelHidden
                       placeholder="https://api.example.com/v1"
                       value={endpoint.baseUrl}
+                      disabled={presetOwned}
                       onChange={(value) => updateEditEndpoint(index, { baseUrl: value })}
                     />
                   </Box>
-                  {read(providerEditEndpoints).length > 1 ? (
+                  {read(providerEditEndpoints).length > 1 && !presetOwned ? (
                     <IconButton
                       size="xs"
                       icon="delete"
@@ -4105,21 +4123,23 @@ function ProviderEditPage({ name }: { name: string }) {
                 />
                 </Stack>
               ))}
-                <Row gap="xs" wrap align="center">
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    icon="add"
-                    onPress={() =>
-                      set(providerEditEndpoints, [
-                        ...read(providerEditEndpoints),
-                        { baseUrl: '', protocols: [] }
-                      ])
-                    }
-                  >
-                    Add endpoint
-                  </Button>
-                </Row>
+                {presetOwned ? null : (
+                  <Row gap="xs" wrap align="center">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      icon="add"
+                      onPress={() =>
+                        set(providerEditEndpoints, [
+                          ...read(providerEditEndpoints),
+                          { baseUrl: '', protocols: [] }
+                        ])
+                      }
+                    >
+                      Add endpoint
+                    </Button>
+                  </Row>
+                )}
               </FormGroup>
               <FormGroup title="Models" description="Model IDs, optionally `id | contextWindow | maxOutput`.">
                 <Textarea
@@ -5491,7 +5511,8 @@ function AddProviderPage() {
               </Text>
               {preset?.defaultModels.length ? (
                 <Text muted size="xs">
-                  Suggested models: {preset.defaultModels.join(', ')}
+                  Suggested models: {preset.defaultModels.slice(0, 8).join(', ')}
+                  {preset.defaultModels.length > 8 ? ` +${preset.defaultModels.length - 8} more` : ''}
                 </Text>
               ) : null}
               <InlineNameField
@@ -7118,6 +7139,9 @@ function Import() {
         </Button>
         <Button variant="outline" icon="refresh" onPress={() => void checkLocalRouters()} disabled={isDetecting}>
           {isDetecting ? 'Detecting…' : 'Detect local routers'}
+        </Button>
+        <Button variant="outline" icon="refresh" onPress={() => void refreshModelsDevCatalog()}>
+          Refresh models.dev
         </Button>
       </Row>
 

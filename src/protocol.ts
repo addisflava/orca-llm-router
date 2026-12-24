@@ -70,6 +70,7 @@ declare module 'orca' {
       }
     }
     'router.presets': { input: Record<string, never>; output: { presets: ProviderPreset[] } }
+    'router.modelsDev.refresh': { input: Record<string, never>; output: { ok: true; changed: boolean; providers: number } }
     'router.config.get': { input: Record<string, never>; output: { config: RouterConfig } }
     'router.config.save': { input: { config: RouterConfig }; output: { ok: true } }
     'router.config.export': { input: Record<string, never>; output: { config: RouterConfig; json: string; file: string } }
@@ -343,6 +344,8 @@ export interface ProviderHealthView {
 export interface ProviderView {
   name: string
   displayName?: string
+  /** preset / custom / webchat. */
+  type?: ProviderKind
   baseUrl: string
   protocols: string[]
   models?: string[]
@@ -568,10 +571,17 @@ export interface ResponseCacheConfig {
   maxTemperature?: number
 }
 
+/** How a provider gets its endpoint: a preset (base URL from models.dev), a custom URL, or a web-chat subscription. */
+export type ProviderKind = 'preset' | 'custom' | 'webchat'
+
 export interface ProviderConfig {
   name: string
   displayName?: string
-  baseUrl: string
+  /** preset: models.dev/local lookup; custom: its own URL; webchat: no URL. */
+  type?: ProviderKind
+  /** Preset id when `type` is `preset`; the config file stores no base URL for it. */
+  preset?: string
+  baseUrl?: string
   endpoints?: { baseUrl: string; protocols: string[] }[]
   protocols: string[]
   models: {

@@ -31,7 +31,9 @@ import { delimiter, dirname, join } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
 import {
   DEFAULT_CONFIG,
+  MODELS_DEV_URL_ALIASES,
   PROVIDER_PRESETS,
+  applyPresetUrls,
   createSidecar,
   convertLegacyConfig,
   convertClaudeCodeRouterConfig,
@@ -52,6 +54,8 @@ import {
   mergeOpenCodeConfig,
   agentProfileFor,
   providerFromPreset,
+  resolvedPreset,
+  stripPresetUrls,
   isWebChatTransport,
   webchatCatalog,
   webchatConfigured,
@@ -59,6 +63,7 @@ import {
   normalizeBaseUrlInput
 } from './sidecar.mjs'
 import { normalizeVpnServer } from './proxy.mjs'
+import { compactModelCost, createPriceCatalog, priceEntriesFromModelsDev } from './pricing.mjs'
 import {
   createFetchObserver,
   createFailureLogger,
@@ -80,6 +85,10 @@ import { ORCA_AGENTS } from './orca-agents.mjs'
 import { AGENT_CONFIG_AGENT_IDS, agentConfigInstalled, restoreAgentConfigs, writeAgentConfigs, writeKiloLaunchConfig, writePiLaunchConfig, piLaunchInfo, KILO_CONFIG_FILE } from './agent-config.mjs'
 
 const CONFIG_KEY = 'router.config'
+// Compact models.dev provider catalog (id -> { api?, models, costs? }) behind
+// preset base URLs, suggested models and pricing; refreshed with the window
+// cache.
+const MODELS_DEV_CATALOG_KEY = 'router.modelsDevCatalog'
 // Usage counters and provider health are runtime state, not settings. They are
 // snapshotted separately so a plugin restart keeps the 24h windows and badges.
 const RUNTIME_KEY = 'router.runtime'
@@ -100,6 +109,9 @@ let lastLogPersistAt = 0
 let logFlushTimer = null
 let logWrite = Promise.resolve()
 let config = null
+let modelsDevCatalog = {}
+let priceCatalog = createPriceCatalog([])
+let modelsDevTimer = null
 let settings = { enabled: true, routeOutsideOrca: false, port: 18080, bindHost: '127.0.0.1', timeoutMs: 600000, retries: 2, baseDelayMs: 200 }
 const secretsCache = new Map()
 const keyUsageCache = new Map()
@@ -1404,7 +1416,9 @@ function validateConfig(next) {
   if (!Array.isArray(next?.providers)) return 'providers must be an array'
   for (const provider of next.providers) {
     if (!provider?.name) return 'each provider needs a name'
-    if (!provider.baseUrl && !provider.endpoints?.length) return `provider ${provider.name} needs a baseUrl`
+    // Preset providers resolve their URL from models.dev and web-chat
+    // providers have no URL at all; only custom providers carry one.
+    if (!provider.baseUrl && !provider.endpoints?.length && !provider.preset && !provider.transport) return `provider ${provider.name} needs a baseUrl`
   }
   if (!Array.isArray(next?.routes)) return 'routes must be an array'
   if (!Array.isArray(next?.policies)) return 'policies must be an array'
@@ -1455,9 +1469,10 @@ async function persistConfig(orca, next, options = {}) {
   await mergeSecretsIntoConfig(normalized, config, options.preserveMissingKeys !== false)
   // Provider and key switches are independent; usability is derived at
   // resolve time (worker/sidecar.mjs providerUsable), not stored back here.
-  config = jsonSafe(normalizeConfig(normalized))
+  config = jsonSafe(applyPresetUrls(normalizeConfig(normalized), modelsDevCatalog))
   logMigrationSummary(previous, config)
-  await orca.storage.set(CONFIG_KEY, config)
+  // Preset providers keep no base URL in the config file.
+  await orca.storage.set(CONFIG_KEY, jsonSafe(stripPresetUrls(config)))
   await refreshSecrets(orca)
   // Keep the global Codex/OpenCode configs in sync with provider, key, and
   // Agents tab changes. Otherwise this clears any stale global block left by
@@ -1531,15 +1546,21 @@ export default async function activate(orca) {
   activeOrca = orca
   const stored = await storageGet(orca, CONFIG_KEY)
   const storedRuntime = await storageGet(orca, RUNTIME_KEY)
+  const storedCatalog = await storageGet(orca, MODELS_DEV_CATALOG_KEY)
+  modelsDevCatalog = storedCatalog.ok && storedCatalog.value?.providers && typeof storedCatalog.value.providers === 'object'
+    ? storedCatalog.value.providers
+    : {}
+  priceCatalog = createPriceCatalog(priceEntriesFromModelsDev(modelsDevCatalog))
   // Never replace what the store holds just because a read failed: a transient
   // error at activation used to overwrite an imported config with the default.
   if (stored.ok && stored.value && (stored.value.providers || stored.value.upstreams)) {
-    config = jsonSafe(normalizeConfig(stored.value))
+    config = jsonSafe(applyPresetUrls(normalizeConfig(stored.value), modelsDevCatalog))
   } else {
-    config = jsonSafe(normalizeConfig(structuredClone(DEFAULT_CONFIG)))
+    config = jsonSafe(applyPresetUrls(normalizeConfig(structuredClone(DEFAULT_CONFIG)), modelsDevCatalog))
   }
   logMigrationSummary(stored.ok ? stored.value : null, config)
-  if (stored.ok) await orca.storage.set(CONFIG_KEY, config).catch(() => {})
+  // Preset providers keep no base URL in the config file.
+  if (stored.ok) await orca.storage.set(CONFIG_KEY, jsonSafe(stripPresetUrls(config))).catch(() => {})
   await refreshSettings(orca)
   await refreshSecrets(orca)
   diagnosticsLog('info', `runtime node=${process.versions.node} electron=${process.versions.electron ?? '-'} fetch=${describeFetch(globalThis.fetch)} timeoutMs=${config.timeoutMs} retries=${config.retries} vpnServers=${config.vpnServers?.length ?? 0} handles=${describeActiveHandles()}`)
@@ -1556,7 +1577,7 @@ export default async function activate(orca) {
     })
     if (kept.length !== config.providers.length) {
       config = jsonSafe(normalizeConfig({ ...config, providers: kept }))
-      await orca.storage.set(CONFIG_KEY, config).catch(() => {})
+      await orca.storage.set(CONFIG_KEY, jsonSafe(stripPresetUrls(config))).catch(() => {})
     }
   }
 
@@ -1577,6 +1598,7 @@ export default async function activate(orca) {
   sidecar = createSidecar({
     getConfig: effectiveConfig,
     getSecret: (secretKey) => secretsCache.get(secretKey) ?? null,
+    getPriceCatalog: () => priceCatalog,
     fetchImpl: observedFetch.fetch,
     observeFetch: observedFetch.observe,
     initialState: storedRuntime.ok ? storedRuntime.value : null,
@@ -1606,6 +1628,12 @@ export default async function activate(orca) {
   // on the current provider/catalog is (re)published.
   await syncGlobalAgentConfig(orca, config).catch(reportCodexConfigFailure('sync'))
   refreshModelsDev(orca)
+  // Like OpenCode's hourly models.dev schedule: preset base URLs come from the
+  // catalog, so keep it fresh while the plugin is active.
+  if (modelsDevTimer == null && typeof setInterval === 'function') {
+    modelsDevTimer = setInterval(() => refreshModelsDev(orca), MODELS_DEV_TTL_MS)
+    modelsDevTimer.unref?.()
+  }
 
   // --- panel requests ---
   registerPanel(orca, 'router.status', async () => {
@@ -1862,8 +1890,20 @@ export default async function activate(orca) {
   registerPanel(orca, 'router.presets', async () => ({
     // Web-chat presets are configured from the dedicated Web Chat tab, not the
     // generic preset picker (they have no base URL and need browser login).
-    presets: PROVIDER_PRESETS.filter((preset) => !preset.transport)
+    // baseUrl and defaultModels come from the synced models.dev catalog where
+    // the preset follows it, else from the local preset.
+    presets: PROVIDER_PRESETS.filter((preset) => !preset.transport).map((preset) => resolvedPreset(preset, modelsDevCatalog))
   }))
+  registerPanel(orca, 'router.modelsDev.refresh', async () => {
+    const result = await syncModelsDevWindows(orca, { force: true })
+    if (!result.ok) {
+      const error = new Error('models.dev refresh failed')
+      error.code = 'upstream_error'
+      throw error
+    }
+    if (result.changed) await syncGlobalAgentConfig(orca, config).catch(reportCodexConfigFailure('sync'))
+    return { ok: true, changed: result.changed, providers: Object.keys(modelsDevCatalog).length }
+  })
   registerPanel(orca, 'router.config.get', async () => jsonSafe({ config }))
   registerPanel(orca, 'router.config.save', async ({ config: next }) => {
     const problem = validateConfig(next)
@@ -2010,7 +2050,7 @@ export default async function activate(orca) {
     }
   })
   registerPanel(orca, 'router.provider.addPreset', async ({ presetId, name, secretKey, value }) => {
-    const provider = providerFromPreset(presetId, { name, apiKeySecretKey: secretKey })
+    const provider = providerFromPreset(presetId, { name, apiKeySecretKey: secretKey, catalog: modelsDevCatalog })
     if (!provider) {
       const error = new Error(`unknown preset: ${presetId}`)
       error.code = 'invalid_params'
@@ -2527,7 +2567,12 @@ async function rememberModelLimits(orca, input) {
 // URL, so a configured provider gets real windows without a third-party file.
 const MODELS_DEV_URL = 'https://models.dev/api.json'
 const MODELS_DEV_SYNC_KEY = 'router.modelsDevSynced'
-const MODELS_DEV_TTL_MS = 24 * 60 * 60 * 1000
+// OpenCode refreshes its models.dev catalog every hour in the background. One
+// catalog now backs preset base URLs too, so a moved endpoint should not wait
+// a whole day to land.
+const MODELS_DEV_TTL_MS = 60 * 60 * 1000
+const MODELS_DEV_TIMEOUT_MS = 20_000
+const MODELS_DEV_ATTEMPTS = 3
 
 function normalizeBaseUrl(value) {
   return String(value ?? '').trim().replace(/\/+$/, '').toLowerCase()
@@ -2586,7 +2631,9 @@ export function modelsDevWindowsForConfig(config, catalog, at = Date.now()) {
   for (const provider of config?.providers ?? []) {
     if (isWebChatTransport(provider)) continue
     const baseUrl = normalizeBaseUrl(provider.baseUrl ?? provider.endpoints?.[0]?.baseUrl)
-    const index = baseUrl ? byApi.get(baseUrl) : null
+    // A provider still on a host models.dev renamed (and kept as a custom
+    // provider) matches through the alias table.
+    const index = baseUrl ? byApi.get(baseUrl) ?? byApi.get(MODELS_DEV_URL_ALIASES[baseUrl]) : null
     if (!index) continue
     for (const model of provider.models ?? []) {
       const key = `url:${baseUrl}\u0000${model.id}`
@@ -2604,23 +2651,80 @@ export function modelsDevWindowsForConfig(config, catalog, at = Date.now()) {
   return { windows, providerCount: byApi.size }
 }
 
+// Keep only what the router reads from models.dev: each provider's API URL, its
+// model ids, and (for the providers we quote) the per-model costs. The full
+// api.json is several megabytes; this compact catalog is what
+// router.modelsDevCatalog stores.
+// Costs ride along only for the preset providers we quote (their ids are the
+// models.dev provider ids); every provider's cost would grow the stored
+// catalog about tenfold for nothing.
+const PRICE_PROVIDERS = new Set(PROVIDER_PRESETS.filter((preset) => !preset.transport).map((preset) => preset.id))
+
+export function compactModelsDevCatalog(catalog) {
+  const providers = {}
+  for (const [id, provider] of Object.entries(catalog ?? {})) {
+    if (!provider || typeof provider !== 'object') continue
+    const api = String(provider.api ?? '').trim().replace(/\/+$/, '')
+    const models = Object.keys(provider.models ?? {})
+    if (!api && !models.length) continue
+    const entry = { ...(api ? { api } : {}), models }
+    // Costs only for the providers pricing looks up: every provider's cost
+    // would grow the stored catalog about tenfold for nothing.
+    if (PRICE_PROVIDERS.has(id)) {
+      const costs = {}
+      for (const [modelId, model] of Object.entries(provider.models ?? {})) {
+        const cost = compactModelCost(model?.cost)
+        if (cost) costs[modelId] = cost
+      }
+      if (Object.keys(costs).length) entry.costs = costs
+    }
+    providers[id] = entry
+  }
+  return providers
+}
+
+// models.dev is slow and occasionally flaky; retry transient failures the way
+// OpenCode's models.dev client does (short exponential backoff).
+async function fetchModelsDevData() {
+  let lastError
+  for (let attempt = 0; attempt < MODELS_DEV_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetch(MODELS_DEV_URL, { signal: AbortSignal.timeout(MODELS_DEV_TIMEOUT_MS) })
+      if (!response.ok) throw new Error(`models.dev returned ${response.status}`)
+      return await response.json()
+    } catch (cause) {
+      lastError = cause
+      if (attempt < MODELS_DEV_ATTEMPTS - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 200 * 2 ** attempt))
+      }
+    }
+  }
+  throw lastError
+}
+
 async function syncModelsDevWindows(orca, { force = false } = {}) {
   const stored = await storageGet(orca, MODELS_DEV_SYNC_KEY)
   const last = Number(stored.value?.at ?? 0)
-  if (!force && Date.now() - last < MODELS_DEV_TTL_MS) return false
+  if (!force && Date.now() - last < MODELS_DEV_TTL_MS) return { ok: true, changed: false }
   let data
   try {
-    const response = await fetch(MODELS_DEV_URL, { signal: AbortSignal.timeout(20000) })
-    if (!response.ok) throw new Error(`models.dev returned ${response.status}`)
-    data = await response.json()
+    data = await fetchModelsDevData()
   } catch (cause) {
     console.warn('[llm-router] models.dev refresh failed', cause?.message ?? cause)
     await orca.storage.set(MODELS_DEV_SYNC_KEY, { at: Date.now(), error: String(cause?.message ?? cause) }).catch(() => {})
-    return false
+    return { ok: false, changed: false }
   }
   const at = Date.now()
-  const { windows, providerCount } = modelsDevWindowsForConfig(config, data, at)
-  const next = structuredClone(config)
+  // The compact catalog carries preset base URLs: store it, resolve preset
+  // providers against it, then compute the window cache for the URLs the
+  // providers actually use now.
+  modelsDevCatalog = compactModelsDevCatalog(data)
+  priceCatalog = createPriceCatalog(priceEntriesFromModelsDev(modelsDevCatalog))
+  await orca.storage.set(MODELS_DEV_CATALOG_KEY, { at, providers: modelsDevCatalog }).catch(() => {})
+  const hydrated = applyPresetUrls(normalizeConfig(config), modelsDevCatalog)
+  const urlsChanged = JSON.stringify(hydrated.providers) !== JSON.stringify(config?.providers)
+  const { windows, providerCount } = modelsDevWindowsForConfig(hydrated, data, at)
+  const next = structuredClone(hydrated)
   next.modelWindows = { ...(next.modelWindows ?? {}) }
   let changed = false
   for (const [key, entry] of Object.entries(windows)) {
@@ -2629,10 +2733,9 @@ async function syncModelsDevWindows(orca, { force = false } = {}) {
     changed = true
   }
   await orca.storage.set(MODELS_DEV_SYNC_KEY, { at, providers: providerCount }).catch(() => {})
-  if (!changed) return false
   config = jsonSafe(normalizeConfig(next))
-  await orca.storage.set(CONFIG_KEY, config).catch(() => {})
-  return true
+  await orca.storage.set(CONFIG_KEY, jsonSafe(stripPresetUrls(config))).catch(() => {})
+  return { ok: true, changed: changed || urlsChanged }
 }
 
 // Refresh in the background: startup and Fetch models must not wait on a
@@ -2640,8 +2743,8 @@ async function syncModelsDevWindows(orca, { force = false } = {}) {
 // rewritten so the next agent launch sees the values.
 function refreshModelsDev(orca) {
   void syncModelsDevWindows(orca)
-    .then(async (changed) => {
-      if (!changed) return
+    .then(async (result) => {
+      if (!result?.changed) return
       await syncGlobalAgentConfig(orca, config).catch(reportCodexConfigFailure('sync'))
     })
     .catch(() => {})
@@ -2731,6 +2834,10 @@ export async function deactivate() {
   if (runtimeFlushTimer != null) {
     clearInterval(runtimeFlushTimer)
     runtimeFlushTimer = null
+  }
+  if (modelsDevTimer != null) {
+    clearInterval(modelsDevTimer)
+    modelsDevTimer = null
   }
   await sidecar?.stop?.().catch(() => {})
   boundAddress = null

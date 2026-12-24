@@ -76,12 +76,14 @@ const DOWNSTREAM_FALLBACK_STATUSES = (s) => s >= 400 && s < 600
 export const PROVIDER_PRESETS = [
   { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['gpt-4o'], websiteUrl: 'https://openai.com/' },
   { id: 'anthropic', name: 'Anthropic', baseUrl: 'https://api.anthropic.com', capabilities: ['anthropic_messages'], defaultModels: ['claude-sonnet-4-20250514'], websiteUrl: 'https://www.anthropic.com/' },
-  { id: 'gemini', name: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com', capabilities: ['gemini_generate_content', 'gemini_interactions'], defaultModels: [], websiteUrl: 'https://gemini.google.com/' },
+  { id: 'google', name: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com', capabilities: ['gemini_generate_content', 'gemini_interactions'], defaultModels: [], websiteUrl: 'https://gemini.google.com/' },
   { id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: [], websiteUrl: 'https://openrouter.ai/', usage: { endpoint: 'https://openrouter.ai/api/v1/credits', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', limit: '$.data.total_credits', used: '$.data.total_usage', unit: 'USD' }
   ] } } },
   { id: 'nvidia', name: 'NVIDIA', baseUrl: 'https://integrate.api.nvidia.com/v1', capabilities: ['openai_chat_completions'], defaultModels: ['nvidia/nemotron-3-super-120b-a12b', 'nvidia/nemotron-3-ultra-550b-a55b'], websiteUrl: 'https://build.nvidia.com/models' },
-  { id: 'opencode-go', name: 'OpenCode Go', baseUrl: 'https://opencode.ai/zen/go/v1', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://opencode.ai/docs/go/', usage: { endpoint: 'https://opencode.ai/zen/go/v1/usage', auth: 'provider-api-key', mapping: { meters: [
+  // models.dev lists /inference/go/openai/v1; the usage meter still answers on
+  // the zen path, so its endpoint is kept as a full URL of its own.
+  { id: 'opencode-go', name: 'OpenCode Go', baseUrl: 'https://opencode.ai/inference/go/openai/v1', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://opencode.ai/docs/go/', usage: { endpoint: 'https://opencode.ai/zen/go/v1/usage', auth: 'provider-api-key', mapping: { meters: [
     { id: 'opencode_go_5h', kind: 'quota', label: '5h limit', limit: 100, remaining: '100 - $.usage.rolling.percent', used: '$.usage.rolling.percent', unit: '%', window: '5h' },
     { id: 'opencode_go_weekly', kind: 'quota', label: 'Weekly limit', limit: 100, remaining: '100 - $.usage.weekly.percent', used: '$.usage.weekly.percent', unit: '%', window: 'weekly' },
     { id: 'opencode_go_monthly', kind: 'quota', label: 'Monthly limit', limit: 100, remaining: '100 - $.usage.monthly.percent', used: '$.usage.monthly.percent', unit: '%', window: 'monthly' }
@@ -93,45 +95,129 @@ export const PROVIDER_PRESETS = [
   { id: 'xiaomi-token-plan-cn', name: 'Xiaomi Token Plan (China)', baseUrl: 'https://token-plan-cn.xiaomimimo.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'], websiteUrl: 'https://platform.xiaomimimo.com/' },
   { id: 'xiaomi-token-plan-sgp', name: 'Xiaomi Token Plan (Singapore)', baseUrl: 'https://token-plan-sgp.xiaomimimo.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'], websiteUrl: 'https://platform.xiaomimimo.com/' },
   { id: 'xiaomi-token-plan-ams', name: 'Xiaomi Token Plan (Europe)', baseUrl: 'https://token-plan-ams.xiaomimimo.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'], websiteUrl: 'https://platform.xiaomimimo.com/' },
-  { id: 'kimi-coding', name: 'Kimi Code - Coding Plan', baseUrl: 'https://api.kimi.com/coding/v1', capabilities: ['openai_chat_completions'], defaultModels: ['kimi-for-coding'], websiteUrl: 'https://www.kimi.com/code?aff=ccr' },
-  { id: 'zhipu-cn-coding', name: 'Zhipu AI (China) - Coding Plan', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-5.2', 'glm-5.1', 'glm-4.7', 'glm-4.5-air'], websiteUrl: 'https://www.bigmodel.cn/' },
-  { id: 'zhipu-cn-general', name: 'Zhipu AI (China) - General', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-4.5', 'glm-4.5-air'], websiteUrl: 'https://www.bigmodel.cn/' },
-  { id: 'zai-global-coding', name: 'Z.AI (Global) - Coding Plan', baseUrl: 'https://api.z.ai/api/coding/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-5.2', 'glm-5.1'], websiteUrl: 'https://z.ai/' },
-  { id: 'zai-global-general', name: 'Z.AI (Global) - General', baseUrl: 'https://api.z.ai/api/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-4.5', 'glm-4.5-air'], websiteUrl: 'https://z.ai/' },
-  { id: 'minimax-global', name: 'MiniMax (Global)', baseUrl: 'https://api.minimax.io/v1', capabilities: ['openai_chat_completions'], defaultModels: ['MiniMax-M3'], websiteUrl: 'https://platform.minimax.io/docs' },
-  { id: 'minimax-cn', name: 'MiniMax (China)', baseUrl: 'https://api.minimaxi.com/v1', capabilities: ['openai_chat_completions'], defaultModels: ['MiniMax-M3'], websiteUrl: 'https://platform.minimaxi.com/docs' },
+  { id: 'kimi-code-plan-cn', name: 'Kimi Code - Coding Plan', baseUrl: 'https://api.kimi.com/coding/v1', capabilities: ['openai_chat_completions'], defaultModels: ['kimi-for-coding'], websiteUrl: 'https://www.kimi.com/code?aff=ccr' },
+  { id: 'zhipuai-coding-plan', name: 'Zhipu AI (China) - Coding Plan', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-5.2', 'glm-5.1', 'glm-4.7', 'glm-4.5-air'], websiteUrl: 'https://www.bigmodel.cn/' },
+  { id: 'zhipuai', name: 'Zhipu AI (China) - General', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-4.5', 'glm-4.5-air'], websiteUrl: 'https://www.bigmodel.cn/' },
+  { id: 'zai-coding-plan', name: 'Z.AI (Global) - Coding Plan', baseUrl: 'https://api.z.ai/api/coding/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-5.2', 'glm-5.1'], websiteUrl: 'https://z.ai/' },
+  { id: 'zai', name: 'Z.AI (Global) - General', baseUrl: 'https://api.z.ai/api/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-4.5', 'glm-4.5-air'], websiteUrl: 'https://z.ai/' },
+  // MiniMax serves both an OpenAI-compatible and an Anthropic-compatible path;
+  // models.dev (and OpenCode) register the Anthropic one, so these presets
+  // speak `anthropic`; the preset id is the models.dev provider id.
+  { id: 'minimax', name: 'MiniMax (Global)', baseUrl: 'https://api.minimax.io/anthropic/v1', capabilities: ['anthropic_messages'], defaultModels: ['MiniMax-M3'], websiteUrl: 'https://platform.minimax.io/docs' },
+  { id: 'minimax-cn', name: 'MiniMax (China)', baseUrl: 'https://api.minimax.cn/anthropic/v1', capabilities: ['anthropic_messages'], defaultModels: ['MiniMax-M3'], websiteUrl: 'https://platform.minimax.cn/docs' },
   { id: 'mistral', name: 'Mistral', baseUrl: 'https://api.mistral.ai/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://mistral.ai/', usage: { endpoint: 'https://api.mistral.ai/v1/billing/subscription', auth: 'provider-api-key', mapping: { meters: [
     { id: 'credit_balance', kind: 'balance', label: 'Credit balance', remaining: '$.credit_balance', unit: 'EUR' },
     { id: 'monthly_budget', kind: 'quota', label: 'Monthly budget', limit: '$.monthly_budget', unit: 'EUR', window: 'monthly' }
   ] } } },
-  { id: 'moonshot', name: 'Kimi API (China)', baseUrl: 'https://api.moonshot.cn/v1', capabilities: ['openai_chat_completions'], defaultModels: ['kimi-k2.7-code'], websiteUrl: 'https://platform.kimi.com/', usage: { endpoint: 'https://api.moonshot.cn/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'moonshotai-cn', name: 'Kimi API (China)', baseUrl: 'https://api.moonshot.cn/v1', capabilities: ['openai_chat_completions'], defaultModels: ['kimi-k2.7-code'], websiteUrl: 'https://platform.kimi.com/', usage: { endpoint: 'https://api.moonshot.cn/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.available_balance', unit: 'CNY' }
   ] } } },
-  { id: 'moonshot-global', name: 'Kimi API (Global)', baseUrl: 'https://api.moonshot.ai/v1', capabilities: ['openai_chat_completions'], defaultModels: ['kimi-k2.7-code'], websiteUrl: 'https://platform.kimi.ai/', usage: { endpoint: 'https://api.moonshot.ai/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'moonshotai', name: 'Kimi API (Global)', baseUrl: 'https://api.moonshot.ai/v1', capabilities: ['openai_chat_completions'], defaultModels: ['kimi-k2.7-code'], websiteUrl: 'https://platform.kimi.ai/', usage: { endpoint: 'https://api.moonshot.ai/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.available_balance', unit: 'CNY' }
   ] } } },
-  { id: 'bailian', name: 'Alibaba Bailian', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://bailian.console.aliyun.com/' },
-  { id: 'siliconflow', name: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://siliconflow.cn/', usage: { endpoint: 'https://api.siliconflow.cn/v1/user/info', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'alibaba-cn', name: 'Alibaba Bailian', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://bailian.console.aliyun.com/' },
+  // Alibaba's other endpoints, one preset per API URL. models.dev lists the
+  // same set (OpenCode reads it directly), and each id is the models.dev
+  // provider id, so base URLs and prices come straight from the catalog.
+  { id: 'alibaba', name: 'Alibaba (International)', baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://www.alibabacloud.com/help/en/model-studio/models' },
+  { id: 'alibaba-token-plan', name: 'Alibaba Token Plan', baseUrl: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://www.alibabacloud.com/help/en/model-studio/token-plan-overview' },
+  { id: 'alibaba-token-plan-cn', name: 'Alibaba Token Plan (China)', baseUrl: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://www.alibabacloud.com/help/zh/model-studio/token-plan-overview' },
+  { id: 'alibaba-coding-plan', name: 'Alibaba Coding Plan', baseUrl: 'https://coding-intl.dashscope.aliyuncs.com/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://www.alibabacloud.com/help/en/model-studio/coding-plan' },
+  { id: 'alibaba-coding-plan-cn', name: 'Alibaba Coding Plan (China)', baseUrl: 'https://coding.dashscope.aliyuncs.com/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://help.aliyun.com/zh/model-studio/coding-plan' },
+  { id: 'siliconflow-cn', name: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://siliconflow.cn/', usage: { endpoint: 'https://api.siliconflow.cn/v1/user/info', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.totalBalance', unit: 'CNY' }
   ] } } },
-  { id: 'qiniu-ai', name: '七牛云 AI', baseUrl: 'https://api.qnaigc.com', capabilities: ['openai_chat_completions', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://s.qiniu.com/AVjMVf' },
-  { id: 'fenno', name: 'Fenno.ai', baseUrl: 'https://api.fenno.ai', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://api.fenno.ai/' },
-  { id: 'infistar-ai', name: '无限星河', baseUrl: 'https://infistar.ai/v1', capabilities: ['openai_chat_completions'], defaultModels: ['gpt-4o'], websiteUrl: 'https://www.infistar.cc/' },
-  { id: 'runapi', name: 'RunAPI', baseUrl: 'https://runapi.co/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: [], websiteUrl: 'https://runapi.co/' },
-  { id: 'oceantoken', name: 'OceanToken', baseUrl: 'https://api.oceantoken.ai/v1', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://oceantoken.ai/', usage: { endpoint: 'https://api.oceantoken.ai/oceantoken/billing/summary', method: 'POST', auth: 'provider-api-key', mapping: { meters: [
-    { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.available', unit: '$.currency' }
-  ] } } },
-  { id: 'teamorouter', name: 'TeamoRouter', baseUrl: 'https://api.teamorouter.com', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://teamorouter.com/' },
-  { id: 'unity2', name: 'Unity2.Ai', baseUrl: 'https://unity2.ai/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://unity2.ai/' },
-  { id: 'code0', name: 'code0.ai', baseUrl: 'https://console.code0.ai', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://code0.ai/' },
-  { id: 'claudeapi', name: 'claudeapi', baseUrl: 'https://gw.claudeapi.com', capabilities: ['anthropic_messages'], defaultModels: [], websiteUrl: 'https://console.claudeapi.com/' },
-  { id: 'y-api', name: 'Y-API', baseUrl: 'https://api.y-api.bestvirtualgoods.com/v1', capabilities: ['openai_chat_completions', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://y-api.bestvirtualgoods.com/' },
+  { id: 'qiniu-ai', name: '七牛云 AI', baseUrl: 'https://api.qnaigc.com/v1', capabilities: ['openai_chat_completions', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://s.qiniu.com/AVjMVf' },
+  { id: 'teamorouter', name: 'TeamoRouter', baseUrl: 'https://api.teamorouter.com/v1', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://teamorouter.com/' },
   // Native web-chat transports. These drive the free web subscriptions directly
   // (no HTTP gateway to reach); the router supplies the auth credential via a
   // `secrets:own` secret. baseUrl is unused and kept empty.
   { id: 'deepseek-web', name: 'DeepSeek Web', baseUrl: '', transport: 'deepseek-web', capabilities: ['openai_chat_completions'], defaultModels: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-reasoner-search', 'deepseek-v4-pro'], websiteUrl: 'https://chat.deepseek.com/' },
   { id: 'qwen-web', name: 'Qwen Web', baseUrl: '', transport: 'qwen-web', capabilities: ['openai_chat_completions'], defaultModels: ['qwen3-max', 'qwen3-max-thinking', 'qwen3-plus', 'qwen3-plus-thinking'], websiteUrl: 'https://chat.qwen.ai/' }
 ]
+
+export const PROVIDER_TYPES = Object.freeze(['preset', 'custom', 'webchat'])
+
+// models.dev renamed these API hosts, so a provider still configured with the
+// old URL would never match the catalog. The alias only redirects lookups;
+// modelWindows entries stay keyed by the URL the provider is configured with.
+export const MODELS_DEV_URL_ALIASES = Object.freeze({
+  'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1': 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
+  'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1': 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1'
+})
+
+function presetEntry(presetId) {
+  return PROVIDER_PRESETS.find((preset) => preset.id === presetId) ?? null
+}
+
+function catalogEntryForPreset(preset, catalog) {
+  if (!preset?.id) return null
+  const entry = catalog?.[preset.id]
+  return entry && typeof entry === 'object' ? entry : null
+}
+
+// The preset's runtime base URL: models.dev's current `api` for the same
+// provider id, else the local URL the preset ships with.
+export function resolvePresetBaseUrl(preset, catalog) {
+  const api = catalogEntryForPreset(preset, catalog)?.api
+  return normalizeBaseUrlInput(api || preset?.baseUrl || '')
+}
+
+// Suggested models follow the catalog: curated ids that still exist are kept;
+// when every curated id has left the catalog, the catalog's current models are
+// suggested instead. A preset with no curated list stays on its empty list.
+export function resolvePresetDefaultModels(preset, catalog) {
+  const local = preset?.defaultModels ?? []
+  if (!local.length) return local
+  const known = catalogEntryForPreset(preset, catalog)?.models
+  if (!Array.isArray(known) || !known.length) return local
+  const ids = new Set(known.map((id) => String(id).toLowerCase()))
+  const kept = local.filter((id) => ids.has(String(id).toLowerCase()))
+  return kept.length ? kept : [...known]
+}
+
+// A preset as the panel should see it: baseUrl and defaultModels resolved
+// against the synced catalog, everything else from the local preset.
+export function resolvedPreset(preset, catalog) {
+  return {
+    ...preset,
+    baseUrl: resolvePresetBaseUrl(preset, catalog),
+    defaultModels: resolvePresetDefaultModels(preset, catalog)
+  }
+}
+
+// Fill in the base URL of preset-backed providers. The config file does not
+// store a preset's URL (models.dev can move it), so every consumer gets it
+// here. Always resolves against the catalog given: a moved model.dev URL
+// replaces the previous one.
+export function applyPresetUrls(config, catalog) {
+  const next = structuredClone(config)
+  for (const provider of next.providers ?? []) {
+    if (provider?.type !== 'preset' || !provider.preset) continue
+    const preset = presetEntry(provider.preset)
+    if (!preset) {
+      provider.type = 'custom'
+      delete provider.preset
+      continue
+    }
+    const resolved = resolvePresetBaseUrl(preset, catalog)
+    if (!resolved) continue
+    provider.baseUrl = resolved
+    provider.endpoints = [{ baseUrl: resolved, protocols: provider.protocols ?? [] }]
+  }
+  return next
+}
+
+// What the config file keeps: preset providers carry the preset id only.
+export function stripPresetUrls(config) {
+  const next = structuredClone(config)
+  for (const provider of next.providers ?? []) {
+    if (provider?.type !== 'preset' || !provider.preset) continue
+    provider.baseUrl = ''
+    provider.endpoints = []
+  }
+  return next
+}
 
 function mapLegacyProtocol(proto) {
   if (!proto) return 'openai'
@@ -143,21 +229,21 @@ function mapLegacyProtocol(proto) {
   return proto
 }
 
-export function providerFromPreset(presetId, { name, apiKeySecretKey } = {}) {
-  const preset = PROVIDER_PRESETS.find((p) => p.id === presetId)
+export function providerFromPreset(presetId, { name, apiKeySecretKey, catalog } = {}) {
+  const preset = presetEntry(presetId)
   if (!preset) return null
   const protocols = [...new Set((preset.capabilities ?? []).map(mapLegacyProtocol))]
-  const endpoints = [{ baseUrl: preset.baseUrl, protocols }]
   const keys = apiKeySecretKey ? [{ id: 'key-1', secretKey: apiKeySecretKey, enabled: true, priority: 0, weight: 1 }] : []
   return {
     name: name || preset.id,
     displayName: preset.name,
-    baseUrl: preset.baseUrl,
-    endpoints,
+    // A preset provider is referenced by its preset id; the base URL comes from
+    // models.dev (or the preset's local fallback) at runtime and is not stored.
+    type: preset.transport ? 'webchat' : 'preset',
+    ...(preset.transport ? { transport: preset.transport } : { preset: preset.id }),
     protocols: protocols.length ? protocols : ['openai'],
-    models: (preset.defaultModels ?? []).map((id) => ({ id })),
+    models: resolvePresetDefaultModels(preset, catalog).map((id) => ({ id })),
     keys,
-    transport: preset.transport,
     usageFetch: preset.usage
       ? { enabled: true, connectors: [{ id: preset.id, type: 'http-json', ...preset.usage }] }
       : undefined
@@ -170,9 +256,13 @@ export function providerFromPreset(presetId, { name, apiKeySecretKey } = {}) {
 // custom proxy could share a preset's label and must not receive its key.
 export function resolveUsageFetch(provider) {
   if (provider?.usageFetch) return provider.usageFetch
+  const byPreset = provider?.preset ? presetEntry(provider.preset) : null
   const baseUrl = String(provider?.baseUrl ?? provider?.endpoints?.[0]?.baseUrl ?? '').replace(/\/+$/, '')
-  if (!baseUrl) return undefined
-  const preset = PROVIDER_PRESETS.find((item) => item.usage && String(item.baseUrl ?? '').replace(/\/+$/, '') === baseUrl)
+  const preset = byPreset?.usage
+    ? byPreset
+    : baseUrl
+      ? PROVIDER_PRESETS.find((item) => item.usage && String(item.baseUrl ?? '').replace(/\/+$/, '') === baseUrl)
+      : null
   if (!preset) return undefined
   return { enabled: true, connectors: [{ id: preset.id, type: 'http-json', ...preset.usage }] }
 }
@@ -577,6 +667,15 @@ export function normalizeProvider(provider) {
     ? storedEndpoints.map((endpoint) => ({ ...endpoint, baseUrl: normalizeBaseUrlInput(endpoint.baseUrl) }))
     : null
   const protocols = provider.protocols ?? provider.capabilities ?? []
+  // Providers are one of three kinds: `preset` (referenced by preset id, base
+  // URL resolved from models.dev), `custom` (owns its URL) or `webchat` (native
+  // web subscription). Configs written before the type field existed already
+  // carry a base URL, so they are custom providers; a web-chat transport keeps
+  // its own kind.
+  const declaredType = PROVIDER_TYPES.includes(provider.type) ? provider.type : null
+  let type = declaredType ?? (provider.transport ? 'webchat' : 'custom')
+  const preset = type === 'preset' && typeof provider.preset === 'string' && presetEntry(provider.preset) ? provider.preset : null
+  if (type === 'preset' && !preset) type = 'custom'
   const keys = (provider.keys ?? []).map((key, index) => ({
     id: key.id ?? `key-${index + 1}`,
     secretKey: key.secretKey,
@@ -589,6 +688,8 @@ export function normalizeProvider(provider) {
   const normalized = {
     name: slug(provider.name),
     displayName: provider.displayName ?? provider.name,
+    type,
+    ...(type === 'preset' ? { preset } : {}),
     baseUrl,
     endpoints: endpoints ?? (baseUrl ? [{ baseUrl, protocols: protocols.map(mapLegacyProtocol) }] : []),
     protocols: protocols.map(mapLegacyProtocol),
@@ -605,7 +706,7 @@ export function normalizeProvider(provider) {
     supportsCustomToolGrammar: provider.supportsCustomToolGrammar === true,
     // Web-chat native transports (deepseek-web | qwen-web) bypass the HTTP
     // endpoint and drive the web subscription directly. Absent for HTTP providers.
-    transport: provider.transport
+    transport: type === 'webchat' ? provider.transport : undefined
   }
   return normalized
 }
@@ -3082,7 +3183,7 @@ export function deriveAffinityKey(headers = {}, body = null) {
   return `prompt:${createHash('sha256').update(stableStringify(prompt)).digest('hex')}`
 }
 
-export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = null, onLog, now = Date.now, solvePOW = solvePOWFn, initialState = null, persistState = null }) {
+export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = null, onLog, now = Date.now, solvePOW = solvePOWFn, initialState = null, persistState = null, getPriceCatalog = () => null }) {
   const baseFetch = fetchImpl ?? globalThis.fetch
   const proxyFetch = createProxyFetch({ getSecret, baseFetch })
   // Routes opt in to a VPN server by id. Every upstream call made while that
@@ -3924,15 +4025,16 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     return acc
   }
 
-  // Explicit provider pricing wins; otherwise price the resolved target model
-  // from the bundled models.dev catalog. Return the source so logs can show
-  // which requests were actually priced.
+  // Explicit provider pricing wins. Otherwise only preset providers are priced
+  // from the runtime models.dev catalog (a preset id is a models.dev provider
+  // id); custom providers keep their own pricing or stay unpriced. Return the
+  // source so logs can show which requests were actually priced.
   const computeCost = (pricing, tokens, provider, model) => quoteCost({
     pricing,
-    provider: provider?.name ?? provider,
+    provider: provider?.preset ?? null,
     model,
     tokens
-  })
+  }, getPriceCatalog())
 
   const clientLimitError = (state, limits, timestamp, imageCount = 0) => {
     const requests = (windowMs) => rateWindowCount(state.requests, windowMs, timestamp)
@@ -5364,6 +5466,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
         providers: config.providers.map((p) => ({
           name: p.name,
           displayName: p.displayName,
+          type: p.type,
           baseUrl: p.baseUrl,
           protocols: p.protocols ?? [],
           models: (p.models ?? []).map((m) => m.id),
