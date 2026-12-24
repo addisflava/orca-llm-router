@@ -27,6 +27,7 @@ const {
   buildCodexManagedConfig,
   compactModelsDevCatalog,
   unpackModelsDevCatalog,
+  planCodexModel,
   registerPanel,
   injectCodexProvider,
   modelsDevCandidates,
@@ -66,6 +67,7 @@ import {
   fetchProviderUsage,
   probeProviderUsage,
   resolveUsageFetch,
+  routerModelState,
   safeCaptureBody,
   dayKey,
   geminiResponseToOpenAI,
@@ -1224,23 +1226,36 @@ test('buildCodexManagedConfig installs and removes a marker-delimited block', ()
     model: 'tokenharbor/mimo-v2.5:free',
     reasoningEffort: 'xhigh'
   })
-  assert.match(managed, /^# BEGIN Orca LLM Router managed profile/)
+  // The model stays a plain top-level key above the block: Codex's own picker
+  // writes it, so the managed block holds only what the router owns.
+  assert.match(managed, /^model = "tokenharbor\/mimo-v2\.5:free"\nmodel_reasoning_effort = "xhigh"\n# BEGIN Orca LLM Router managed profile/)
   assert.match(managed, /model_provider = "orca-router"/)
-  assert.match(managed, /model_reasoning_effort = "high"/)
   assert.match(managed, /\[model_providers\.orca-router\]/)
   assert.match(managed, /experimental_bearer_token = "orca-router"/)
   assert.match(managed, /\[subagents\]/)
   assert.match(managed, /\[projects\."\/mnt\/e\/ecom"\]/)
+  const block = managed.split('# BEGIN Orca LLM Router managed profile\n')[1].split('\n# END Orca LLM Router managed profile')[0]
+  assert.doesNotMatch(block, /^(model|model_reasoning_effort) = /m)
   // The original top-level model/reasoning keys are replaced, not duplicated.
   assert.equal((managed.match(/^model = "tokenharbor\/mimo-v2\.5:free"$/gm) ?? []).length, 1)
   assert.equal((managed.match(/^model_reasoning_effort = /gm) ?? []).length, 1)
+  // An empty model leaves the person's own line where it is.
+  const kept = buildCodexManagedConfig(original, {
+    base: 'http://127.0.0.1:18080',
+    token: 'orca-router',
+    catalogPath: '/tmp/orca-llm-router/codex-models.json',
+    model: '',
+    reasoningEffort: ''
+  })
+  assert.match(kept, /^model = "gpt-5\.5"$/m)
+  assert.match(kept, /^model_reasoning_effort = "xhigh"$/m)
   // Re-applying is idempotent.
   assert.equal(buildCodexManagedConfig(managed, {
     base: 'http://127.0.0.1:18080',
     token: 'orca-router',
     catalogPath: '/tmp/orca-llm-router/codex-models.json',
     model: 'tokenharbor/mimo-v2.5:free',
-    reasoningEffort: 'high'
+    reasoningEffort: 'xhigh'
   }), managed)
 })
 
@@ -1275,6 +1290,146 @@ function codexGlobalHarness() {
     }
   }
 }
+
+// A router config that serves `pgs/<id>` for each id.
+function codexModelConfig(models = ['deepseek-v4.1-flash'], overrides = {}) {
+  const provider = {
+    name: 'pgs',
+    baseUrl: 'https://api.example.com/v1',
+    models: models.map((id) => ({ id })),
+    keys: [],
+    ...(overrides.provider ?? {})
+  }
+  return normalizeConfig({
+    ...structuredClone(DEFAULT_CONFIG),
+    providers: [provider],
+    routes: overrides.routes ?? []
+  })
+}
+
+test('routerModelState tells a live router model from a paused or removed one', () => {
+  const config = normalizeConfig({
+    ...structuredClone(DEFAULT_CONFIG),
+    providers: [
+      { name: 'pgs', baseUrl: 'https://api.example.com/v1', models: [{ id: 'deepseek-v4.1-flash' }], keys: [] },
+      { name: 'off', baseUrl: 'https://off.example.com/v1', models: [{ id: 'nope' }], keys: [], enabled: false },
+      { name: 'nokey', baseUrl: 'https://nokey.example.com/v1', models: [{ id: 'stuck' }], keys: [{ id: 'k', secretKey: 'k', enabled: false }] }
+    ],
+    routes: [
+      { name: 'fast', targets: [{ provider: 'pgs', model: 'deepseek-v4.1-flash' }], enabled: true },
+      { name: 'slow', targets: [{ provider: 'pgs', model: 'deepseek-v4.1-flash' }], enabled: false }
+    ]
+  })
+  // A selector, a bare model id and a route name all resolve.
+  assert.deepEqual(routerModelState(config, 'pgs/deepseek-v4.1-flash'), { state: 'routable', selector: 'pgs/deepseek-v4.1-flash' })
+  assert.deepEqual(routerModelState(config, 'deepseek-v4.1-flash'), { state: 'routable', selector: 'pgs/deepseek-v4.1-flash' })
+  assert.deepEqual(routerModelState(config, 'fast'), { state: 'routable', selector: 'fast' })
+  // Still configured, just switched off: it comes back when the switch does.
+  assert.deepEqual(routerModelState(config, 'off/nope'), { state: 'paused', selector: 'off/nope' })
+  assert.deepEqual(routerModelState(config, 'nope'), { state: 'paused', selector: 'off/nope' })
+  assert.deepEqual(routerModelState(config, 'nokey/stuck'), { state: 'paused', selector: 'nokey/stuck' })
+  assert.deepEqual(routerModelState(config, 'slow'), { state: 'paused', selector: 'slow' })
+  // Removed from the config (or never there at all).
+  assert.equal(routerModelState(config, 'pgs/gone').state, 'gone')
+  assert.equal(routerModelState(config, 'gpt-5.5').state, 'gone')
+  assert.equal(routerModelState(config, '').state, 'empty')
+})
+
+test('planCodexModel keeps a router model but replaces one the router dropped', () => {
+  // Nothing set yet: seed the fallback.
+  assert.deepEqual(planCodexModel({ existing: '', state: 'empty', fallback: 'pgs/m2' }), { state: 'empty', write: true, value: 'pgs/m2' })
+  // Live router model (Codex's own picker wrote it): the router leaves it.
+  assert.deepEqual(planCodexModel({ existing: 'pgs/m1', state: 'routable', fallback: 'pgs/m2' }), { state: 'routable', write: false, value: 'pgs/m1' })
+  // Switched-off provider or route: it may come back, so it stays.
+  assert.deepEqual(planCodexModel({ existing: 'pgs/m1', state: 'paused', fallback: 'pgs/m2' }), { state: 'paused', write: false, value: 'pgs/m1' })
+  // Published by the router once, gone now: repair to the fallback.
+  assert.deepEqual(planCodexModel({ existing: 'pgs/m1', state: 'gone', fallback: 'pgs/m2', published: ['pgs/m1'] }), { state: 'gone', write: true, value: 'pgs/m2' })
+  // A model the router never published is the person's own.
+  assert.deepEqual(planCodexModel({ existing: 'gpt-5.5', state: 'gone', fallback: 'pgs/m2', published: ['pgs/m1'] }), { state: 'foreign', write: false, value: 'gpt-5.5' })
+  // First takeover: the model belongs to the provider the router replaces.
+  assert.deepEqual(planCodexModel({ existing: 'gpt-5.5', state: 'gone', fallback: 'pgs/m2', published: [], managed: false }), { state: 'takeover', write: true, value: 'pgs/m2' })
+  // No routable model to switch to: keep the value, write nothing.
+  assert.deepEqual(planCodexModel({ existing: 'pgs/m1', state: 'gone', fallback: '', published: ['pgs/m1'] }), { state: 'gone', write: false, value: 'pgs/m1' })
+})
+
+test('applyCodexGlobal leaves the model Codex picks and only repairs a removed router model', async () => {
+  const harness = codexGlobalHarness()
+  try {
+    const options = { ...harness.options, model: '', config: codexModelConfig(['deepseek-v4.1-flash', 'deepseek-v4.1-pro']) }
+    // Fresh file: the router seeds its first routable model.
+    writeFileSync(harness.path, '[projects."/tmp/x"]\ntrust_level = "trusted"\n')
+    await applyCodexGlobal(harness.orca, options)
+    assert.match(readFileSync(harness.path, 'utf8'), /^model = "pgs\/deepseek-v4\.1-flash"$/m)
+
+    // Codex's /model picker writes its choice back to config.toml. The next
+    // sync must not reset it to the profile model.
+    writeFileSync(harness.path, readFileSync(harness.path, 'utf8')
+      .replace('model = "pgs/deepseek-v4.1-flash"', 'model = "pgs/deepseek-v4.1-pro"'))
+    await applyCodexGlobal(harness.orca, options)
+    assert.match(readFileSync(harness.path, 'utf8'), /^model = "pgs\/deepseek-v4\.1-pro"$/m)
+
+    // The provider drops that model (the 1017 -> 1214 edit): repair it.
+    const without = { ...options, config: codexModelConfig(['deepseek-v4.1-flash']) }
+    await applyCodexGlobal(harness.orca, without)
+    assert.match(readFileSync(harness.path, 'utf8'), /^model = "pgs\/deepseek-v4\.1-flash"$/m)
+
+    // A model the router never published is the person's own: left alone.
+    writeFileSync(harness.path, readFileSync(harness.path, 'utf8')
+      .replace('model = "pgs/deepseek-v4.1-flash"', 'model = "my-own-model"'))
+    await applyCodexGlobal(harness.orca, without)
+    assert.match(readFileSync(harness.path, 'utf8'), /^model = "my-own-model"$/m)
+    assert.doesNotMatch(readFileSync(harness.path, 'utf8'), /^model = "pgs\//m)
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test('applyCodexGlobal keeps a model whose provider is only switched off', async () => {
+  const harness = codexGlobalHarness()
+  try {
+    const options = { ...harness.options, model: '', config: codexModelConfig(['deepseek-v4.1-flash']) }
+    writeFileSync(harness.path, 'model = "pgs/deepseek-v4.1-flash"\n')
+    await applyCodexGlobal(harness.orca, options)
+    const off = { ...options, config: codexModelConfig(['deepseek-v4.1-flash'], { provider: { enabled: false } }) }
+    await applyCodexGlobal(harness.orca, off)
+    assert.match(readFileSync(harness.path, 'utf8'), /^model = "pgs\/deepseek-v4\.1-flash"$/m)
+    assert.match(readFileSync(harness.path, 'utf8'), /# BEGIN Orca LLM Router managed profile/)
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test('restoreCodexGlobal puts the person model back only while it is still what the router wrote', async () => {
+  const harness = codexGlobalHarness()
+  try {
+    const options = { ...harness.options, model: '', config: codexModelConfig(['deepseek-v4.1-flash']) }
+    writeFileSync(harness.path, 'model = "gpt-5.5"\n\n[projects."/tmp/x"]\ntrust_level = "trusted"\n')
+    await applyCodexGlobal(harness.orca, options)
+    assert.match(readFileSync(harness.path, 'utf8'), /^model = "pgs\/deepseek-v4\.1-flash"$/m)
+    await restoreCodexGlobal(harness.orca)
+    const restored = readFileSync(harness.path, 'utf8')
+    assert.match(restored, /^model = "gpt-5\.5"$/m)
+    assert.doesNotMatch(restored, /orca-router/)
+    assert.doesNotMatch(restored, /model_reasoning_effort/)
+  } finally {
+    harness.cleanup()
+  }
+  // A model changed after the router wrote it is the person's: restore leaves it.
+  const second = codexGlobalHarness()
+  try {
+    const options = { ...second.options, model: '', config: codexModelConfig(['deepseek-v4.1-flash']) }
+    writeFileSync(second.path, 'model = "gpt-5.5"\n')
+    await applyCodexGlobal(second.orca, options)
+    writeFileSync(second.path, readFileSync(second.path, 'utf8')
+      .replace('model = "pgs/deepseek-v4.1-flash"', 'model = "my-own-model"'))
+    await restoreCodexGlobal(second.orca)
+    const restored = readFileSync(second.path, 'utf8')
+    assert.match(restored, /^model = "my-own-model"$/m)
+    assert.doesNotMatch(restored, /orca-router/)
+  } finally {
+    second.cleanup()
+  }
+})
 
 test('applyCodexGlobal keeps the original backup across a Codex rewrite', async () => {
   const harness = codexGlobalHarness()
@@ -1475,6 +1630,28 @@ test('a fallback record lets restore withdraw the managed block instead of leavi
     assert.equal(await restoreCodexGlobal(harness.orca), true)
     assert.doesNotMatch(readFileSync(harness.path, 'utf8'), /orca-router/)
     assert.equal(harness.store.has('router.codexConfigBackup'), false)
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test('a fallback record leaves the model line alone because it cannot replace it', async () => {
+  const harness = codexGlobalHarness()
+  try {
+    harness.store.set('router.codexConfigBackup', {
+      path: harness.path,
+      keys: {},
+      providerTable: null,
+      published: [],
+      applied: {},
+      appliedAt: new Date().toISOString(),
+      fallback: true
+    })
+    writeFileSync(harness.path, buildCodexManagedConfig('model = "pgs/deepseek-v4.1-flash"\n', harness.options))
+    assert.equal(await restoreCodexGlobal(harness.orca), true)
+    const restored = readFileSync(harness.path, 'utf8')
+    assert.match(restored, /^model = "pgs\/deepseek-v4\.1-flash"$/m)
+    assert.doesNotMatch(restored, /orca-router/)
   } finally {
     harness.cleanup()
   }

@@ -250,14 +250,66 @@ test('re-applying after a provider model change refreshes both agent catalogs', 
   await applyGlobalAgentConfig(orca, configWith(['one']))
   assert.deepEqual(JSON.parse(readFileSync(catalogPath, 'utf8')).models.map((item) => item.slug), ['demo/one'])
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(opencodeFile, 'utf8')).provider['orca-router'].models), ['demo/one'])
+  // The Codex config names no model yet, so the router seeds the first one.
+  assert.match(readFileSync(codexFile, 'utf8'), /^model = "demo\/one"$/m)
 
   await applyGlobalAgentConfig(orca, configWith(['one', 'two']))
   assert.deepEqual(JSON.parse(readFileSync(catalogPath, 'utf8')).models.map((item) => item.slug), ['demo/one', 'demo/two'])
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(opencodeFile, 'utf8')).provider['orca-router'].models), ['demo/one', 'demo/two'])
+  assert.match(readFileSync(codexFile, 'utf8'), /^model = "demo\/one"$/m)
 
   await applyGlobalAgentConfig(orca, configWith(['two']))
   assert.deepEqual(JSON.parse(readFileSync(catalogPath, 'utf8')).models.map((item) => item.slug), ['demo/two'])
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(opencodeFile, 'utf8')).provider['orca-router'].models), ['demo/two'])
+  // The model the router seeded is gone from the provider: repair it instead
+  // of leaving config.toml pointing at a model that no longer routes.
+  assert.match(readFileSync(codexFile, 'utf8'), /^model = "demo\/two"$/m)
+})
+
+test('a model the Codex picker writes survives the next global sync', async () => {
+  mkdirSync(process.env.CODEX_HOME, { recursive: true })
+  mkdirSync(opencodeDir, { recursive: true })
+  writeFileSync(codexFile, '')
+
+  const configWith = (ids) => normalizeConfig({
+    ...structuredClone(DEFAULT_CONFIG),
+    providers: [{ name: 'demo', baseUrl: 'https://api.example.com', models: ids.map((id) => ({ id })), keys: [] }]
+  })
+  const { orca } = storageHarness()
+
+  await applyGlobalAgentConfig(orca, configWith(['one', 'two']))
+  assert.match(readFileSync(codexFile, 'utf8'), /^model = "demo\/one"$/m)
+  // Codex TUI writes the model it was asked for back to config.toml; the
+  // plugin's own switch and provider writes must not reset it to demo/one.
+  writeFileSync(codexFile, readFileSync(codexFile, 'utf8').replace('model = "demo/one"', 'model = "demo/two"'))
+  await applyGlobalAgentConfig(orca, configWith(['one', 'two']))
+  assert.match(readFileSync(codexFile, 'utf8'), /^model = "demo\/two"$/m)
+  assert.match(readFileSync(codexFile, 'utf8'), /^model_provider = "orca-router"$/m)
+
+  await restoreGlobalAgentConfig(orca)
+  assert.doesNotMatch(readFileSync(codexFile, 'utf8'), /orca-router/)
+})
+
+test('a codex model the last catalog offered is repaired after the provider drops it', async () => {
+  mkdirSync(process.env.CODEX_HOME, { recursive: true })
+  mkdirSync(opencodeDir, { recursive: true })
+  writeFileSync(codexFile, '')
+
+  const configWith = (ids) => normalizeConfig({
+    ...structuredClone(DEFAULT_CONFIG),
+    providers: [{ name: 'demo', baseUrl: 'https://api.example.com', models: ids.map((id) => ({ id })), keys: [] }]
+  })
+  const { orca, store } = storageHarness()
+
+  await applyGlobalAgentConfig(orca, configWith(['one']))
+  assert.match(readFileSync(codexFile, 'utf8'), /^model = "demo\/one"$/m)
+  // First sync after an upgrade: the stored record predates the `published`
+  // history, so only the catalog on disk still knows demo/one was the router's.
+  const record = store.get('router.codexConfigBackup')
+  delete record.published
+  delete record.applied
+  await applyGlobalAgentConfig(orca, configWith(['two']))
+  assert.match(readFileSync(codexFile, 'utf8'), /^model = "demo\/two"$/m)
 })
 
 test('enabling OpenCode publish creates its global config when none exists yet', async () => {

@@ -2771,6 +2771,38 @@ export function routerModelIds(config) {
   return routerModelEntries(normalizeConfig(config), '').entries.map((entry) => entry.selector)
 }
 
+/**
+ * Classify a model name an agent's own config still names, so a global writer
+ * can tell a live router model from one it used to publish. `routable` means
+ * the gateway serves it right now (`selector` is the canonical id); `paused`
+ * means the provider, its keys or the route that carries it is switched off,
+ * so it works again when that is turned back on; `gone` means nothing in the
+ * config names it any more (provider renamed or deleted, model removed from
+ * the provider, route removed). Whether a `gone` or unknown name was ever the
+ * router's is the caller's call: this only reads the current config.
+ */
+export function routerModelState(config, candidate) {
+  const normalized = normalizeConfig(config)
+  const text = String(candidate ?? '').trim()
+  if (!text) return { state: 'empty', selector: '' }
+  const selector = routableSelector(normalized, text)
+  if (selector) return { state: 'routable', selector }
+  for (const provider of normalized.providers ?? []) {
+    const models = provider.models ?? []
+    if (models.some((model) => model.id === text)) {
+      return { state: 'paused', selector: `${provider.name}/${text}` }
+    }
+    const prefix = `${provider.name}/`
+    if (text.startsWith(prefix) && models.some((model) => model.id === text.slice(prefix.length))) {
+      return { state: 'paused', selector: text }
+    }
+  }
+  if ((normalized.routes ?? []).some((route) => route.name === text && route.enabled === false)) {
+    return { state: 'paused', selector: text }
+  }
+  return { state: 'gone', selector: '' }
+}
+
 // OpenCode reads providers from its own config file, not from OPENAI_BASE_URL,
 // so pointing it at the gateway also means publishing the gateway's model list.
 // The generated document defines one openai-compatible provider that sends

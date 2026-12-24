@@ -56,6 +56,7 @@ import {
   buildOpenCodeConfig,
   buildCodexModelCatalog,
   routerModelIds,
+  routerModelState,
   mergeOpenCodeConfig,
   agentProfileFor,
   providerFromPreset,
@@ -448,13 +449,19 @@ const CODEX_CONFIG_MARKER_BEGIN = '# BEGIN Orca LLM Router managed profile'
 const CODEX_CONFIG_MARKER_END = '# END Orca LLM Router managed profile'
 const CODEX_PROVIDER_MARKER_BEGIN = '# BEGIN Orca LLM Router managed Codex provider'
 const CODEX_PROVIDER_MARKER_END = '# END Orca LLM Router managed Codex provider'
-// Top-level keys the router captures into the storage backup on first apply:
-// the always-owned routing keys, plus the optional `model` pin and reasoning
-// effort it wrote for older installs. buildCodexManagedConfig strips only the
-// keys it actually writes this time; restoreCodexGlobal strips the
-// always-owned keys and re-inserts the backup, never duplicating.
+// Top-level keys the router captures into the storage backup when it replaces
+// them: the always-owned routing keys, plus the model and reasoning effort it
+// had to seed or repair. restoreCodexGlobal puts the person's values back.
 const CODEX_CAPTURE_TOP_LEVEL = ['model', 'model_provider', 'model_catalog_json', 'model_reasoning_effort']
+// Routing keys belong to the router: rewritten on every sync, removed on
+// restore.
 const CODEX_OWNED_TOP_LEVEL = ['model_provider', 'model_catalog_json']
+// Codex's own model picker writes these two top-level keys (codex-rs
+// tui/src/config_update.rs `build_model_selection_edits`). They belong to
+// Codex and the person; the router only seeds them when none is set, after
+// taking the provider over, or to repair a model the router itself published
+// and no longer serves. See `planCodexModel`.
+const CODEX_MODEL_TOP_LEVEL = ['model', 'model_reasoning_effort']
 const CODEX_CONFIG_BACKUP_KEY = 'router.codexConfigBackup'
 let lastCodexCatalogJson = null
 let activeOrca = null
@@ -477,6 +484,20 @@ function writeCodexCatalog(config, { agentId }) {
     return { path: CODEX_CATALOG_FILE, model }
   } catch {
     return null
+  }
+}
+
+// The models the last catalog write offered to Codex. Read before the catalog
+// is rewritten: on the first sync after an upgrade it is the only record of
+// what the router published before the `published` history existed.
+function readPublishedCodexModels() {
+  try {
+    const document = JSON.parse(readFileSync(CODEX_CATALOG_FILE, 'utf8'))
+    return (Array.isArray(document?.models) ? document.models : [])
+      .map((item) => (typeof item?.slug === 'string' ? item.slug : ''))
+      .filter(Boolean)
+  } catch {
+    return []
   }
 }
 
@@ -565,6 +586,19 @@ function extractTopLevelKeys(text, keys) {
   return found
 }
 
+// Top-level `key = "value"` lines as { key: { line, value } }. Only string
+// values are read: what our writer emits and what Codex's toml_edit keeps.
+function readCodexTopLevel(text, keys) {
+  const found = {}
+  for (const [key, line] of Object.entries(extractTopLevelKeys(text, keys))) {
+    const match = line.match(/^[A-Za-z0-9_-]+\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/)
+    if (!match) continue
+    const value = match[1] !== undefined ? match[1].replace(/\\(.)/g, '$1') : match[2]
+    found[key] = { line, value }
+  }
+  return found
+}
+
 function stripTopLevelKeys(text, keys) {
   const lines = String(text ?? '').split('\n')
   const out = []
@@ -580,27 +614,69 @@ function stripTopLevelKeys(text, keys) {
   return out.join('\n')
 }
 
-// Build the managed Codex config. The profile keys must come before any table,
-// so the profile block is prepended and the provider table appended. Only the
-// keys we claim are stripped from the user's text: routing keys always, plus a
-// model pin or reasoning effort only when we were given one. The router never
-// picks Codex's model on its own; a profile model is an explicit opt-in.
+// Reasoning efforts Codex's catalog offers. A profile effort outside the list
+// is pinned to `high`, the way older router builds wrote it.
+function codexEffort(value) {
+  const text = String(value ?? '')
+  if (!text) return ''
+  return ['low', 'medium', 'high'].includes(text) ? text : 'high'
+}
+
+// The model a fresh write seeds when the file names none, and the one a dead
+// model is repaired to: the profile model (already a routable selector), then
+// the router default, then the first routable selector - the same chain a
+// launch pins with (`agentModelSelector`).
+function codexFallbackModel({ config, model }) {
+  const passed = String(model ?? '').trim()
+  if (passed) return passed
+  if (!config) return ''
+  const fallback = routerModelState(config, config.defaultModel)
+  if (fallback.state === 'routable') return fallback.selector
+  return routerModelIds(config)[0] ?? ''
+}
+
+/**
+ * Decide what Codex's top-level `model` should be after this sync.
+ *
+ * The router owns the provider wiring and the model catalog; Codex's own picker
+ * writes `model` and `model_reasoning_effort`, so those are the person's. The
+ * router only replaces a model that it published and no longer serves, or seeds
+ * one when none is set, or on the first takeover - the model in the file then
+ * belongs to the provider the router is replacing, so it cannot survive.
+ * Anything else (a model the router never published, a switched-off provider
+ * or route) is left alone.
+ */
+export function planCodexModel({ existing, state, fallback, published = [], managed = true }) {
+  const value = String(existing ?? '').trim()
+  const next = String(fallback ?? '').trim()
+  if (!value) return { state: 'empty', write: Boolean(next), value: next }
+  if (state === 'routable' || state === 'paused') return { state, write: false, value }
+  if (published.includes(value)) return { state: 'gone', write: Boolean(next), value: next || value }
+  if (!managed) return { state: 'takeover', write: Boolean(next), value: next || value }
+  return { state: 'foreign', write: false, value }
+}
+
+// Build the managed Codex config. The routing keys must come before any table,
+// so the profile block is prepended and the provider table appended. The block
+// carries only what the router owns (`model_provider`, `model_catalog_json`);
+// `model` and `model_reasoning_effort` are plain top-level keys above it, set
+// only when the caller decided to (`planCodexModel`) - an empty value leaves
+// the person's own line where it is. Everything else is kept verbatim.
 export function buildCodexManagedConfig(text, { base, token, catalogPath, model, reasoningEffort }) {
-  const effort = reasoningEffort
-    ? (['low', 'medium', 'high'].includes(String(reasoningEffort)) ? String(reasoningEffort) : 'high')
-    : ''
-  const owned = [...CODEX_OWNED_TOP_LEVEL, ...(model ? ['model'] : []), ...(effort ? ['model_reasoning_effort'] : [])]
+  const owned = [...CODEX_OWNED_TOP_LEVEL, ...(model ? ['model'] : []), ...(reasoningEffort ? ['model_reasoning_effort'] : [])]
   let clean = stripCodexManagedBlocks(text)
   clean = stripTomlTable(clean, 'model_providers.orca-router')
   clean = stripTopLevelKeys(clean, owned)
   clean = clean.replace(/^\n+/, '').replace(/\n+$/, '')
   const baseUrl = `${String(base).replace(/\/+$/, '').replace(/\/v1$/, '')}/v1`
+  const pinned = [
+    ...(model ? [`model = ${tomlQuoted(model)}`] : []),
+    ...(reasoningEffort ? [`model_reasoning_effort = ${tomlQuoted(reasoningEffort)}`] : [])
+  ].join('\n')
   const profile = [
     CODEX_CONFIG_MARKER_BEGIN,
-    ...(model ? [`model = ${tomlQuoted(model)}`] : []),
     'model_provider = "orca-router"',
     `model_catalog_json = ${tomlQuoted(catalogPath)}`,
-    ...(effort ? [`model_reasoning_effort = ${tomlQuoted(effort)}`] : []),
     CODEX_CONFIG_MARKER_END
   ].join('\n')
   const provider = [
@@ -613,7 +689,7 @@ export function buildCodexManagedConfig(text, { base, token, catalogPath, model,
     'requires_openai_auth = false',
     CODEX_PROVIDER_MARKER_END
   ].join('\n')
-  return `${profile}\n\n${clean ? `${clean}\n\n` : ''}${provider}\n`
+  return `${pinned ? `${pinned}\n` : ''}${profile}\n\n${clean ? `${clean}\n\n` : ''}${provider}\n`
 }
 
 function readCodexConfigFile() {
@@ -688,11 +764,44 @@ export async function applyCodexGlobal(orca, options) {
   // A `fallback` record only says the original values were unreadable; prefer
   // any real backup (including the sidecar copy) over it.
   const backup = recorded.find((entry) => entry.fallback !== true) ?? recorded[0] ?? null
+
+  // What the file names before anything is stripped decides whether the model
+  // still belongs to the router (see planCodexModel). `offered` is every model
+  // the router has published to Codex (`published`) plus what it serves now.
+  const existing = readCodexTopLevel(current, CODEX_MODEL_TOP_LEVEL)
+  const modelState = options.config
+    ? routerModelState(options.config, existing.model?.value ?? '').state
+    : ''
+  const offered = new Set([
+    ...(backup?.published ?? []),
+    ...(options.previousModels ?? []),
+    ...(options.config ? routerModelIds(options.config) : [])
+  ])
+  if (modelState === 'routable' && existing.model?.value) offered.add(existing.model.value)
+  const plan = planCodexModel({
+    existing: existing.model?.value ?? '',
+    state: modelState,
+    fallback: codexFallbackModel(options),
+    published: [...offered],
+    managed
+  })
+  const published = [...new Set([...offered, ...(plan.value ? [plan.value] : [])])]
+  // The person's own effort stays; a profile effort is seeded only while we
+  // set the model (fresh install, takeover, repair) and none is set yet.
+  const effort = existing.model_reasoning_effort?.value || (plan.write ? codexEffort(options.reasoningEffort) : '')
+  // What the router leaves in the file as its own, so restore puts the
+  // person's value back only where the file still carries what was applied.
+  const applied = {}
+  if (plan.state !== 'foreign') {
+    if (plan.value) applied.model = plan.value
+    if (effort) applied.model_reasoning_effort = effort
+  }
+
   if (!managed) {
     // First apply (and any later apply after Codex rewrote the file and
-    // dropped our block) remembers only the values we replace. Merge instead of
-    // overwrite so a rewrite that drops one of the person's keys cannot erase
-    // it, while a value changed while the router was stopped still wins.
+    // dropped our block) remembers the values we replace. The backup keeps the
+    // person's original values; a model we are about to replace is their latest
+    // one, so it wins over what an earlier apply captured.
     // Record the sidecar even when the file did not exist yet (an empty copy):
     // a later cleared store then still knows our block can simply be stripped.
     if (!existsSync(codexBackupFile(path))) {
@@ -702,20 +811,25 @@ export async function applyCodexGlobal(orca, options) {
       } catch { /* backup is best-effort */ }
     }
     const mergedKeys = {
-      ...(backup?.keys ?? {}),
-      ...extractTopLevelKeys(current, CODEX_CAPTURE_TOP_LEVEL)
+      ...extractTopLevelKeys(current, CODEX_CAPTURE_TOP_LEVEL),
+      ...(backup?.keys ?? {})
     }
+    if (plan.write && existing.model?.line) mergedKeys.model = existing.model.line
     const providerTable =
       backup?.providerTable ?? extractTomlTable(current, 'model_providers.orca-router')
     const changed =
       !backup ||
       backup.path !== path ||
       JSON.stringify(backup.keys ?? {}) !== JSON.stringify(mergedKeys) ||
-      (backup.providerTable ?? null) !== (providerTable ?? null)
+      (backup.providerTable ?? null) !== (providerTable ?? null) ||
+      JSON.stringify(backup.published ?? []) !== JSON.stringify(published) ||
+      JSON.stringify(backup.applied ?? {}) !== JSON.stringify(applied)
     const nextBackup = {
       path,
       keys: mergedKeys,
       providerTable,
+      published,
+      applied,
       appliedAt: changed
         ? new Date().toISOString()
         : backup?.appliedAt ?? new Date().toISOString()
@@ -727,6 +841,8 @@ export async function applyCodexGlobal(orca, options) {
     // restore what we can by stripping our own block.
     // Keep an empty sidecar too: it records that our block holds no values of
     // the person's, so a second cleared store can still withdraw the block.
+    // `applied` stays empty: with nothing to put back, restore must not delete
+    // a model line it cannot replace.
     if (!existsSync(codexBackupFile(path))) {
       try {
         mkdirSync(dirname(path), { recursive: true })
@@ -737,17 +853,41 @@ export async function applyCodexGlobal(orca, options) {
       path,
       keys: {},
       providerTable: null,
+      published,
+      applied: {},
       appliedAt: new Date().toISOString(),
       fallback: true
     }
     await orca.storage.set(CODEX_CONFIG_BACKUP_KEY, fallback).catch(() => {})
     lastCodexBackup = fallback
   } else {
-    lastCodexBackup = backup
+    // A fallback record has nothing to put back (`applied` stays empty), so
+    // restore never deletes a model line it cannot replace.
+    const ownApplied = backup.fallback === true ? {} : applied
+    const changed =
+      JSON.stringify(backup.published ?? []) !== JSON.stringify(published) ||
+      JSON.stringify(backup.applied ?? {}) !== JSON.stringify(ownApplied)
+    const nextBackup = changed
+      ? { ...backup, published, applied: ownApplied, appliedAt: new Date().toISOString() }
+      : backup
+    if (changed) await orca.storage.set(CODEX_CONFIG_BACKUP_KEY, nextBackup).catch(() => {})
+    lastCodexBackup = nextBackup
   }
-  const next = buildCodexManagedConfig(current, options)
+  const next = buildCodexManagedConfig(current, {
+    base: options.base,
+    token: options.token,
+    catalogPath: options.catalogPath,
+    model: plan.value,
+    reasoningEffort: effort
+  })
   if (next === current) return path
   writeCodexConfigFile(path, next)
+  if (plan.write && plan.state === 'gone') {
+    codexConfigLog(
+      'warn',
+      `codex config: model "${existing.model?.value ?? ''}" is no longer offered by the router; switched the default model to "${plan.value}"`
+    )
+  }
   codexConfigLog('info', `codex config: published the managed provider and profile to ${path}`)
   return path
 }
@@ -778,6 +918,26 @@ export async function restoreCodexGlobal(orca) {
   let next = stripCodexManagedBlocks(current)
   next = stripTomlTable(next, 'model_providers.orca-router')
   next = stripTopLevelKeys(next, CODEX_OWNED_TOP_LEVEL)
+  next = next.replace(/^\n+/, '').replace(/\n+$/, '')
+  // `model` and `model_reasoning_effort` are Codex's own keys. Put the
+  // person's value back only where the file still carries exactly what the
+  // router applied; a model picked or edited since stays. A record written
+  // before the router stopped owning the model pin (`applied` missing) kept
+  // the pin inside the block, so the backup is the restore.
+  const applied = backup?.applied
+  for (const key of CODEX_MODEL_TOP_LEVEL) {
+    const original = backup?.keys?.[key]
+    if (applied) {
+      const value = applied[key]
+      if (typeof value !== 'string' || !value) continue
+      const now = readCodexTopLevel(next, [key])[key]?.value ?? ''
+      if (now !== value) continue
+    } else if (!original) {
+      continue
+    }
+    next = stripTopLevelKeys(next, [key]).replace(/^\n+/, '')
+    if (original) next = `${original}\n\n${next}`
+  }
   next = next.replace(/^\n+/, '').replace(/\n+$/, '')
   if (backup) {
     const entries = Object.entries(backup.keys ?? {}).filter(([, value]) => typeof value === 'string' && value)
@@ -819,6 +979,9 @@ export async function restoreCodexGlobal(orca) {
 export async function applyGlobalAgentConfig(orca, current, { codex = true, opencode = true } = {}) {
   if (!orca || !current) return false
   if (codex) {
+    // Read what the last catalog offered before this one replaces it: after an
+    // upgrade that list is the only record of the models the router published.
+    const previousModels = readPublishedCodexModels()
     const catalog = writeCodexCatalog(current, { agentId: 'codex' })
     if (catalog) {
       const profile = agentProfileFor(normalizeConfig(current), 'codex')
@@ -827,7 +990,9 @@ export async function applyGlobalAgentConfig(orca, current, { codex = true, open
         token: current.token || 'orca-router',
         catalogPath: catalog.path,
         model: catalog.model,
-        reasoningEffort: profile?.reasoningEffort
+        reasoningEffort: profile?.reasoningEffort,
+        config: current,
+        previousModels
       }).catch(reportCodexConfigFailure('publish'))
     }
   }
