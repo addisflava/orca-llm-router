@@ -2,7 +2,7 @@
 
 [![Orca Plugin Directory](https://img.shields.io/badge/Orca%20Plugin-Install%20on%20orca.dev-6366f1?style=for-the-badge&logo=orca)](https://orca.dev/plugins/addisflava/orca-llm-router)
 [![Version: 1.3.57](https://img.shields.io/badge/Version-1.3.57-blue?style=for-the-badge)](package.json)
-[![Providers: 35+](https://img.shields.io/badge/Providers-35%2B%20Presets-success?style=for-the-badge)](#supported-providers)
+[![Providers: 30+](https://img.shields.io/badge/Providers-30%2B%20Presets-success?style=for-the-badge)](#supported-providers)
 [![Agents: 45+](https://img.shields.io/badge/Agents-45%2B%20Supported-purple?style=for-the-badge)](#supported-coding-agents)
 [![Free Web Chat](https://img.shields.io/badge/Free%20Web%20Chat-DeepSeek%20%7C%20Qwen-emerald?style=for-the-badge)](#free-web-chat-transports-)
 [![Privacy](https://img.shields.io/badge/Privacy-100%25%20Localhost-green?style=for-the-badge)](#privacy--security)
@@ -173,7 +173,7 @@ Orca LLM Router includes **native web-chat transports** for **DeepSeek Web** (`c
 | **MiniMax** | `anthropic` | Global & China Endpoints |
 | **Mistral AI** | `openai` | API Key |
 | **SiliconFlow** | `openai` | Aggregator |
-| **Alibaba Bailian** | `openai` | DashScope Compatible |
+| **Alibaba (Bailian, Token Plan, Coding Plan)** | `openai` | DashScope Compatible & Plans |
 | **Qiniu AI** | `openai`, `anthropic` | API Key |
 | **Local Models (Ollama, LM Studio, vLLM)** | `openai`, `anthropic`, `gemini` | Self-Hosted / Localhost |
 
@@ -204,7 +204,7 @@ Save tokens, cut costs, and boost inference speed with three optional optimizati
 - **Localhost Bound**: The gateway listens on `127.0.0.1:18080`. No external network exposure.
 - **Encrypted Secret Storage**: All API keys and browser session cookies are stored in Orca’s encrypted `secrets:own` vault.
 - **Orca Agents Route by Default**: Agents you launch in Orca are pointed at the gateway through per-launch overrides. Each agent's **Write global config** switch is a separate, off-by-default opt-in that publishes the router provider into that tool's own config, so plain terminal sessions see the same models. The **Also route Codex and OpenCode outside Orca** setting forces both Codex and OpenCode on; when the router stops or the relevant switch is turned off, the added entries are removed again.
-- **No Telemetry**: No tracking or analytics. Apart from your configured providers, the only outbound request is the public models.dev catalog lookup (once per 24 hours) used to resolve model context windows.
+- **No Telemetry**: No tracking or analytics. Apart from your configured providers, the only outbound request is the public models.dev catalog lookup (once per hour) used for preset base URLs, suggested models, context windows and pricing.
 
 ---
 

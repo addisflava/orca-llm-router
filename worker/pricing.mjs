@@ -19,17 +19,32 @@ export function normalizeModelId(model) {
   return id
 }
 
-/** Build lookup indexes over price entries (see priceEntriesFromModelsDev). */
+/**
+ * Build lookup indexes over price entries (see priceEntriesFromModelsDev).
+ * Exact ids live in `byKey`; date-stripped ids in `byNorm`. A dated variant
+ * (`deepseek-v4.1-flash-1017`) and its undated name normalize to the same key,
+ * so the undated entry wins that key.
+ */
 export function createPriceCatalog(entries = []) {
   const byKey = new Map()
+  const byNorm = new Map()
+  const canonical = new Set()
   for (const entry of entries) {
     const id = String(entry.id ?? '').toLowerCase()
+    const exact = `${entry.provider}/${id}`
+    if (!byKey.has(exact)) byKey.set(exact, entry)
     const norm = normalizeModelId(entry.id)
-    for (const key of [`${entry.provider}/${id}`, `${entry.provider}/${norm}`]) {
-      if (!byKey.has(key)) byKey.set(key, entry)
+    if (!norm) continue
+    const key = `${entry.provider}/${norm}`
+    const bare = id.slice(id.lastIndexOf('/') + 1)
+    // An entry whose own id is the normalized id is the undated one.
+    const isCanonical = bare === norm
+    if (!byNorm.has(key) || (isCanonical && !canonical.has(key))) {
+      byNorm.set(key, entry)
+      if (isCanonical) canonical.add(key)
     }
   }
-  return { byKey }
+  return { byKey, byNorm }
 }
 
 const COST_FIELDS = { input: 'input', output: 'output', cacheRead: 'cache_read', cacheWrite: 'cache_write', reasoning: 'reasoning' }
@@ -61,6 +76,15 @@ export function compactModelCost(cost) {
       tiers.push({ size, ...tierRates })
     }
     if (tiers.length) compact.tiers = tiers.sort((a, b) => a.size - b.size)
+  }
+  // models.dev also states a flat price for prompts over 200k tokens
+  // (`context_over_200k`); OpenCode turns it into a 200k tier and so do we.
+  const over = cost.context_over_200k
+  if (over && typeof over === 'object') {
+    const overRates = ratesFromModelsDev(over)
+    if (isRate(overRates.input) && isRate(overRates.output)) {
+      compact.tiers = [...(compact.tiers ?? []), { size: 200_000, ...overRates }].sort((a, b) => a.size - b.size)
+    }
   }
   return compact
 }
@@ -95,11 +119,10 @@ export function resolvePriceEntry(provider, model, catalog) {
   const id = String(model ?? '').trim().toLowerCase()
   const norm = normalizeModelId(model)
   if (!id && !norm) return null
-  for (const key of [`${providerId}/${id}`, `${providerId}/${norm}`]) {
-    const entry = catalog.byKey.get(key)
-    if (entry) return entry
-  }
-  return null
+  const exact = catalog.byKey.get(`${providerId}/${id}`)
+  if (exact) return exact
+  if (!norm) return null
+  return catalog.byNorm?.get(`${providerId}/${norm}`) ?? null
 }
 
 function ratesFor(entry, promptTokens) {

@@ -215,7 +215,7 @@ Use **Settings → Configuration** in the panel to import or export, or run the 
 Agents need per-model context and output limits to report usage correctly and to avoid compacting long-context models early. Provider APIs do not agree on this metadata, so the router handles it in four layers:
 
 1. **Discovery** — `Fetch models` keeps the limits exposed by the provider. Common spellings are supported: `context_length` (OpenRouter), `top_provider.max_completion_tokens`, `inputTokenLimit` / `outputTokenLimit` (Gemini), `max_model_len` (vLLM), `max_input_tokens` / `max_output_tokens`, and `context_window` variants.
-2. **models.dev catalog** — most OpenAI-compatible endpoints only return model ids. The router fetches the same public catalog OpenCode uses (`https://models.dev/api.json`, cached for 24 hours) and matches a provider by its base URL. Model ids are matched exactly first, then with a trailing date suffix removed (`deepseek-v4.1-flash-1017` → `deepseek-v4.1-flash`). This is not tied to any third-party tool or local cache.
+2. **models.dev catalog** — most OpenAI-compatible endpoints only return model ids. The router fetches the same public catalog OpenCode uses (`https://models.dev/api.json`, refreshed every hour) and matches a provider by its base URL. Preset providers take their base URL, suggested models and pricing from the same catalog (a preset stores only its preset id, never a URL). Model ids are matched exactly first, then with a trailing date suffix removed (`deepseek-v4.1-flash-1017` → `deepseek-v4.1-flash`). This is not tied to any third-party tool or local cache.
 3. **Manual override** — in a provider's **Models** box, add two optional columns:
    ```
    deepseek-v4.1-flash | 1000000 | 384000
@@ -239,7 +239,7 @@ Restart an agent session after changing windows — the catalogs are generated a
 - **Localhost Bound**: The gateway listens on `127.0.0.1:18080`. No external network exposure.
 - **Encrypted Secret Storage**: All API keys and browser session cookies are stored in Orca’s encrypted `secrets:own` vault.
 - **Orca Agents Route by Default**: Agents you launch in Orca are pointed at the gateway through per-launch overrides. Each agent's **Write global config** switch is a separate, off-by-default opt-in that publishes the router provider into that tool's own config, so plain terminal sessions see the same models. The **Also route Codex and OpenCode outside Orca** setting forces both Codex and OpenCode on; when the router stops or the relevant switch is turned off, the added entries are removed again.
-- **No Telemetry**: No tracking or analytics. Apart from your configured providers, the only outbound request is the public models.dev catalog lookup (once per 24 hours) used to resolve model context windows.
+- **No Telemetry**: No tracking or analytics. Apart from your configured providers, the only outbound request is the public models.dev catalog lookup (once per hour) used for preset base URLs, suggested models, context windows and pricing.
 
 ---
 

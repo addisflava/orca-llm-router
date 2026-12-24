@@ -77,7 +77,9 @@ import {
   openAIToGemini,
   buildResponsesSse,
   providerFromPreset,
+  LEGACY_PRESET_IDS,
   resolvePresetBaseUrl,
+  resolvePresetEndpoints,
   resolvePresetDefaultModels,
   resolvedPreset,
   resolveAgentProfile,
@@ -607,6 +609,27 @@ test('minimax presets speak the Anthropic protocol that models.dev registers', (
   assert.deepEqual(resolvePresetDefaultModels(PROVIDER_PRESETS.find((item) => item.id === 'minimax'), catalog), ['MiniMax-M3'])
 })
 
+test('a preset endpoint follows the catalog per-model API (opencode-go Anthropic models)', () => {
+  const preset = PROVIDER_PRESETS.find((item) => item.id === 'opencode-go')
+  const catalog = {
+    'opencode-go': {
+      api: 'https://opencode.ai/inference/go/openai/v1',
+      models: ['muse-ember-1.1', 'claude-haiku-5-5'],
+      modelApis: {
+        'claude-haiku-5-5': { api: 'https://opencode.ai/inference/go/anthropic/v1', protocol: 'anthropic' }
+      }
+    }
+  }
+  const endpoints = resolvePresetEndpoints(preset, catalog)
+  assert.deepEqual(endpoints, [
+    { baseUrl: 'https://opencode.ai/inference/go/openai/v1', protocols: ['openai', 'responses'] },
+    { baseUrl: 'https://opencode.ai/inference/go/anthropic/v1', protocols: ['anthropic'] }
+  ])
+  const hydrated = applyPresetUrls({ providers: [providerFromPreset('opencode-go', { name: 'opencode-go' })] }, catalog).providers[0]
+  assert.equal(hydrated.baseUrl, 'https://opencode.ai/inference/go/openai/v1')
+  assert.deepEqual(hydrated.endpoints, endpoints)
+})
+
 test('preset suggested models follow the catalog', () => {
   const preset = (id) => PROVIDER_PRESETS.find((item) => item.id === id)
   const catalog = {
@@ -664,8 +687,10 @@ test('normalizeProvider keeps old configs as custom and web-chat as webchat', ()
   assert.equal(preset.type, 'preset')
   assert.equal(preset.preset, 'alibaba-cn')
   const unknown = normalizeProvider({ name: 'u', type: 'preset', preset: 'no-such-preset', baseUrl: 'https://x.example.test', protocols: ['openai'], models: [], keys: [] })
-  assert.equal(unknown.type, 'custom')
-  assert.equal(unknown.preset, undefined)
+  // A preset id that is no longer in the catalog is kept (not degraded to a
+  // URL-less custom provider) so validateConfig can name it.
+  assert.equal(unknown.type, 'preset')
+  assert.equal(unknown.preset, 'no-such-preset')
 })
 
 test('normalizeConfig stamps a type on every provider so rewritten old data shows custom', () => {
@@ -707,14 +732,21 @@ test('resolveUsageFetch recognizes a preset provider by preset id', () => {
   assert.equal(usage.connectors[0].endpoint, 'https://openrouter.ai/api/v1/credits')
 })
 
-test('compactModelsDevCatalog keeps API URLs, model ids and the costs we quote', () => {
+test('compactModelsDevCatalog keeps preset providers: API, model ids, costs and per-model APIs', () => {
   const compact = compactModelsDevCatalog({
     openai: {
       api: 'https://api.openai.com/v1/', name: 'OpenAI',
       models: { 'gpt-4o': { cost: { input: 1, output: 2, cache_read: 0.5, tiers: [{ input: 3, output: 4, tier: { size: 1000 } }] } }, o3: {} }
     },
+    'opencode-go': {
+      api: 'https://opencode.ai/inference/go/openai/v1',
+      models: {
+        'muse-ember-1.1': {},
+        'claude-haiku-5-5': { provider: { npm: '@ai-sdk/anthropic', api: 'https://opencode.ai/inference/go/anthropic/v1' } }
+      }
+    },
     anthropic: { name: 'Anthropic', models: { 'claude-sonnet-5-5': {} } },
-    // A provider pricing never looks up keeps no costs.
+    // A provider that is not a preset is dropped from the stored catalog.
     'nano-gpt': { models: { 'deepseek-chat': { cost: { input: 0.29, output: 1.16 } } } },
     empty: {}
   })
@@ -724,8 +756,12 @@ test('compactModelsDevCatalog keeps API URLs, model ids and the costs we quote',
       models: ['gpt-4o', 'o3'],
       costs: { 'gpt-4o': { input: 1, output: 2, cacheRead: 0.5, tiers: [{ size: 1000, input: 3, output: 4 }] } }
     },
-    anthropic: { models: ['claude-sonnet-5-5'] },
-    'nano-gpt': { models: ['deepseek-chat'] }
+    'opencode-go': {
+      api: 'https://opencode.ai/inference/go/openai/v1',
+      models: ['muse-ember-1.1', 'claude-haiku-5-5'],
+      modelApis: { 'claude-haiku-5-5': { api: 'https://opencode.ai/inference/go/anthropic/v1', protocol: 'anthropic' } }
+    },
+    anthropic: { models: ['claude-sonnet-5-5'] }
   })
 })
 
@@ -5342,6 +5378,22 @@ test('convertOmniRouteConfig converts nodes, connections, combos, and aliases', 
 
   assert.equal(result.config.clientKeys.length, 1)
   assert.equal(result.secrets.find((s) => s.secretKey === 'imported.clientKeys.client-key-1').value, 'sk-omni-client')
+})
+
+test('convertOmniRouteConfig maps old preset ids to the current models.dev ids', () => {
+  assert.equal(LEGACY_PRESET_IDS.bailian, 'alibaba-cn')
+  const result = convertOmniRouteConfig({
+    providerConnections: [
+      { id: 'c1', provider: 'bailian', apiKey: 'sk-bailian' },
+      { id: 'c2', provider: 'gemini', apiKey: 'sk-gemini' }
+    ],
+    combos: [{ name: 'old', data: JSON.stringify({ steps: [{ model: 'moonshot/kimi-k2.7-code' }] }) }]
+  })
+  const bailian = result.config.providers.find((p) => p.name === 'alibaba-cn')
+  assert.ok(bailian, 'old id bailian imports as the models.dev preset')
+  assert.equal(bailian.baseUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+  assert.ok(result.config.providers.some((p) => p.name === 'google'), 'old id gemini imports as google')
+  assert.equal(result.config.aliases.old, 'moonshotai-cn/kimi-k2.7-code')
 })
 
 test('mergeRouterConfigs merges CCR and OmniRoute configs cleanly', () => {

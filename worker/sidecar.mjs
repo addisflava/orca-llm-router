@@ -138,6 +138,32 @@ export const PROVIDER_PRESETS = [
 
 export const PROVIDER_TYPES = Object.freeze(['preset', 'custom', 'webchat'])
 
+// Preset ids from before presets were named after models.dev providers.
+// Imported OmniRoute connections still carry them; map to the current preset
+// and rewrite `<old id>/<model>` references.
+export const LEGACY_PRESET_IDS = Object.freeze({
+  gemini: 'google',
+  'kimi-coding': 'kimi-code-plan-cn',
+  'zhipu-cn-coding': 'zhipuai-coding-plan',
+  'zhipu-cn-general': 'zhipuai',
+  'zai-global-coding': 'zai-coding-plan',
+  'zai-global-general': 'zai',
+  'minimax-global': 'minimax',
+  moonshot: 'moonshotai-cn',
+  'moonshot-global': 'moonshotai',
+  bailian: 'alibaba-cn',
+  siliconflow: 'siliconflow-cn'
+})
+
+// Rewrite `<old preset id>/<model>` targets in imported aliases and combos.
+function remapLegacyPresetRef(value) {
+  if (typeof value !== 'string') return value
+  const slash = value.indexOf('/')
+  if (slash < 1) return value
+  const mapped = LEGACY_PRESET_IDS[value.slice(0, slash)]
+  return mapped ? `${mapped}${value.slice(slash)}` : value
+}
+
 // models.dev renamed these API hosts, so a provider still configured with the
 // old URL would never match the catalog. The alias only redirects lookups;
 // modelWindows entries stay keyed by the URL the provider is configured with.
@@ -161,6 +187,27 @@ function catalogEntryForPreset(preset, catalog) {
 export function resolvePresetBaseUrl(preset, catalog) {
   const api = catalogEntryForPreset(preset, catalog)?.api
   return normalizeBaseUrlInput(api || preset?.baseUrl || '')
+}
+
+// Preset endpoints from the catalog. OpenCode lets a model's own API override
+// the provider-level one (`model.provider?.api ?? provider.api`); models.dev
+// uses that for e.g. opencode-go, whose Anthropic models live under
+// .../go/anthropic/v1. Group those per-model APIs by protocol so
+// `endpointFor(provider, protocol)` picks the right base URL.
+export function resolvePresetEndpoints(preset, catalog) {
+  const resolved = resolvePresetBaseUrl(preset, catalog)
+  if (!resolved) return []
+  const protocols = [...new Set((preset?.capabilities ?? []).map(mapLegacyProtocol))]
+  const byProtocol = new Map()
+  for (const info of Object.values(catalogEntryForPreset(preset, catalog)?.modelApis ?? {})) {
+    if (!info?.api || !info?.protocol || !protocols.includes(info.protocol)) continue
+    if (!byProtocol.has(info.protocol)) byProtocol.set(info.protocol, info.api)
+  }
+  const endpoints = []
+  const plain = protocols.filter((protocol) => !byProtocol.has(protocol))
+  if (plain.length) endpoints.push({ baseUrl: resolved, protocols: plain })
+  for (const [protocol, api] of byProtocol) endpoints.push({ baseUrl: api, protocols: [protocol] })
+  return endpoints
 }
 
 // Suggested models follow the catalog: curated ids that still exist are kept;
@@ -195,15 +242,11 @@ export function applyPresetUrls(config, catalog) {
   for (const provider of next.providers ?? []) {
     if (provider?.type !== 'preset' || !provider.preset) continue
     const preset = presetEntry(provider.preset)
-    if (!preset) {
-      provider.type = 'custom'
-      delete provider.preset
-      continue
-    }
-    const resolved = resolvePresetBaseUrl(preset, catalog)
-    if (!resolved) continue
-    provider.baseUrl = resolved
-    provider.endpoints = [{ baseUrl: resolved, protocols: provider.protocols ?? [] }]
+    if (!preset) continue
+    const endpoints = resolvePresetEndpoints(preset, catalog)
+    if (!endpoints.length) continue
+    provider.baseUrl = endpoints[0].baseUrl
+    provider.endpoints = endpoints
   }
   return next
 }
@@ -674,7 +717,10 @@ export function normalizeProvider(provider) {
   // its own kind.
   const declaredType = PROVIDER_TYPES.includes(provider.type) ? provider.type : null
   let type = declaredType ?? (provider.transport ? 'webchat' : 'custom')
-  const preset = type === 'preset' && typeof provider.preset === 'string' && presetEntry(provider.preset) ? provider.preset : null
+  // A preset id that is no longer in the catalog (a removed preset) is kept:
+  // applyPresetUrls skips it and validateConfig names it, instead of silently
+  // degrading it to a URL-less custom provider.
+  const preset = type === 'preset' && typeof provider.preset === 'string' && provider.preset ? provider.preset : null
   if (type === 'preset' && !preset) type = 'custom'
   const keys = (provider.keys ?? []).map((key, index) => ({
     id: key.id ?? `key-${index + 1}`,
@@ -1119,11 +1165,14 @@ export function convertOmniRouteConfig(omni, options = {}) {
   for (const conn of rawConnections) {
     const rawProvider = conn.provider || 'custom'
     const providerSlug = slug(rawProvider)
-    let provider = providerMap.get(providerSlug)
+    // `gemini`, `bailian`, ... were preset ids before presets took models.dev
+    // ids; imported connections still name them.
+    const presetSlug = LEGACY_PRESET_IDS[providerSlug] ?? providerSlug
+    let provider = providerMap.get(providerSlug) ?? providerMap.get(presetSlug)
 
     if (!provider) {
       const preset = PROVIDER_PRESETS.find(
-        (p) => p.id === providerSlug || slug(p.name) === providerSlug
+        (p) => p.id === presetSlug || slug(p.name) === providerSlug
       )
       if (preset) {
         const protocols = [...new Set((preset.capabilities ?? []).map(mapLegacyProtocol))]
@@ -1140,6 +1189,7 @@ export function convertOmniRouteConfig(omni, options = {}) {
         providers.push(provider)
         providerMap.set(slug(preset.id), provider)
         providerMap.set(slug(preset.name), provider)
+        providerMap.set(providerSlug, provider)
       } else {
         provider = {
           name: providerSlug,
@@ -1216,6 +1266,7 @@ export function convertOmniRouteConfig(omni, options = {}) {
       } catch {
         aliases[alias] = target
       }
+      aliases[alias] = remapLegacyPresetRef(aliases[alias])
     }
   }
 
@@ -1230,7 +1281,7 @@ export function convertOmniRouteConfig(omni, options = {}) {
     }
     const comboName = combo.name || comboData?.name || `combo-${index + 1}`
     const steps = comboData?.steps || comboData?.models || []
-    const models = steps.map((s) => typeof s === 'string' ? s : s?.model).filter(Boolean)
+    const models = steps.map((s) => typeof s === 'string' ? s : s?.model).filter(Boolean).map(remapLegacyPresetRef)
     if (models.length) {
       const primaryModel = models[0]
       const fallbackModels = models.slice(1)

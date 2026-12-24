@@ -151,6 +151,21 @@ test('compactModelCost normalizes models.dev costs and skips unpriced models', (
     input: 1, output: 2, cacheRead: 0.5, cacheWrite: 1, reasoning: 2,
     tiers: [{ size: 1000, input: 3, output: 4, cacheRead: 1, cacheWrite: 2 }]
   })
+  // context_over_200k is the catalog's long-context rate: a tier at 200k.
+  assert.deepEqual(compactModelCost({
+    input: 1, output: 2, context_over_200k: { input: 3, output: 4, cache_read: 1 }
+  }), {
+    input: 1, output: 2, tiers: [{ size: 200_000, input: 3, output: 4, cacheRead: 1 }]
+  })
   assert.equal(compactModelCost({ input: 1 }), null, 'input without output is not a usable cost')
   assert.equal(compactModelCost(undefined), null)
+})
+
+test('an undated model id wins the normalized key over its dated variants', () => {
+  const runtime = createPriceCatalog([
+    { id: 'deepseek/deepseek-v4.1-flash-1017', provider: 'openrouter', input: 0.02, output: 0.1 },
+    { id: 'deepseek/deepseek-v4.1-flash', provider: 'openrouter', input: 0.13, output: 0.59 }
+  ])
+  assert.equal(resolvePriceEntry('openrouter', 'deepseek-v4.1-flash', runtime).id, 'deepseek/deepseek-v4.1-flash')
+  assert.equal(resolvePriceEntry('openrouter', 'deepseek/deepseek-v4.1-flash-1017', runtime).id, 'deepseek/deepseek-v4.1-flash-1017')
 })

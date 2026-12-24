@@ -1416,6 +1416,9 @@ function validateConfig(next) {
   if (!Array.isArray(next?.providers)) return 'providers must be an array'
   for (const provider of next.providers) {
     if (!provider?.name) return 'each provider needs a name'
+    if (provider.preset && !PROVIDER_PRESETS.some((preset) => preset.id === provider.preset)) {
+      return `provider ${provider.name} names unknown preset ${provider.preset}`
+    }
     // Preset providers resolve their URL from models.dev and web-chat
     // providers have no URL at all; only custom providers carry one.
     if (!provider.baseUrl && !provider.endpoints?.length && !provider.preset && !provider.transport) return `provider ${provider.name} needs a baseUrl`
@@ -1897,7 +1900,7 @@ export default async function activate(orca) {
   registerPanel(orca, 'router.modelsDev.refresh', async () => {
     const result = await syncModelsDevWindows(orca, { force: true })
     if (!result.ok) {
-      const error = new Error('models.dev refresh failed')
+      const error = new Error('the catalog fetch failed; the stored catalog is kept')
       error.code = 'upstream_error'
       throw error
     }
@@ -2660,24 +2663,43 @@ export function modelsDevWindowsForConfig(config, catalog, at = Date.now()) {
 // catalog about tenfold for nothing.
 const PRICE_PROVIDERS = new Set(PROVIDER_PRESETS.filter((preset) => !preset.transport).map((preset) => preset.id))
 
+// models.dev can give a model its own API and SDK package; OpenCode reads
+// `model.provider?.api ?? provider.api`. The package names the protocol.
+function modelProtocolFromNpm(npm) {
+  const value = String(npm ?? '')
+  if (value.includes('anthropic')) return 'anthropic'
+  if (value.includes('google')) return 'gemini'
+  if (value.includes('openai')) return 'openai'
+  return null
+}
+
 export function compactModelsDevCatalog(catalog) {
   const providers = {}
   for (const [id, provider] of Object.entries(catalog ?? {})) {
     if (!provider || typeof provider !== 'object') continue
+    // Only the preset providers are read back (base URL, suggested models,
+    // costs, per-model APIs); the other ~300 would only bloat the stored
+    // catalog (~348 KB vs ~103 KB).
+    if (!PRICE_PROVIDERS.has(id)) continue
     const api = String(provider.api ?? '').trim().replace(/\/+$/, '')
     const models = Object.keys(provider.models ?? {})
     if (!api && !models.length) continue
     const entry = { ...(api ? { api } : {}), models }
-    // Costs only for the providers pricing looks up: every provider's cost
-    // would grow the stored catalog about tenfold for nothing.
-    if (PRICE_PROVIDERS.has(id)) {
-      const costs = {}
-      for (const [modelId, model] of Object.entries(provider.models ?? {})) {
-        const cost = compactModelCost(model?.cost)
-        if (cost) costs[modelId] = cost
+    const costs = {}
+    const modelApis = {}
+    for (const [modelId, model] of Object.entries(provider.models ?? {})) {
+      const cost = compactModelCost(model?.cost)
+      if (cost) costs[modelId] = cost
+      // A model on its own API (opencode-go's Anthropic models live under
+      // .../go/anthropic/v1): remember the API and the protocol its SDK names.
+      const modelApi = String(model?.provider?.api ?? '').trim().replace(/\/+$/, '')
+      if (modelApi && modelApi !== api) {
+        const protocol = modelProtocolFromNpm(model?.provider?.npm)
+        if (protocol) modelApis[modelId] = { api: modelApi, protocol }
       }
-      if (Object.keys(costs).length) entry.costs = costs
     }
+    if (Object.keys(costs).length) entry.costs = costs
+    if (Object.keys(modelApis).length) entry.modelApis = modelApis
     providers[id] = entry
   }
   return providers
@@ -2691,7 +2713,12 @@ async function fetchModelsDevData() {
     try {
       const response = await fetch(MODELS_DEV_URL, { signal: AbortSignal.timeout(MODELS_DEV_TIMEOUT_MS) })
       if (!response.ok) throw new Error(`models.dev returned ${response.status}`)
-      return await response.json()
+      const data = await response.json()
+      // A 200 with an empty or malformed body must not wipe the stored catalog.
+      if (!data || typeof data !== 'object' || Array.isArray(data) || !Object.keys(data).length) {
+        throw new Error('models.dev returned an empty catalog')
+      }
+      return data
     } catch (cause) {
       lastError = cause
       if (attempt < MODELS_DEV_ATTEMPTS - 1) {
@@ -2702,16 +2729,30 @@ async function fetchModelsDevData() {
   throw lastError
 }
 
-async function syncModelsDevWindows(orca, { force = false } = {}) {
+let modelsDevSync = null
+
+// One sync at a time: the hourly timer, the manual Refresh button and model
+// discovery all call this, and an older fetch must not land after a newer one.
+function syncModelsDevWindows(orca, options = {}) {
+  if (modelsDevSync) return modelsDevSync
+  modelsDevSync = syncModelsDevWindowsNow(orca, options).finally(() => { modelsDevSync = null })
+  return modelsDevSync
+}
+
+async function syncModelsDevWindowsNow(orca, { force = false } = {}) {
   const stored = await storageGet(orca, MODELS_DEV_SYNC_KEY)
   const last = Number(stored.value?.at ?? 0)
-  if (!force && Date.now() - last < MODELS_DEV_TTL_MS) return { ok: true, changed: false }
+  // A recent sync stamp must not skip the first fetch that fills a missing
+  // catalog (fresh install, or an upgrade from the window-only cache).
+  if (!force && Date.now() - last < MODELS_DEV_TTL_MS && Object.keys(modelsDevCatalog).length) return { ok: true, changed: false }
   let data
   try {
     data = await fetchModelsDevData()
   } catch (cause) {
     console.warn('[llm-router] models.dev refresh failed', cause?.message ?? cause)
-    await orca.storage.set(MODELS_DEV_SYNC_KEY, { at: Date.now(), error: String(cause?.message ?? cause) }).catch(() => {})
+    // Keep the last successful `at` so the next tick retries instead of
+    // treating the failure as a fresh sync for a whole TTL.
+    await orca.storage.set(MODELS_DEV_SYNC_KEY, { ...(stored.value ?? {}), at: last, error: String(cause?.message ?? cause) }).catch(() => {})
     return { ok: false, changed: false }
   }
   const at = Date.now()
