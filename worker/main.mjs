@@ -1426,8 +1426,8 @@ async function persistConfig(orca, next, options = {}) {
   const previous = config
   const normalized = normalizeConfig(next)
   await mergeSecretsIntoConfig(normalized, config, options.preserveMissingKeys !== false)
-  // Key pools may have been restored above; derive the provider flag from them
-  // so a keyed provider is on exactly when one of its keys is on.
+  // Provider and key switches are independent; usability is derived at
+  // resolve time (worker/sidecar.mjs providerUsable), not stored back here.
   config = jsonSafe(normalizeConfig(normalized))
   logMigrationSummary(previous, config)
   await orca.storage.set(CONFIG_KEY, config)
@@ -2622,7 +2622,10 @@ function refreshModelsDev(orca) {
 
 async function testProviders(only) {
   const results = []
-  for (const provider of effectiveConfig().providers.filter((item) => !only || item.name === only)) {
+  // "Test all" skips switched-off providers. A direct router.testProvider
+  // call can still name one, but the collapsed provider row offers no Test
+  // button: switch the provider back on to probe it from the panel.
+  for (const provider of effectiveConfig().providers.filter((item) => (only ? item.name === only : item.enabled !== false))) {
     const started = Date.now()
     const key = (provider.keys ?? []).map((entry) => secretsCache.get(entry.secretKey)).find(Boolean)
     // Web-chat transports have no /v1/models endpoint, but we can still probe

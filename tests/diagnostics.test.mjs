@@ -321,6 +321,17 @@ test('describeUpstreamError reads the reason from each provider shape', () => {
     { code: 'Throttling.AllocationQuota', message: 'quota exhausted' }
   )
   assert.deepEqual(
+    describeUpstreamError(
+      JSON.stringify({
+        code: 'Throttling.AllocationQuota',
+        message: 'Your token-plan quota has been exhausted.',
+        request_id: 'r1'
+      }),
+      { includeMessage: true }
+    ),
+    { code: 'Throttling.AllocationQuota', message: 'Your token-plan quota has been exhausted.' }
+  )
+  assert.deepEqual(
     describeUpstreamError(JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', details: [{ reason: 'RATE_LIMIT_EXCEEDED' }] } })),
     { status: 'RESOURCE_EXHAUSTED', reason: 'RATE_LIMIT_EXCEEDED' }
   )

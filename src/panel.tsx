@@ -22,7 +22,8 @@ import {
   Image,
   Input,
   KeyValue,
-  Link,
+  List,
+  ListItem,
   plugin,
   read,
   RelativeTime,
@@ -129,6 +130,21 @@ const message = atom('')
 const error = atom('')
 const createdKey = atom('')
 
+// Success messages auto-dismiss like a toast would; errors stay until the next action.
+let flashTimer: ReturnType<typeof setTimeout> | null = null
+function flash(text: string) {
+  if (flashTimer) {
+    clearTimeout(flashTimer)
+    flashTimer = null
+  }
+  set(message, text)
+  if (!text) return
+  flashTimer = setTimeout(() => {
+    set(message, '')
+    flashTimer = null
+  }, 4000)
+}
+
 // Web chat (native DeepSeek / Qwen web subscriptions) — Add provider dialog mode.
 type WebChatLogin = { mode: string; port: number; secretKey: string; captured?: boolean }
 const webchatBusy = atom('webchatBusy', '')
@@ -147,6 +163,7 @@ const presetName = atom('')
 const presetKeys = atom<KeyDraft[]>([blankKeyDraft()])
 
 const customName = atom('')
+const customEnabled = atom(true)
 const customEndpoints = atom<{ baseUrl: string; protocols: string[] }[]>([{ baseUrl: '', protocols: ['openai'] }])
 const customModels = atom('')
 const customKeys = atom<KeyDraft[]>([blankKeyDraft()])
@@ -167,17 +184,8 @@ const modelPickerChoices = atom<ModelChoice[]>([])
 const modelPickerFilter = atom('')
 const modelPickerSaving = atom(false)
 
-// Cross-provider model search. One request pulls every provider's models and
-// they arrive as a single provider-grouped, searchable list; saving writes the
-// picked ids into each provider's model list so they show up under Providers
-// and as route targets alike.
-type GlobalModelChoice = { provider: string; id: string; checked: boolean; existing: boolean }
-const globalModelsOpen = atom(false)
+// Shared by the route target editor's "fetch all providers" action.
 const globalModelsFetching = atom(false)
-const globalModelsSaving = atom(false)
-const globalModelChoices = atom<GlobalModelChoice[]>([])
-const globalModelFilter = atom('')
-const globalModelErrors = atom<{ provider: string; message: string }[]>([])
 
 // A policy can carry several rewrites, each with its own operation
 // (set/delete/array-*), so the add/edit form keeps them as a list of drafts.
@@ -224,6 +232,8 @@ const routeTargetFilter = atom('routeTargetFilter', '')
 const routeFastest = atom('routeFastest', true)
 const routeRetries = atom('2')
 const routeEditName = atom('')
+// Route targets are a sub-page of the route form; the form stays open underneath.
+const routeTargetsOpen = atom(false)
 // Models pulled by "Fetch all models from all providers" in a route's target editor that are not saved to
 // their provider yet. Picking one adds it as a target; saving the route also
 // writes it into that provider's model list.
@@ -287,11 +297,11 @@ const logsInfoOpen = atom<boolean | null>(null)
 // owns the edit slot; the shared add forms double as editors for rules/routes.
 const providerEditFor = atom('')
 const providerEditDisplayName = atom('')
+const providerEditEnabled = atom(true)
 const providerEditEndpoints = atom<{ baseUrl: string; protocols: string[] }[]>('providerEditEndpoints', [])
 const providerEditModels = atom('')
 // Which provider's full model list is expanded under its header, so long
 // endpoint lists stay compact until someone asks for all of them.
-const modelsExpandedFor = atom('')
 
 const policyEditIndex = atom(-1)
 
@@ -304,6 +314,23 @@ const SECTIONS = [
   { value: 'logs', label: 'Logs' },
   { value: 'settings', label: 'Settings' }
 ]
+
+// A full page replaces the tab navigation and the status banner; it renders
+// its own fixed bar and scrolling body.
+function pageOpen(): boolean {
+  return Boolean(
+    read(modelPickerFor) ||
+      read(providerEditFor) ||
+      read(addProviderOpen) ||
+      read(routeTargetsOpen) ||
+      read(routeOpen) ||
+      read(routeEditName) ||
+      read(policyOpen) ||
+      read(policyEditIndex) >= 0 ||
+      read(clientKeyOpen) ||
+      read(vpnFormOpen)
+  )
+}
 
 const SOURCE_OPTIONS = [
   { value: 'request.body', label: 'Request body' },
@@ -465,8 +492,8 @@ async function refreshUsage(targetWindow?: UsageWindow) {
   }
 }
 
-async function refresh() {
-  set(error, '')
+async function refresh({ clearError = true }: { clearError?: boolean } = {}) {
+  if (clearError) set(error, '')
   try {
     const activeWindow = currentUsageWindow()
     const [status, loadedConfig, metrics, presets] = await Promise.all([
@@ -500,10 +527,10 @@ async function refresh() {
 
 async function mutate(name: 'router.start' | 'router.stop' | 'router.restart') {
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     await plugin.request(name, {})
-    set(message, name === 'router.stop' ? 'Gateway stopped.' : 'Gateway is running.')
+    flash(name === 'router.stop' ? 'Gateway stopped.' : 'Gateway is running.')
     await refresh()
   } catch (cause) {
     set(error, `${name.replace('router.', '')} failed: ${(cause as Error).message}`)
@@ -521,7 +548,7 @@ async function saveGatewayPort() {
   }
   const wasRunning = read(running)
   set(error, '')
-  set(message, '')
+  flash('')
   set(savingPort, true)
   try {
     await settings.set('port', next)
@@ -532,10 +559,10 @@ async function saveGatewayPort() {
         set(error, `Gateway did not start on port ${next}; the port may be in use.`)
         return
       }
-      set(message, `Gateway restarted on port ${next}.`)
+      flash(`Gateway restarted on port ${next}.`)
     } else {
       await refresh()
-      set(message, `Gateway port set to ${next}.`)
+      flash(`Gateway port set to ${next}.`)
     }
     set(editingPort, false)
   } catch (cause) {
@@ -547,7 +574,7 @@ async function saveGatewayPort() {
 
 async function testProviders() {
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     const { results } = await plugin.request('router.test', {})
     await refresh()
@@ -556,12 +583,14 @@ async function testProviders() {
       .filter((result) => result.ok && Number.isFinite(result.latencyMs))
       .sort((a, b) => a.latencyMs - b.latencyMs)[0]
     const fastestNote = fastest ? ` · fastest ${fastest.provider} ${fastest.latencyMs}ms` : ''
-    set(
-      message,
-      down.length
-        ? `Unreachable: ${down.map((result) => `${result.provider}${result.message ? ` (${result.message})` : ''}`).join(', ')}`
-        : `${results.length} provider${results.length === 1 ? '' : 's'} reachable${fastestNote}`
-    )
+    if (down.length) {
+      set(
+        error,
+        `Unreachable: ${down.map((result) => `${result.provider}${result.message ? ` (${result.message})` : ''}`).join(', ')}`
+      )
+    } else {
+      flash(`${results.length} provider${results.length === 1 ? '' : 's'} reachable${fastestNote}`)
+    }
   } catch (cause) {
     set(error, `Connectivity test failed: ${(cause as Error).message}`)
   }
@@ -569,14 +598,16 @@ async function testProviders() {
 
 async function testProvider(name: string) {
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     const { results } = await plugin.request('router.testProvider', { provider: name })
     await refresh()
     const result = results[0]
-    set(message, result?.ok
-      ? `${name} is reachable (${result.latencyMs ?? '—'}ms)`
-      : `${name} failed${result?.status ? ` (HTTP ${result.status})` : ''}${result?.message ? `: ${result.message}` : ''}`)
+    if (result?.ok) {
+      flash(`${name} is reachable (${result.latencyMs ?? '—'}ms)`)
+    } else {
+      set(error, `${name} failed${result?.status ? ` (HTTP ${result.status})` : ''}${result?.message ? `: ${result.message}` : ''}`)
+    }
   } catch (cause) {
     set(error, `Test failed: ${(cause as Error).message}`)
   }
@@ -627,12 +658,61 @@ async function dismissMigrationReport() {
   const saved = await saveConfig((next) => {
     next.migration = []
   })
-  if (saved) set(message, 'Migration report dismissed')
+  if (saved) flash('Migration report dismissed')
 }
 
 // ---------------------------------------------------------------------------
 // Providers
 // ---------------------------------------------------------------------------
+// Leaving the add-provider page abandons a web-chat login: stop its polling,
+// cancel the browser session, and clear the transient paste/reconnect state.
+async function closeWebchatFlows() {
+  for (const service of WEBCHAT_SERVICES) {
+    const transport = service.transport
+    stopWebchatPoll(transport)
+    if (read(webchatLogins)[transport]) {
+      await plugin.request('router.webchat.auth.cancel', { provider: transport }).catch(() => {})
+    }
+  }
+  set(webchatLogins, {})
+  set(webchatPasteFor, '')
+  set(webchatPasteText, '')
+  set(webchatReconnectFor, '')
+}
+
+function resetAddProviderDraft() {
+  set(addMode, 'preset')
+  set(presetId, '')
+  set(presetName, '')
+  set(presetKeys, [blankKeyDraft()])
+  set(presetNameEditing, false)
+  set(customName, '')
+  set(customEnabled, true)
+  set(customEndpoints, [{ baseUrl: '', protocols: ['openai'] }])
+  set(customModels, '')
+  set(customKeys, [blankKeyDraft()])
+  set(customUsageDraft, { endpoint: '', auth: 'provider-api-key', meters: '' })
+}
+
+function openAddProvider() {
+  resetAddProviderDraft()
+  set(addProviderOpen, true)
+}
+
+function exitAddProvider() {
+  closeModelPicker()
+  void closeWebchatFlows()
+  resetAddProviderDraft()
+  set(addProviderOpen, false)
+}
+
+// Switching away from Web chat abandons the login the same way Back does:
+// stop its poll, cancel the browser session, and clear the transient state.
+function switchAddMode(next: 'preset' | 'custom' | 'webchat') {
+  if (read(addMode) === 'webchat' && next !== 'webchat') void closeWebchatFlows()
+  set(addMode, next)
+}
+
 async function addPresetProvider() {
   const id = read(presetId).trim()
   if (!id) {
@@ -640,7 +720,7 @@ async function addPresetProvider() {
     return
   }
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     const result = await plugin.request('router.provider.addPreset', {
       presetId: id,
@@ -652,7 +732,7 @@ async function addPresetProvider() {
     } catch (cause) {
       set(error, `Provider saved, but a key failed: ${(cause as Error).message}`)
     }
-    set(message, `Added provider ${result.provider}${added ? ` with ${added} key${added === 1 ? '' : 's'}` : ''}`)
+    flash(`Added provider ${result.provider}${added ? ` with ${added} key${added === 1 ? '' : 's'}` : ''}`)
     set(presetId, '')
     set(presetName, '')
     set(presetKeys, [blankKeyDraft()])
@@ -688,9 +768,9 @@ async function addCustomProvider() {
     ...(maxOutput ? { maxOutput } : {})
   }))
   set(error, '')
-  set(message, '')
+  flash('')
   const saved = await saveConfig((next) => {
-    next.providers.push({ name, baseUrl: endpoints[0].baseUrl, endpoints, protocols, models, keys: [] })
+    next.providers.push({ name, baseUrl: endpoints[0].baseUrl, endpoints, protocols, models, keys: [], enabled: read(customEnabled) })
   })
   if (!saved) return
   let added = 0
@@ -726,8 +806,9 @@ async function addCustomProvider() {
       set(error, 'Usage source was not saved: check the endpoint and meters JSON')
     }
   }
-  set(message, `Added provider ${name}${added ? ` with ${added} key${added === 1 ? '' : 's'}` : ''}`)
+  flash(`Added provider ${name}${added ? ` with ${added} key${added === 1 ? '' : 's'}` : ''}`)
   set(customName, '')
+  set(customEnabled, true)
   set(customEndpoints, [{ baseUrl: '', protocols: ['openai'] }])
   set(customModels, '')
   set(customKeys, [blankKeyDraft()])
@@ -792,12 +873,12 @@ async function submitKeyDrafts(providerName: string) {
     return
   }
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     const added = await addDraftKeys(providerName, drafts, existingSecretNames())
     set(keyDrafts, [])
     set(keyFormFor, '')
-    set(message, `Saved ${added} key${added === 1 ? '' : 's'} to ${providerName}`)
+    flash(`Saved ${added} key${added === 1 ? '' : 's'} to ${providerName}`)
     await refresh()
   } catch (cause) {
     set(error, `Key failed: ${(cause as Error).message}`)
@@ -838,7 +919,7 @@ async function updateProviderKey(
   patch: { enabled?: boolean; id?: string; value?: string; priority?: number; weight?: number; limits?: Record<string, unknown> }
 ) {
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     await plugin.request('router.key.update', { provider: providerName, secretKey, ...patch })
     await refresh()
@@ -851,10 +932,10 @@ async function updateProviderKey(
 
 async function removeProviderKey(providerName: string, secretKey: string) {
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     await plugin.request('router.key.remove', { provider: providerName, secretKey })
-    set(message, `Removed key from ${providerName}`)
+    flash(`Removed key from ${providerName}`)
     await refresh()
   } catch (cause) {
     set(error, `Remove key failed: ${(cause as Error).message}`)
@@ -863,14 +944,14 @@ async function removeProviderKey(providerName: string, secretKey: string) {
 
 async function clearKeyBlock(providerName: string, key: { secretKey?: string; id?: string }) {
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     const result = await plugin.request('router.keyBlock.clear', {
       provider: providerName,
       secretKey: key.secretKey,
       id: key.id
     })
-    if (result.cleared) set(message, `Cleared the mark on ${key.id ?? key.secretKey ?? 'key'}`)
+    if (result.cleared) flash(`Cleared the mark on ${key.id ?? key.secretKey ?? 'key'}`)
     await refresh()
   } catch (cause) {
     set(error, `Clear mark failed: ${(cause as Error).message}`)
@@ -899,7 +980,7 @@ function closeKeyEdit() {
 async function openKeyValueEdit(providerName: string, secretKey: string) {
   const token = `key-edit:${providerName}:${secretKey}`
   set(error, '')
-  set(message, '')
+  flash('')
   set(keyEditValueLoading, true)
   try {
     const value = await providerKeyValue(secretKey)
@@ -937,7 +1018,7 @@ async function saveKeyEdit(providerName: string, secretKey: string) {
   })
   if (saved) {
     closeKeyEdit()
-    set(message, `Saved key options for ${providerName}`)
+    flash(`Saved key options for ${providerName}`)
   }
 }
 
@@ -952,7 +1033,7 @@ async function saveKeyValueEdit(providerName: string, secretKey: string) {
   if (saved) {
     set(keyEditValue, '')
     set(keyEditValueOpen, false)
-    set(message, `Updated API key for ${providerName}`)
+    flash(`Updated API key for ${providerName}`)
   }
 }
 
@@ -985,11 +1066,11 @@ async function copyText(value: string) {
 
 async function copyProviderKey(secretKey: string) {
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     const value = await providerKeyValue(secretKey)
     await copyText(value)
-    set(message, `Copied ${secretKey} to the clipboard.`)
+    flash(`Copied ${secretKey} to the clipboard.`)
   } catch (cause) {
     set(error, `Copy key failed: ${(cause as Error).message}`)
   }
@@ -997,16 +1078,13 @@ async function copyProviderKey(secretKey: string) {
 
 async function discover(name: string) {
   set(error, '')
-  set(message, '')
+  flash('')
   set(fetchingModels, true)
   try {
     const result = await plugin.request('router.discoverModels', { provider: name })
     const knownIds = (configProvider(name)?.models ?? []).map((model) => model.id)
     openModelPicker(`provider:${name}`, result.models, knownIds)
-    set(
-      message,
-      `Found ${result.models.length} model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to save.`
-    )
+    flash(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to save.`)
   } catch (cause) {
     set(error, `Fetch models failed: ${(cause as Error).message}`)
   } finally {
@@ -1071,7 +1149,7 @@ function applyPickedModelsTo(target: Atom<string>, label: string) {
   set(error, '')
   set(target, next.map((id) => lineById.get(id) ?? id).join('\n'))
   closeModelPicker()
-  set(message, `${label}: ${next.length} model${next.length === 1 ? '' : 's'}`)
+  flash(`${label}: ${next.length} model${next.length === 1 ? '' : 's'}`)
 }
 
 // Save the selected fetched models as the provider's endpoint list. Models the
@@ -1099,7 +1177,7 @@ async function savePickedModels(name: string) {
     ids.push(id)
   }
   set(error, '')
-  set(message, '')
+  flash('')
   set(modelPickerSaving, true)
   try {
     const saved = await saveConfig((next) => {
@@ -1109,116 +1187,9 @@ async function savePickedModels(name: string) {
     })
     if (!saved) return
     closeModelPicker()
-    set(message, `Saved ${ids.length} model${ids.length === 1 ? '' : 's'} for ${name}`)
+    flash(`Saved ${ids.length} model${ids.length === 1 ? '' : 's'} for ${name}`)
   } finally {
     set(modelPickerSaving, false)
-  }
-}
-
-// Fetch every provider's models in one request and open the cross-provider
-// picker, seeding each row from the models the provider already has saved.
-async function fetchAllModels() {
-  set(error, '')
-  set(message, '')
-  set(globalModelsFetching, true)
-  try {
-    const result = await plugin.request('router.discoverAllModels', {})
-    const choices: GlobalModelChoice[] = []
-    const seen = new Set<string>()
-    const errors: { provider: string; message: string }[] = []
-    let reached = 0
-    for (const entry of result.providers) {
-      if (entry.error) errors.push({ provider: entry.provider, message: entry.error })
-      if (entry.models.length) reached++
-      const known = new Set((configProvider(entry.provider)?.models ?? []).map((model) => model.id))
-      for (const raw of entry.models) {
-        const id = raw.trim()
-        if (!id) continue
-        const key = `${entry.provider}\u0000${id}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        choices.push({ provider: entry.provider, id, checked: known.has(id), existing: known.has(id) })
-      }
-    }
-    set(globalModelChoices, choices)
-    set(globalModelErrors, errors)
-    set(globalModelFilter, '')
-    set(globalModelsOpen, true)
-    set(
-      message,
-      choices.length
-        ? `Found ${choices.length} model${choices.length === 1 ? '' : 's'} across ${reached} provider${
-            reached === 1 ? '' : 's'
-          }. Pick which to make available.`
-        : 'No provider returned any models.'
-    )
-  } catch (cause) {
-    set(error, `Search models failed: ${(cause as Error).message}`)
-  } finally {
-    set(globalModelsFetching, false)
-  }
-}
-
-function closeGlobalModels() {
-  set(globalModelsOpen, false)
-  set(globalModelChoices, [])
-  set(globalModelFilter, '')
-  set(globalModelErrors, [])
-}
-
-function toggleGlobalModel(provider: string, id: string, checked: boolean) {
-  update(globalModelChoices, (list) =>
-    list.map((choice) => (choice.provider === provider && choice.id === id ? { ...choice, checked } : choice))
-  )
-}
-
-// Bulk actions take explicit keys, so callers can target every fetched model or
-// only the rows left after filtering.
-function setGlobalModelChoices(keys: string[], checked: boolean) {
-  const target = new Set(keys)
-  update(globalModelChoices, (list) =>
-    list.map((choice) =>
-      target.has(`${choice.provider}\u0000${choice.id}`) ? { ...choice, checked } : choice
-    )
-  )
-}
-
-// Persist the picked models into every provider's list. A provider whose fetch
-// failed has no rows and keeps its models untouched; models the endpoint did not
-// return are kept too, so hand-written extras survive.
-async function saveGlobalModels() {
-  const choices = read(globalModelChoices)
-  const selected = choices.filter((choice) => choice.checked)
-  set(error, '')
-  set(message, '')
-  set(globalModelsSaving, true)
-  try {
-    const saved = await saveConfig((next) => {
-      for (const provider of next.providers) {
-        const rows = choices.filter((choice) => choice.provider === provider.name)
-        if (!rows.length) continue
-        const fetched = new Set(rows.map((row) => row.id))
-        const selectedSet = new Set(rows.filter((row) => row.checked).map((row) => row.id))
-        const known = new Map((provider.models ?? []).map((model) => [model.id, model]))
-        const ids = (provider.models ?? [])
-          .map((model) => model.id)
-          .filter((id) => !fetched.has(id) || selectedSet.has(id))
-        const present = new Set(ids)
-        for (const row of rows) {
-          if (!row.checked || present.has(row.id)) continue
-          present.add(row.id)
-          ids.push(row.id)
-        }
-        provider.models = ids.map((id) => known.get(id) ?? { id })
-      }
-    })
-    if (!saved) return
-    set(globalModelsOpen, false)
-    set(globalModelChoices, [])
-    set(globalModelErrors, [])
-    set(message, `Made ${selected.length} model${selected.length === 1 ? '' : 's'} available.`)
-  } finally {
-    set(globalModelsSaving, false)
   }
 }
 
@@ -1228,7 +1199,7 @@ async function saveGlobalModels() {
 // that provider's model list, so there is no second list to reconcile.
 async function fetchRouteModels() {
   set(error, '')
-  set(message, '')
+  flash('')
   set(globalModelsFetching, true)
   try {
     const result = await plugin.request('router.discoverAllModels', {})
@@ -1254,12 +1225,9 @@ async function fetchRouteModels() {
       }
     }
     set(routeFetchedModels, fetched)
-    set(
-      message,
-      fetched.length
-        ? `Found ${total} models; ${fetched.length} not saved yet — tick them to add and save.`
-        : `Found ${total} models, all already available${failed ? ` (${failed} provider(s) unreachable)` : ''}.`
-    )
+    flash(fetched.length
+      ? `Found ${total} models; ${fetched.length} not saved yet — tick them to add and save.`
+      : `Found ${total} models, all already available${failed ? ` (${failed} provider(s) unreachable)` : ''}.`)
   } catch (cause) {
     set(error, `Search models failed: ${(cause as Error).message}`)
   } finally {
@@ -1318,7 +1286,7 @@ async function fetchCustomModels() {
   }
   const protocols = endpoint.protocols
   set(error, '')
-  set(message, '')
+  flash('')
   set(fetchingModels, true)
   try {
     const keyValue = read(customKeys)
@@ -1330,7 +1298,7 @@ async function fetchCustomModels() {
       ...(keyValue ? { value: keyValue } : {})
     })
     openModelPicker('custom', result.models, modelTextIds(read(customModels)))
-    set(message, `Found ${result.models.length} model${result.models.length === 1 ? '' : 's'}. Pick which to save.`)
+    flash(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'}. Pick which to save.`)
   } catch (cause) {
     set(error, `Fetch models failed: ${(cause as Error).message}`)
   } finally {
@@ -1342,15 +1310,12 @@ async function fetchCustomModels() {
 // and enabled key). Nothing is persisted until Save changes.
 async function fetchEditModels(name: string) {
   set(error, '')
-  set(message, '')
+  flash('')
   set(fetchingModels, true)
   try {
     const result = await plugin.request('router.discoverModels', { provider: name })
     openModelPicker(`edit:${name}`, result.models, modelTextIds(read(providerEditModels)))
-    set(
-      message,
-      `Found ${result.models.length} model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to save.`
-    )
+    flash(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to save.`)
   } catch (cause) {
     set(error, `Fetch models failed: ${(cause as Error).message}`)
   } finally {
@@ -1369,7 +1334,7 @@ function usageMeterSummary(meters: ProviderUsageMeter[]) {
 
 async function fetchUsage(name: string) {
   set(error, '')
-  set(message, '')
+  flash('')
   set(usageBusy, name)
   set(usageNote, null)
   set(usageDetected, null)
@@ -1587,6 +1552,7 @@ function startEditProvider(provider: ProviderView) {
   closeModelPicker()
   set(providerEditFor, provider.name)
   set(providerEditDisplayName, cfg?.displayName ?? provider.displayName ?? '')
+  set(providerEditEnabled, cfg?.enabled !== false)
   set(providerEditEndpoints, editEndpointsFor(cfg, provider))
   set(providerEditModels, formatModelLines(cfg?.models))
   set(usageDraft, {
@@ -1635,7 +1601,7 @@ async function saveUsageSource(name: string) {
     set(usageDetected, null)
     await refresh()
     await fetchUsage(name)
-    set(message, 'Usage source saved')
+    flash('Usage source saved')
   } catch (cause) {
     set(error, `Usage source failed: ${(cause as Error).message}`)
   }
@@ -1666,7 +1632,7 @@ async function saveDetectedUsage(name: string) {
     set(usageDetected, null)
     await refresh()
     await fetchUsage(name)
-    set(message, 'Usage source saved')
+    flash('Usage source saved')
   } catch (cause) {
     set(error, `Usage source failed: ${(cause as Error).message}`)
   }
@@ -1703,7 +1669,7 @@ async function saveProviderEdit(name: string) {
   const displayName = read(providerEditDisplayName).trim()
   const protocols = [...new Set(endpoints.flatMap((endpoint) => endpoint.protocols))]
   set(error, '')
-  set(message, '')
+  flash('')
   const saved = await saveConfig((next) => {
     const provider = next.providers.find((item) => item.name === name)
     if (!provider) return
@@ -1711,12 +1677,13 @@ async function saveProviderEdit(name: string) {
     provider.endpoints = endpoints
     provider.protocols = protocols
     provider.models = models
+    provider.enabled = read(providerEditEnabled)
     if (displayName) provider.displayName = displayName
     else delete provider.displayName
   })
   if (saved) {
     set(providerEditFor, '')
-    set(message, `Updated provider ${name}`)
+    flash(`Updated provider ${name}`)
   }
 }
 
@@ -1791,13 +1758,13 @@ function resolveChainTarget(
   const slash = text.indexOf('/')
   if (slash > 0) {
     const provider = byName.get(text.slice(0, slash))
-    if (!provider) return null
+    if (!provider || disabled.has(provider.name)) return null
     return { provider: provider.name, model: text.slice(slash + 1), entry: selector, duplicate: false }
   }
   const owner = list.find((provider) => !disabled.has(provider.name) && (provider.models ?? []).includes(text))
   if (owner) return { provider: owner.name, model: text, entry: selector, duplicate: false }
   const named = byName.get(text)
-  if (named) return { provider: named.name, model: fallbackModel, entry: selector, duplicate: false }
+  if (named && !disabled.has(named.name)) return { provider: named.name, model: fallbackModel, entry: selector, duplicate: false }
   return null
 }
 
@@ -1844,25 +1811,32 @@ function previewChain(
       const provider = byName.get(row.provider)
       if (!provider) {
         warnings.push({ entry, message: `Provider "${row.provider}" is not configured; this target is skipped.` })
-      } else {
-        if (disabled.has(row.provider)) {
-          warnings.push({ entry, message: `${provider.displayName || provider.name} is disabled.` })
-        }
-        if (model && !(provider.models ?? []).includes(model)) {
-          warnings.push({
-            entry,
-            message: `"${model}" is not in ${provider.displayName || provider.name}'s model list. It will still be sent.`
-          })
-        }
+        continue
+      }
+      if (disabled.has(row.provider)) {
+        warnings.push({ entry, message: `${provider.displayName || provider.name} is switched off; this target is skipped.` })
+        continue
+      }
+      if (model && !(provider.models ?? []).includes(model)) {
+        warnings.push({
+          entry,
+          message: `"${model}" is not in ${provider.displayName || provider.name}'s model list. It will still be sent.`
+        })
       }
     } else {
       const slash = model.indexOf('/')
       if (slash > 0) {
-        if (!byName.has(model.slice(0, slash))) {
+        const provider = byName.get(model.slice(0, slash))
+        if (!provider) {
           warnings.push({
             entry,
             message: `Provider "${model.slice(0, slash)}" is not configured; this target is skipped.`
           })
+          continue
+        }
+        if (disabled.has(provider.name)) {
+          warnings.push({ entry, message: `${provider.displayName || provider.name} is switched off; this target is skipped.` })
+          continue
         }
       } else if (!aliasMap[model] && !list.some((provider) => !disabled.has(provider.name) && (provider.models ?? []).includes(model))) {
         warnings.push({ entry, message: `No provider lists "${model}"; this target is skipped.` })
@@ -2067,7 +2041,7 @@ async function saveRoute() {
   })
   if (saved) {
     resetRouteForm()
-    set(message, `Saved route ${name}`)
+    flash(`Saved route ${name}`)
   }
 }
 
@@ -2080,11 +2054,13 @@ function startEditRoute(route: ModelRoute) {
   set(routeFastest, route.strategy !== 'ordered')
   set(routeRetries, String(route.retries ?? 2))
   set(routeVpn, route.vpn ?? '')
+  set(routeTargetsOpen, false)
   set(routeOpen, true)
 }
 
 function resetRouteForm() {
   set(routeOpen, false)
+  set(routeTargetsOpen, false)
   set(routeName, '')
   set(routeTargets, [])
   set(routeFetchedModels, [])
@@ -2102,7 +2078,7 @@ async function removeRoute(name: string) {
   })
   if (!saved) return
   if (read(routeEditName) === name) resetRouteForm()
-  set(message, `Deleted route ${name}`)
+  flash(`Deleted route ${name}`)
 }
 
 async function addPolicy() {
@@ -2172,7 +2148,10 @@ async function addPolicy() {
     if (editIndex >= 0) next.policies[editIndex] = policy
     else next.policies.push(policy)
   })
-  if (saved) resetPolicyForm()
+  if (saved) {
+    resetPolicyForm()
+    flash(editIndex >= 0 ? `Saved policy ${policy.name}` : `Added policy ${policy.name}`)
+  }
 }
 
 function resetPolicyForm() {
@@ -2302,7 +2281,7 @@ async function createClientKey() {
   const expires = read(clientKeyExpires).trim()
   const limitsText = read(clientKeyLimits).trim()
   set(error, '')
-  set(message, '')
+  flash('')
   set(createdKey, '')
   try {
     const result = await plugin.request('router.clientKeys.create', {
@@ -2311,7 +2290,7 @@ async function createClientKey() {
       ...(limitsText ? { limits: parseMaybe(limitsText) as Record<string, unknown> } : {})
     })
     set(createdKey, result.key)
-    set(message, `Created gateway key ${result.id}. Copy it now — Orca stores only the secret.`)
+    flash(`Created gateway key ${result.id}. Copy it now — Orca stores only the secret.`)
     set(clientKeyName, '')
     set(clientKeyExpires, '')
     set(clientKeyLimits, '')
@@ -2326,7 +2305,7 @@ async function revokeClientKey(id: string) {
   set(createdKey, '')
   try {
     await plugin.request('router.clientKeys.revoke', { id })
-    set(message, `Revoked gateway key ${id}`)
+    flash(`Revoked gateway key ${id}`)
     await refresh()
   } catch (cause) {
     set(error, `Revoke failed: ${(cause as Error).message}`)
@@ -2335,13 +2314,13 @@ async function revokeClientKey(id: string) {
 
 async function clearLogs() {
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     await plugin.request('router.clearLogs', {})
     set(logs, [])
     set(pendingLogs, [])
     set(logExpanded, '')
-    set(message, 'Request log cleared.')
+    flash('Request log cleared.')
   } catch (cause) {
     set(error, `Clear failed: ${(cause as Error).message}`)
   }
@@ -2352,10 +2331,10 @@ async function clearLogs() {
 // ---------------------------------------------------------------------------
 async function exportConfig() {
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     const result = await plugin.request('router.config.export', {})
-    set(message, `Config exported to ${result.file} (${result.json.length} bytes).`)
+    flash(`Config exported to ${result.file} (${result.json.length} bytes).`)
   } catch (cause) {
     set(error, `Export failed: ${(cause as Error).message}`)
   }
@@ -2375,11 +2354,11 @@ async function checkLocalRouters() {
 
 async function importLocal(source: 'ccr' | 'omni' | 'both') {
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     const result = await plugin.request('router.config.importLocal', { source, merge: read(importMerge) })
     const sourceLabel = source === 'both' ? 'both Claude Code Router and OmniRoute' : source === 'ccr' ? 'Claude Code Router' : 'OmniRoute'
-    set(message, `Imported from ${sourceLabel}: ${result.providers} providers, ${result.aliases} aliases${result.merged ? ' (merged)' : ''}`)
+    flash(`Imported from ${sourceLabel}: ${result.providers} providers, ${result.aliases} aliases${result.merged ? ' (merged)' : ''}`)
     await refresh()
     await checkLocalRouters()
   } catch (cause) {
@@ -2394,10 +2373,10 @@ async function importPath() {
     return
   }
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     const result = await plugin.request('router.config.import', { path, merge: read(importMerge) })
-    set(message, `Imported ${result.importedFrom} config: ${result.providers} providers, ${result.aliases} aliases${result.merged ? ' (merged)' : ''}`)
+    flash(`Imported ${result.importedFrom} config: ${result.providers} providers, ${result.aliases} aliases${result.merged ? ' (merged)' : ''}`)
     set(importPathText, '')
     await refresh()
   } catch (cause) {
@@ -2412,10 +2391,10 @@ async function importJson() {
     return
   }
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     const result = await plugin.request('router.config.import', { json, merge: read(importMerge) })
-    set(message, `Imported ${result.importedFrom} config: ${result.providers} providers, ${result.aliases} aliases${result.merged ? ' (merged)' : ''}`)
+    flash(`Imported ${result.importedFrom} config: ${result.providers} providers, ${result.aliases} aliases${result.merged ? ' (merged)' : ''}`)
     set(importJsonText, '')
     await refresh()
   } catch (cause) {
@@ -2552,17 +2531,23 @@ export function setup(ctx: PanelContext): void {
   // Poll status occasionally so a worker-side restart while the panel is open
   // doesn't leave the badge stale. Avoid heavy filesystem detection on every poll.
   let refreshInFlight = false
-  const runRefresh = async () => {
+  const runRefresh = async (clearError = true) => {
     if (refreshInFlight) return
     refreshInFlight = true
-    try { await refresh() } finally { refreshInFlight = false }
+    try { await refresh({ clearError }) } finally { refreshInFlight = false }
   }
-  const poll = setInterval(() => void runRefresh(), 5000)
+  // The periodic poll must not clear an error the person is still reading:
+  // only an explicit refresh or the next user action starts a clean slate.
+  const poll = setInterval(() => void runRefresh(false), 5000)
   ctx.subscriptions.push({ dispose: () => clearInterval(poll) })
   ctx.subscriptions.push({
     dispose: () => {
       for (const timer of webchatPollTimers.values()) clearTimeout(timer)
       webchatPollTimers.clear()
+      if (flashTimer) {
+        clearTimeout(flashTimer)
+        flashTimer = null
+      }
     }
   })
   lastKeyQuotaRefresh = 0
@@ -2713,24 +2698,24 @@ function KeyDraftRows({
   )
 }
 
-// The fetched-model checklist: saved models start checked, new ones start
-// unchecked, and the filter narrows a long list. Selected rows sort to the
-// top so what is kept stays easy to scan. The bulk toggle acts on all
-// rows, or only the rows currently shown when a filter is active.
-function ModelPicker({
-  token,
-  saving = false,
-  saveLabel = 'Add',
-  onSave,
-  onCancel
-}: {
-  token: string
-  saving?: boolean
-  saveLabel?: string
-  onSave: () => void
-  onCancel: () => void
-}) {
-  if (read(modelPickerFor) !== token) return null
+// The fetched-model checklist as a full page. Saved models start checked, new
+// ones start unchecked, and the filter narrows a long list. Selected rows sort
+// to the top so what is kept stays easy to scan.
+function ModelPickerPage({ token }: { token: string }) {
+  const providerName = token.startsWith('edit:')
+    ? token.slice('edit:'.length)
+    : token.startsWith('provider:')
+      ? token.slice('provider:'.length)
+      : ''
+  const title = token === 'custom' ? 'Models · custom provider' : `Models · ${providerName || 'provider'}`
+  const saving = token.startsWith('provider:') ? read(modelPickerSaving) : false
+  const saveLabel = token.startsWith('provider:') ? 'Add' : 'Use'
+  const onSave =
+    token === 'custom'
+      ? () => applyPickedModelsTo(customModels, 'Updated the model list')
+      : token.startsWith('edit:')
+        ? () => applyPickedModelsTo(providerEditModels, 'Updated the model list')
+        : () => void savePickedModels(providerName)
   const choices = read(modelPickerChoices)
   const filter = read(modelPickerFilter)
   const needle = filter.trim().toLowerCase()
@@ -2758,204 +2743,66 @@ function ModelPicker({
         ? `Remove ${removed} model${removed === 1 ? '' : 's'}`
         : 'Apply changes'
   return (
-    <Box background="muted" radius="md" padding="sm">
-      <Stack gap="sm">
-        <Row justify="between" align="center" gap="sm">
-          <Text size="sm" weight="semibold">
-            Select models
-          </Text>
-          <IconButton size="xs" icon="close" label="Close model picker" tooltip="Close" onPress={onCancel} />
-        </Row>
-        <Input
-          label="Filter models"
-          labelHidden
-          type="search"
-          placeholder="Filter models by name"
-          value={filter}
-          onChange={(value) => set(modelPickerFilter, value)}
+    <FullPage
+      title={title}
+      onBack={closeModelPicker}
+      actions={
+        <PagePrimary
+          icon="check"
+          label={saving ? 'Saving…' : actionLabel}
+          short={saving ? 'Saving…' : 'Apply'}
+          disabled={saving || (!added && !removed)}
+          onPress={onSave}
         />
-        <Row gap="xs" wrap align="center">
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={!shown.length}
-            onPress={() => setModelChoices(bulkIds, !allShownChecked)}
-          >
-            {bulkLabel}
-          </Button>
-        </Row>
-        <Text muted size="xs">
-          {choices.length ? (
-            <>
-              {selected} of {choices.length} selected
-              {added ? ` · ${added} new` : ''}
-              {removed ? ` · ${removed} will be removed` : ''}
-              {needle ? ` · showing ${shown.length}` : ''}
-            </>
-          ) : (
-            'The endpoint did not return any models.'
-          )}
-        </Text>
-        {shown.length ? (
-          <Box maxHeight={240} scroll="y">
-            <Stack gap="xs">
-              {shown.map((choice) => (
-                <Checkbox
-                  key={choice.id}
-                  label={choice.id}
-                  checked={choice.checked}
-                  onChange={(checked) => toggleModelChoice(choice.id, checked)}
-                />
-              ))}
-            </Stack>
-          </Box>
+      }
+    >
+      <Input
+        label="Filter models"
+        labelHidden
+        type="search"
+        placeholder="Filter models by name"
+        value={filter}
+        onChange={(value) => set(modelPickerFilter, value)}
+      />
+      <Row gap="xs" wrap align="center">
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={!shown.length}
+          onPress={() => setModelChoices(bulkIds, !allShownChecked)}
+        >
+          {bulkLabel}
+        </Button>
+      </Row>
+      <Text muted size="xs">
+        {choices.length ? (
+          <>
+            {selected} of {choices.length} selected
+            {added ? ` · ${added} new` : ''}
+            {removed ? ` · ${removed} will be removed` : ''}
+            {needle ? ` · showing ${shown.length}` : ''}
+          </>
         ) : (
-          <Text muted size="xs">
-            {needle ? 'No models match the filter.' : 'The endpoint did not return any models.'}
-          </Text>
+          'The endpoint did not return any models.'
         )}
-        <Row gap="xs" wrap>
-          <Button
-            size="xs"
-            variant="solid"
-            tone="accent"
-            disabled={saving || (!added && !removed)}
-            onPress={onSave}
-          >
-            {saving ? 'Saving…' : actionLabel}
-          </Button>
-          <Button size="xs" variant="ghost" onPress={onCancel}>
-            Cancel
-          </Button>
-        </Row>
-      </Stack>
-    </Box>
-  )
-}
-
-// Cross-provider model search. One provider-grouped, searchable checkbox list
-// for every model the configured endpoints returned; saving writes the selection
-// into each provider's model list.
-function GlobalModelPicker() {
-  if (!read(globalModelsOpen)) return null
-  const choices = read(globalModelChoices)
-  const filter = read(globalModelFilter)
-  const saving = read(globalModelsSaving)
-  const errors = read(globalModelErrors)
-  const needle = filter.trim().toLowerCase()
-  const shown = needle
-    ? choices.filter((choice) => matchesFilter(`${choice.provider}/${choice.id}`, filter))
-    : choices
-  const providerNames = [...new Set(shown.map((choice) => choice.provider))]
-  const shownKeys = shown.map((choice) => `${choice.provider}\u0000${choice.id}`)
-  const allKeys = choices.map((choice) => `${choice.provider}\u0000${choice.id}`)
-  const selected = choices.filter((choice) => choice.checked).length
-  const added = choices.filter((choice) => choice.checked && !choice.existing).length
-  const removed = choices.filter((choice) => !choice.checked && choice.existing).length
-  const allShownChecked = shown.length > 0 && shown.every((choice) => choice.checked)
-  const bulkLabel = needle
-    ? allShownChecked
-      ? 'Deselect shown'
-      : 'Select shown'
-    : allShownChecked
-      ? 'Deselect all'
-      : 'Select all'
-  const actionLabel =
-    added && !removed
-      ? `Make ${added} model${added === 1 ? '' : 's'} available`
-      : removed && !added
-        ? `Remove ${removed} model${removed === 1 ? '' : 's'}`
-        : 'Apply changes'
-  return (
-    <Box background="muted" radius="md" padding="sm">
-      <Stack gap="sm">
-        <Row justify="between" align="center" gap="sm">
-          <Text size="sm" weight="semibold">
-            Search all providers
-          </Text>
-          <Row gap="xs" align="center">
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={!shown.length}
-              onPress={() => setGlobalModelChoices(needle ? shownKeys : allKeys, !allShownChecked)}
-            >
-              {bulkLabel}
-            </Button>
-            <IconButton
-              size="xs"
-              icon="close"
-              label="Close model search"
-              tooltip="Close"
-              onPress={closeGlobalModels}
+      </Text>
+      {shown.length ? (
+        <Stack gap="xs">
+          {shown.map((choice) => (
+            <Checkbox
+              key={choice.id}
+              label={choice.id}
+              checked={choice.checked}
+              onChange={(checked) => toggleModelChoice(choice.id, checked)}
             />
-          </Row>
-        </Row>
-        <Input
-          label="Search models"
-          labelHidden
-          type="search"
-          placeholder="Filter by provider or model"
-          value={filter}
-          onChange={(value) => set(globalModelFilter, value)}
-        />
+          ))}
+        </Stack>
+      ) : (
         <Text muted size="xs">
-          {choices.length
-            ? `${selected} of ${choices.length} selected${added ? ` · ${added} new` : ''}${
-                removed ? ` · ${removed} will be removed` : ''
-              }${needle ? ` · showing ${shown.length}` : ''}`
-            : 'No provider returned any models.'}
+          {needle ? 'No models match the filter.' : 'The endpoint did not return any models.'}
         </Text>
-        {shown.length ? (
-          <Box maxHeight={280} scroll="y">
-            <Stack gap="sm">
-              {providerNames.map((name) => (
-                <Stack key={name} gap="xs">
-                  <Text size="xs" weight="semibold">
-                    {name}
-                  </Text>
-                  {shown
-                    .filter((choice) => choice.provider === name)
-                    .map((choice) => (
-                      <Checkbox
-                        key={`${choice.provider}/${choice.id}`}
-                        label={choice.id}
-                        checked={choice.checked}
-                        onChange={(checked) => toggleGlobalModel(choice.provider, choice.id, checked)}
-                      />
-                    ))}
-                </Stack>
-              ))}
-            </Stack>
-          </Box>
-        ) : (
-          <Text muted size="xs">
-            {needle ? 'No models match the search.' : 'No provider returned any models.'}
-          </Text>
-        )}
-        {errors.length ? (
-          <Callout tone="warning">
-            <Text size="xs">
-              Couldn't reach {errors.map((entry) => entry.provider).join(', ')}. Their saved models are unchanged.
-            </Text>
-          </Callout>
-        ) : null}
-        <Row gap="xs" wrap>
-          <Button
-            size="xs"
-            variant="solid"
-            tone="accent"
-            disabled={saving || (!added && !removed)}
-            onPress={() => void saveGlobalModels()}
-          >
-            {saving ? 'Saving...' : actionLabel}
-          </Button>
-          <Button size="xs" variant="ghost" onPress={closeGlobalModels}>
-            Cancel
-          </Button>
-        </Row>
-      </Stack>
-    </Box>
+      )}
+    </FullPage>
   )
 }
 
@@ -2989,47 +2836,89 @@ function ConfirmDelete({
   )
 }
 
-// The primary "add" affordance for a tab: one full-width action pinned to the
-// top that expands its form in a muted card. It stays a single line, so the old
-// title-plus-subtitle pair is gone.
-function AddSection({
-  label,
-  open,
-  onOpenChange,
-  extra,
-  showToggle = true,
+// Shared full-page shell: a fixed bar (Back, title, icon actions), one reserved
+// status line, and one scrolling body. components panels cannot float a toast
+// or detect their own width, so the bar is intentionally compact.
+function FullPage({
+  title,
+  onBack,
+  actions,
   children
 }: WithChildren & {
+  title: string
+  onBack: () => void
+  actions?: WithChildren['children']
+}) {
+  const problem = read(error)
+  const notice = problem || read(message)
+  return (
+    <Box height="100%" direction="column" gap="sm">
+      <Box shrink={false}>
+        <Stack gap="xs">
+          <Box direction="row" justify="between" align="center" gap="sm" wrap>
+            <Box direction="row" align="center" gap="xs" grow minWidth={0}>
+              <Box shrink={false}>
+                <Button size="xs" variant="ghost" tooltip="Back" onPress={onBack}>
+                  ← Back
+                </Button>
+              </Box>
+              <Box grow minWidth={0}>
+                <Text size="sm" weight="semibold" truncate>
+                  {title}
+                </Text>
+              </Box>
+            </Box>
+            {actions ? (
+              <Box direction="row" gap="xs" align="center" shrink={false}>
+                {actions}
+              </Box>
+            ) : null}
+          </Box>
+          <Box minHeight={16}>
+            {notice ? (
+              <Text size="xs" tone={problem ? 'danger' : 'success'}>
+                {notice}
+              </Text>
+            ) : null}
+          </Box>
+        </Stack>
+      </Box>
+      <Separator />
+      <Box grow minHeight={0} scroll="y">
+        <Stack gap="md">{children}</Stack>
+      </Box>
+    </Box>
+  )
+}
+
+// The primary page action. A short text label keeps it shaped like the Back
+// button instead of a floating filled square; the full label lives in the
+// tooltip.
+function PagePrimary({
+  icon,
+  label,
+  short,
+  onPress,
+  disabled
+}: {
+  icon: 'check' | 'add'
   label: string
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  extra?: WithChildren['children']
-  /** Hide the built-in Add/Cancel toggle when the caller draws its own actions. */
-  showToggle?: boolean
+  short: string
+  onPress: () => void
+  disabled?: boolean
 }) {
   return (
-    <Stack gap="sm" align="stretch">
-      {showToggle || extra ? (
-        <Row gap="xs" wrap align="center">
-          {showToggle ? (
-            <Button
-              variant={open ? 'ghost' : 'solid'}
-              tone={open ? undefined : 'accent'}
-              icon={open ? 'close' : 'add'}
-              onPress={() => onOpenChange(!open)}
-            >
-              {open ? 'Cancel' : label}
-            </Button>
-          ) : null}
-          {extra}
-        </Row>
-      ) : null}
-      {open ? (
-        <Box background="muted" radius="md" padding="sm">
-          {children}
-        </Box>
-      ) : null}
-    </Stack>
+    <Button
+      size="xs"
+      variant="solid"
+      tone="accent"
+      icon={icon}
+      tooltip={label}
+      disabled={disabled}
+      onPress={onPress}
+    >
+      {short}
+    </Button>
   )
 }
 
@@ -3469,7 +3358,7 @@ async function copyUsageSummary() {
   ].filter(Boolean).join('\n')
   try {
     await copyText(summary)
-    set(message, 'Copied usage summary to clipboard.')
+    flash('Copied usage summary to clipboard.')
   } catch (cause) {
     set(error, `Copy summary failed: ${(cause as Error).message}`)
   }
@@ -3788,8 +3677,7 @@ function Overview() {
               tone="accent"
               onPress={() => {
                 set(tab, 'providers')
-                set(addMode, 'preset')
-                set(addProviderOpen, true)
+                openAddProvider()
               }}
             >
               Add a provider
@@ -4024,48 +3912,38 @@ function formatBlockUntil(until: number | null | undefined) {
   return `retry in ${Math.round(remaining / 86_400_000)}d`
 }
 
-function KeyBadges({ usage, quota, onClear }: { usage?: ProviderKeyUsage; quota?: KeyProviderUsage; onClear?: () => void }) {
+function KeyBadges({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyProviderUsage }) {
   const block = usage?.block
   const limited = usage?.state === 'limited'
   const quotaUnavailable = Boolean(quota) && !keyProviderItems(quota).length
   if (!block && !limited && !quotaUnavailable) return null
-  // The row is narrow, so a held key is one small icon. Hovering (or focusing)
-  // it spells out the reason, the provider's code and the countdown; pressing
-  // it is the "use this key now" escape hatch, e.g. right after a top-up.
-  const blockSummary = block
-    ? [
-        block.reason === 'quota' ? 'Quota exhausted' : block.reason === 'window' ? 'Rate limited' : 'Key rejected',
-        block.code,
-        formatBlockUntil(block.until)
-      ].filter(Boolean).join(' · ')
-    : ''
-  // One framed icon. `outline` draws the neutral border; Orca turns the same
-  // button red only for `tone: "danger"` (it resolves to `destructive-chip`,
-  // which shares the outline's shape), so red means the key needs a person
-  // and a neutral frame means it is waiting out a rolling limit.
-  const blockIcon = !block ? 'error' : block.reason === 'window' ? 'warning' : block.reason === 'auth' ? 'plug' : 'error'
+  const reason =
+    block?.reason === 'quota' ? 'quota exhausted' : block?.reason === 'window' ? 'rate limited' : 'key rejected'
+  const markLabel = block ? reason : ''
+  const markDetail = block ? `${markLabel} · ${formatBlockUntil(block.until)}` : ''
   return (
     <Row gap="xs" align="center" wrap>
       {block ? (
         <IconButton
           size="xs"
+          icon={block.reason === 'quota' ? 'error' : block.reason === 'window' ? 'warning' : 'plug'}
+          label={markLabel}
+          tooltip={markDetail}
           variant="outline"
-          icon={blockIcon}
-          {...(block.reason === 'window' ? {} : { tone: 'danger' })}
-          label={blockSummary}
-          tooltip={onClear ? `${blockSummary} — press to use this key now` : blockSummary}
-          {...(onClear ? { onPress: onClear } : {})}
+          tone={block.reason === 'window' ? undefined : 'danger'}
         />
       ) : null}
       {limited ? (
-        <Text size="xs" tone="danger">
-          at limit
-        </Text>
+        <IconButton size="xs" icon="warning" label="at limit" tooltip="at limit" variant="outline" tone="danger" />
       ) : null}
       {quotaUnavailable ? (
-        <Text size="xs" tone="warning">
-          quota unavailable
-        </Text>
+        <IconButton
+          size="xs"
+          icon="info"
+          label="quota unavailable"
+          tooltip="quota unavailable"
+          variant="outline"
+        />
       ) : null}
     </Row>
   )
@@ -4125,128 +4003,50 @@ function KeyUsageBar({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyPr
           ))}
         </Stack>
       ) : null}
-      {!providerItems.length && !localMeters.length ? (
-        <Box background="muted" radius="full" height={6} width="100%" />
-      ) : null}
     </Stack>
   )
 }
 
-function ProviderCard({ provider }: { provider: ProviderView }) {
-  const cfg = configProvider(provider.name)
-  const enabled = cfg?.enabled !== false
-  const models = provider.models ?? []
-  const health = provider.health
-  const showHealthBadge = Boolean(health && health.state !== 'unknown')
-  const showHealthMetrics = Boolean(health && health.samples > 0)
-  // The trailing status should describe the most recent outcome. A success long
-  // ago followed by a failure must not keep reading "ok" - show when it failed.
-  const lastOutcomeFailed = Boolean(health?.lastFailureAt && health.lastFailureAt > (health.lastSuccessAt ?? 0))
-  const lastOutcomeAt = lastOutcomeFailed ? health?.lastFailureAt : health?.lastSuccessAt
-  const pool = cfg?.keys ?? []
-  const keyCount = cfg ? pool.length : provider.keyCount
-  const keyUsage = new Map((provider.keyUsage ?? []).map((entry) => [entry.secretKey, entry]))
-  const quotaReport = read(keyQuotaReports).find((report) => report.provider === provider.name)
-  const keyQuota = new Map((quotaReport?.keys ?? []).map((entry) => [entry.secretKey, entry]))
-  const note = read(usageNote)
-  const detected = read(usageDetected)
-  const formOpen = read(keyFormFor) === provider.name
-  const editing = read(providerEditFor) === provider.name
-  const drafts = read(keyDrafts)
-  const filledDrafts = drafts.filter((draft) => draft.value.trim()).length
-  const draftNames = draftKeyNames(drafts, existingSecretNames())
-  function addAnotherKey() {
-    set(keyDrafts, [...drafts, blankKeyDraft()])
+function ProviderEditPage({ name }: { name: string }) {
+  const provider = read(providers).find((item) => item.name === name)
+  const cfg = configProvider(name)
+  const usageNoteFor = read(usageNote)
+  const note = usageNoteFor?.provider === name ? usageNoteFor : null
+  if (!provider) {
+    return (
+      <FullPage title="Edit provider" onBack={() => set(providerEditFor, '')}>
+        <Text muted size="sm">
+          Provider {name} is no longer configured.
+        </Text>
+      </FullPage>
+    )
   }
   return (
-    <Card>
-      <Stack gap="md">
-        <Stack gap="xs">
-          <Row gap="xs" align="center" wrap>
-            <Heading level={3}>{provider.displayName || provider.name}</Heading>
-            <Badge tone="neutral">
-              {enabled ? (keyCount ? `${keyCount} ${keyCount === 1 ? 'key' : 'keys'}` : 'no key') : 'disabled'}
-            </Badge>
-            <Badge tone={models.length ? 'neutral' : 'warning'}>
-              {models.length ? `${models.length} ${models.length === 1 ? 'model' : 'models'}` : 'no models'}
-            </Badge>
-            {showHealthBadge ? (
-              <Badge tone={healthTone(health?.state)}>{healthLabel(health?.state)}</Badge>
-            ) : null}
-          </Row>
-          {editing ? null : (
+    <FullPage
+      title={`Edit provider · ${provider.displayName || provider.name}`}
+      onBack={() => {
+        closeModelPicker()
+        set(providerEditFor, '')
+      }}
+      actions={
+        <PagePrimary
+          icon="check"
+          label="Save changes"
+          short="Save"
+          onPress={() => void saveProviderEdit(name)}
+        />
+      }
+    >
+          <Stack gap="xs">
+            <Switch
+              label="Enabled"
+              checked={read(providerEditEnabled)}
+              onChange={(checked) => set(providerEditEnabled, checked)}
+            />
             <Text muted size="xs">
-              {provider.baseUrl}
+              When off, the provider stays configured but its models are hidden from the gateway, routes, and agent
+              configs.
             </Text>
-          )}
-          {showHealthMetrics && health?.latencyMs != null ? (
-            <Row gap="xs" align="center" wrap>
-              <Text muted size="xs">
-                {`Response avg ${health.latencyMs} ms / ${health.samples} req${health.samples === 1 ? '' : 's'}`}
-              </Text>
-              {lastOutcomeAt ? (
-                <>
-                  <Text muted size="xs">
-                    {' · '}
-                  </Text>
-                  {lastOutcomeFailed ? (
-                    <Text tone="warning" size="xs">
-                      {'failed '}
-                      <RelativeTime at={lastOutcomeAt} format="short" />
-                    </Text>
-                  ) : (
-                    <Text tone="success" size="xs">
-                      {'ok '}
-                      <RelativeTime at={lastOutcomeAt} format="short" />
-                    </Text>
-                  )}
-                </>
-              ) : null}
-            </Row>
-          ) : null}
-        </Stack>
-
-        {models.length && !editing ? (
-          <Stack gap="xs">
-            {read(modelsExpandedFor) === provider.name ? (
-              <>
-                <Box maxHeight={220} scroll="y">
-                  <Stack gap="xs">
-                    {models.map((model) => (
-                      <Text key={model} size="xs">
-                        {model}
-                      </Text>
-                    ))}
-                  </Stack>
-                </Box>
-                <Button size="xs" variant="ghost" icon="collapse" onPress={() => set(modelsExpandedFor, '')}>
-                  Show less
-                </Button>
-              </>
-            ) : (
-              <Row gap="xs" align="center">
-                <Box grow minWidth={0}>
-                  <Text muted size="xs" truncate>
-                    {models.slice(0, 6).join(', ')}
-                    {models.length > 6 ? ', ...' : ''}
-                  </Text>
-                </Box>
-                {models.length > 4 ? (
-                  <Box shrink={false}>
-                    <Link onPress={() => set(modelsExpandedFor, provider.name)}>Show all</Link>
-                  </Box>
-                ) : null}
-              </Row>
-            )}
-          </Stack>
-        ) : editing ? null : (
-          <Text muted size="xs">
-            No models discovered
-          </Text>
-        )}
-
-        {editing ? (
-          <Stack gap="xs">
             <Row gap="xs" align="center">
               <Text size="xs" muted>
                 Display name
@@ -4340,21 +4140,7 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                     {read(fetchingModels) ? 'Fetching…' : 'Fetch models'}
                   </Button>
                 </Row>
-                <ModelPicker
-                  token={`edit:${provider.name}`}
-                  saveLabel="Use"
-                  onSave={() => applyPickedModelsTo(providerEditModels, 'Updated the model list')}
-                  onCancel={closeModelPicker}
-                />
               </FormGroup>
-              <Row gap="xs" wrap>
-                <Button size="xs" variant="solid" tone="accent" onPress={() => void saveProviderEdit(provider.name)}>
-                Save changes
-              </Button>
-              <Button size="xs" variant="ghost" onPress={() => set(providerEditFor, '')}>
-                Cancel
-              </Button>
-            </Row>
             <FormGroup title="Usage source">
                 <Input
                   label="Usage endpoint"
@@ -4395,63 +4181,181 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
                     Save usage source
                   </Button>
                   {cfg?.usageFetch?.connectors?.length ? (
-                    <Button size="xs" variant="ghost" onPress={() => void clearUsageSource(provider.name)}>
+                    <Button size="xs" variant="ghost" onPress={() => void clearUsageSource(name)}>
                       Remove usage source
                     </Button>
                   ) : null}
                 </Row>
+                {note ? (
+                  <Text size="xs" tone={note.tone} muted={note.tone === 'neutral'}>
+                    {note.text}
+                  </Text>
+                ) : null}
               </FormGroup>
           </Stack>
-        ) : null}
+    </FullPage>
+  )
+}
 
-        <Row gap="xs" wrap align="center">
-          <Button size="xs" variant="outline" icon="activity" onPress={() => void testProvider(provider.name)}>
-            Test
-          </Button>
-          <Button size="xs" variant="ghost" icon="search" disabled={read(fetchingModels)} onPress={() => void discover(provider.name)}>
-            Fetch models
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            icon="edit"
-            onPress={() => (editing ? set(providerEditFor, '') : startEditProvider(provider))}
-          >
-            {editing ? 'Close' : 'Edit'}
-          </Button>
-          <IconButton
-            size="xs"
-            icon="delete"
-            label={`Remove provider ${provider.name}`}
-            tooltip={`Remove ${provider.displayName || provider.name}`}
-            onPress={() => set(confirmTarget, `provider:${provider.name}`)}
-          />
-        </Row>
-
-        {note?.provider === provider.name ? (
-          <Row gap="xs" align="center" wrap>
-            <Text size="xs" tone={note.tone} muted={note.tone === 'neutral'}>
-              {note.text}
-            </Text>
-            {detected?.provider === provider.name ? (
-              <Button size="xs" variant="ghost" onPress={() => void saveDetectedUsage(provider.name)}>
-                Save usage source
-              </Button>
-            ) : null}
-            {note.action === 'configure' ? (
-              <Button size="xs" variant="ghost" onPress={() => startEditProvider(provider)}>
-                Set up
-              </Button>
-            ) : null}
+function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: boolean }) {
+  const cfg = configProvider(provider.name)
+  const enabled = cfg?.enabled !== false
+  const models = provider.models ?? []
+  const health = provider.health
+  // An unknown provider still shows a grey "no data" badge, so the row does
+  // not silently lose the slot when it has only failures or no samples yet.
+  const showHealthBadge = Boolean(health)
+  const showHealthMetrics = Boolean(health && health.samples > 0)
+  // The trailing status should describe the most recent outcome. A success long
+  // ago followed by a failure must not keep reading "ok" - show when it failed.
+  const lastOutcomeFailed = Boolean(health?.lastFailureAt && health.lastFailureAt > (health.lastSuccessAt ?? 0))
+  const lastOutcomeAt = lastOutcomeFailed ? health?.lastFailureAt : health?.lastSuccessAt
+  const pool = cfg?.keys ?? []
+  const keyCount = cfg ? pool.length : provider.keyCount
+  const keyUsage = new Map((provider.keyUsage ?? []).map((entry) => [entry.secretKey, entry]))
+  const quotaReport = read(keyQuotaReports).find((report) => report.provider === provider.name)
+  const keyQuota = new Map((quotaReport?.keys ?? []).map((entry) => [entry.secretKey, entry]))
+  const note = read(usageNote)
+  const detected = read(usageDetected)
+  const formOpen = read(keyFormFor) === provider.name
+  const drafts = read(keyDrafts)
+  const filledDrafts = drafts.filter((draft) => draft.value.trim()).length
+  const draftNames = draftKeyNames(drafts, existingSecretNames())
+  function addAnotherKey() {
+    set(keyDrafts, [...drafts, blankKeyDraft()])
+  }
+  return (
+    <ListItem>
+      <Stack gap="sm">
+        <Stack gap="xs">
+          <Row gap="sm" align="center" justify="between">
+            <Box grow minWidth={0}>
+              <Row gap="xs" align="center">
+                <Box minWidth={0}>
+                  <Text size="sm" weight="semibold" truncate>
+                    {provider.displayName || provider.name}
+                  </Text>
+                </Box>
+                {enabled ? null : <Badge tone="neutral">off</Badge>}
+                {provider.baseUrl ? (
+                  <IconButton
+                    size="xs"
+                    icon="globe"
+                    label="API base URL"
+                    tooltip={provider.baseUrl}
+                  />
+                ) : null}
+              </Row>
+            </Box>
+            <Box shrink={false}>
+              <Row gap="xs" align="center">
+                <IconButton
+                  size="xs"
+                  icon="edit"
+                  label={`Edit provider ${provider.name}`}
+                  tooltip="Edit provider"
+                  onPress={() => startEditProvider(provider)}
+                />
+                <IconButton
+                  size="xs"
+                  icon="delete"
+                  label={`Remove provider ${provider.name}`}
+                  tooltip={`Remove ${provider.displayName || provider.name}`}
+                  onPress={() => set(confirmTarget, `provider:${provider.name}`)}
+                />
+              </Row>
+            </Box>
           </Row>
-        ) : null}
+          {enabled ? (
+            <>
+              <Row gap="xs" align="center" wrap justify="end">
+                <Badge tone="neutral">
+                  {keyCount ? `${keyCount} ${keyCount === 1 ? 'key' : 'keys'}` : 'no key'}
+                </Badge>
+                {models.length ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    tooltip={models.slice(0, 12).join(', ') + (models.length > 12 ? `, +${models.length - 12} more` : '')}
+                    onPress={() => openModelPicker(`provider:${provider.name}`, models, models)}
+                  >
+                    {`${models.length} ${models.length === 1 ? 'model' : 'models'}`}
+                  </Button>
+                ) : (
+                  <Badge tone="warning">no models</Badge>
+                )}
+                {showHealthBadge ? (
+                  health?.state === 'unknown' ? (
+                    <Box border="neutral" radius="full" paddingX="sm" paddingY="xs">
+                      <Row gap="xs" align="center">
+                        <Box width={6} height={6} radius="full" background="muted" />
+                        <Text size="xs">unknown</Text>
+                      </Row>
+                    </Box>
+                  ) : (
+                    <Badge tone={healthTone(health?.state)}>{healthLabel(health?.state)}</Badge>
+                  )
+                ) : null}
+              </Row>
+              {showHealthMetrics && health?.latencyMs != null ? (
+                <Row gap="xs" align="center" wrap>
+                  <Text muted size="xs">
+                    {`Response avg ${health.latencyMs} ms / ${health.samples} req${health.samples === 1 ? '' : 's'}`}
+                  </Text>
+                  {lastOutcomeAt ? (
+                    <>
+                      <Text muted size="xs">
+                        {' · '}
+                      </Text>
+                      {lastOutcomeFailed ? (
+                        <Text tone="warning" size="xs">
+                          {'failed '}
+                          <RelativeTime at={lastOutcomeAt} format="short" />
+                        </Text>
+                      ) : (
+                        <Text tone="success" size="xs">
+                          {'ok '}
+                          <RelativeTime at={lastOutcomeAt} format="short" />
+                        </Text>
+                      )}
+                    </>
+                  ) : null}
+                </Row>
+              ) : null}
+            </>
+          ) : null}
+        </Stack>
 
-        <ModelPicker
-          token={`provider:${provider.name}`}
-          saving={read(modelPickerSaving)}
-          onSave={() => void savePickedModels(provider.name)}
-          onCancel={closeModelPicker}
-        />
+        {enabled ? (
+          <>
+            <Row gap="xs" wrap align="center">
+              <Button size="xs" variant="outline" icon="activity" onPress={() => void testProvider(provider.name)}>
+                Test
+              </Button>
+              <Button size="xs" variant="ghost" icon="search" disabled={read(fetchingModels)} onPress={() => void discover(provider.name)}>
+                Fetch models
+              </Button>
+            </Row>
+
+            {note?.provider === provider.name ? (
+              <Row gap="xs" align="center" wrap>
+                <Text size="xs" tone={note.tone} muted={note.tone === 'neutral'}>
+                  {note.text}
+                </Text>
+                {detected?.provider === provider.name ? (
+                  <Button size="xs" variant="ghost" onPress={() => void saveDetectedUsage(provider.name)}>
+                    Save usage source
+                  </Button>
+                ) : null}
+                {note.action === 'configure' ? (
+                  <Button size="xs" variant="ghost" onPress={() => startEditProvider(provider)}>
+                    Set up
+                  </Button>
+                ) : null}
+              </Row>
+            ) : null}
+          </>
+        ) : null}
 
         {read(confirmTarget) === `provider:${provider.name}` ? (
           <ConfirmDelete
@@ -4467,309 +4371,318 @@ function ProviderCard({ provider }: { provider: ProviderView }) {
           />
         ) : null}
 
-        <Stack gap="sm">
-          <Row justify="between" align="center" gap="sm" wrap>
-            <Text size="sm" weight="semibold">
-              Keys
-            </Text>
-            <Row gap="xs" wrap align="center">
-              <Button
-                size="xs"
-                variant="ghost"
-                icon="bar-chart-3"
-                disabled={read(usageBusy) === provider.name}
-                tooltip={provider.usageSource ? 'Fetch the provider\'s reported usage' : 'Probe for a usage source'}
-                onPress={() => void fetchUsage(provider.name)}
-              >
-                {read(usageBusy) === provider.name ? 'Checking...' : 'Fetch usage'}
-              </Button>
-              {formOpen ? null : (
+        {enabled ? (
+          <Stack gap="sm">
+            <Row justify="between" align="center" gap="sm" wrap>
+              <Text size="sm" weight="semibold">
+                Keys
+              </Text>
+              <Row gap="xs" wrap align="center">
                 <Button
                   size="xs"
-                  variant="outline"
-                  icon="add"
-                  onPress={() => {
-                    set(keyDrafts, [blankKeyDraft()])
-                    set(keyFormFor, provider.name)
-                  }}
+                  variant="ghost"
+                  icon="bar-chart-3"
+                  disabled={read(usageBusy) === provider.name}
+                  tooltip={provider.usageSource ? 'Fetch the provider\'s reported usage' : 'Probe for a usage source'}
+                  onPress={() => void fetchUsage(provider.name)}
                 >
-                  Add key
+                  {read(usageBusy) === provider.name ? 'Checking...' : 'Fetch usage'}
                 </Button>
-              )}
+                {formOpen ? null : (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    icon="add"
+                    onPress={() => {
+                      set(keyDrafts, [blankKeyDraft()])
+                      set(keyFormFor, provider.name)
+                    }}
+                  >
+                    Add key
+                  </Button>
+                )}
+              </Row>
             </Row>
-          </Row>
 
-          {formOpen ? (
-            <Stack gap="sm">
-              {drafts.map((draft, index) => (
-                <Box key={index} background="muted" radius="md" padding="sm">
-                  <Stack gap="sm">
-                    <Row justify="between" align="center" gap="sm">
-                      <Text size="sm" weight="semibold">
-                        Key {index + 1}
-                      </Text>
-                      {drafts.length > 1 ? (
-                        <IconButton
-                          size="xs"
-                          icon="delete"
-                          label={`Remove key ${index + 1}`}
-                          tooltip="Remove this key"
-                          onPress={() => removeKeyDraft(index)}
-                        />
+            {formOpen ? (
+              <Card title="Add key">
+              <Stack gap="sm">
+                {drafts.map((draft, index) => (
+                  <Box key={index} background="muted" radius="md" padding="sm">
+                    <Stack gap="sm">
+                      <Row justify="between" align="center" gap="sm">
+                        <Text size="sm" weight="semibold">
+                          Key {index + 1}
+                        </Text>
+                        {drafts.length > 1 ? (
+                          <IconButton
+                            size="xs"
+                            icon="delete"
+                            label={`Remove key ${index + 1}`}
+                            tooltip="Remove this key"
+                            onPress={() => removeKeyDraft(index)}
+                          />
+                        ) : null}
+                      </Row>
+                      <Input
+                        label="API key"
+                        type="password"
+                        placeholder="sk-..."
+                        value={draft.value}
+                        onChange={(value) => updateKeyDraft(index, { value })}
+                      />
+                      <Row justify="between" align="center" gap="sm" wrap>
+                        <Text muted size="xs" truncate>
+                          Saved as: {draftNames[index]}
+                        </Text>
+                        <Button size="xs" variant="ghost" onPress={() => updateKeyDraft(index, { open: !draft.open })}>
+                          {draft.open ? 'Hide options' : 'Options'}
+                        </Button>
+                      </Row>
+                      {draft.open ? (
+                        <Stack gap="sm">
+                          <Input
+                            label="Key name"
+                            placeholder={draftNames[index]}
+                            value={draft.name}
+                            onChange={(value) => updateKeyDraft(index, { name: value })}
+                          />
+                          <Input
+                            label="Priority"
+                            placeholder="0"
+                            value={draft.priority}
+                            onChange={(value) => updateKeyDraft(index, { priority: value })}
+                          />
+                          <Input
+                            label="Weight"
+                            placeholder="1"
+                            value={draft.weight}
+                            onChange={(value) => updateKeyDraft(index, { weight: value })}
+                          />
+                          <Input
+                            label="Limits JSON"
+                            placeholder='{"rpm":60,"rpd":1000}'
+                            value={draft.limits}
+                            onChange={(value) => updateKeyDraft(index, { limits: value })}
+                          />
+                        </Stack>
                       ) : null}
-                    </Row>
-                    <Input
-                      label="API key"
-                      type="password"
-                      placeholder="sk-..."
-                      value={draft.value}
-                      onChange={(value) => updateKeyDraft(index, { value })}
-                    />
-                    <Row justify="between" align="center" gap="sm" wrap>
-                      <Text muted size="xs" truncate>
-                        Saved as: {draftNames[index]}
-                      </Text>
-                      <Button size="xs" variant="ghost" onPress={() => updateKeyDraft(index, { open: !draft.open })}>
-                        {draft.open ? 'Hide options' : 'Options'}
-                      </Button>
-                    </Row>
-                    {draft.open ? (
-                      <Stack gap="sm">
-                        <Input
-                          label="Key name"
-                          placeholder={draftNames[index]}
-                          value={draft.name}
-                          onChange={(value) => updateKeyDraft(index, { name: value })}
-                        />
+                    </Stack>
+                  </Box>
+                ))}
+                <Button size="xs" variant="outline" icon="add" onPress={addAnotherKey}>
+                  Add another key
+                </Button>
+                <Row gap="xs" wrap>
+                  <Button size="xs" variant="solid" tone="accent" onPress={() => void submitKeyDrafts(provider.name)}>
+                    {filledDrafts > 1 ? `Add ${filledDrafts} keys` : 'Add key'}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onPress={() => {
+                      set(keyFormFor, '')
+                      set(keyDrafts, [])
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </Row>
+                <Text muted size="xs">
+                  Stored in Orca's secret store. Limits: rpm/rph/rpd, tpm/tph/tpd, ipm/iph/ipd.
+                </Text>
+              </Stack>
+              </Card>
+            ) : null}
+
+            {pool.map((key) => {
+              const token = `key:${provider.name}:${key.secretKey}`
+              const editToken = `key-edit:${provider.name}:${key.secretKey || key.id || ''}`
+              const editingKey = read(keyEditFor) === editToken
+              const keyUsageEntry = keyUsage.get(key.secretKey)
+              const keyQuotaEntry = keyQuota.get(key.secretKey)
+              const rateLines = keyRateLines(keyUsageEntry, keyQuotaEntry)
+              const keyMeta = [
+                (key.priority ?? 0) !== 0 ? `Priority ${key.priority}` : '',
+                (key.weight ?? 1) !== 1 ? `Weight ${key.weight}` : '',
+                key.limits && Object.keys(key.limits).length ? `Limits ${JSON.stringify(key.limits)}` : ''
+              ].filter(Boolean).join(' · ')
+              return (
+                <Stack key={key.secretKey || key.id} gap="sm">
+                  <Row justify="between" align="center" gap="sm">
+                    <Box grow minWidth={120}>
+                      <Row gap="xs" align="center">
+                        <Box minWidth={0} maxWidth={160}>
+                          <Text size="xs" weight="medium" truncate>
+                            {key.id || key.secretKey}
+                          </Text>
+                        </Box>
+                        <Box shrink={false}>
+                          <Switch
+                            label={'\u200B'}
+                            checked={key.enabled !== false}
+                            onChange={(checked) => void updateProviderKey(provider.name, key.secretKey, { enabled: checked })}
+                          />
+                        </Box>
+                        <KeyBadges usage={keyUsageEntry} quota={keyQuotaEntry} />
+                      </Row>
+                    </Box>
+                    {rateLines.length ? (
+                      <Box shrink={false}>
+                        <Stack gap="xs" align="end">
+                          {rateLines.map((line, index) => (
+                            <Text key={`${index}-${line}`} muted size="xs">
+                              {line}
+                            </Text>
+                          ))}
+                        </Stack>
+                      </Box>
+                    ) : null}
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      icon="edit"
+                      tooltip="Edit key options"
+                      onPress={() => {
+                        if (editingKey) closeKeyEdit()
+                        else startKeyEdit(provider.name, key)
+                      }}
+                    >
+                      {editingKey ? 'Close' : 'Options'}
+                    </Button>
+                  </Row>
+                  <KeyUsageBar usage={keyUsageEntry} quota={keyQuotaEntry} />
+                  {!editingKey && keyMeta ? (
+                    <Text muted size="xs">
+                      {keyMeta}
+                    </Text>
+                  ) : null}
+                  {editingKey ? (
+                    <Card title="Key options">
+                    <Stack gap="sm">
+                      <Row justify="between" align="center" gap="sm" wrap>
+                        <Row gap="xs" align="center" wrap>
+                          {read(keyEditValueOpen) ? null : (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              icon="edit"
+                              disabled={read(keyEditValueLoading)}
+                              onPress={() => void openKeyValueEdit(provider.name, key.secretKey)}
+                            >
+                              {read(keyEditValueLoading) ? 'Loading…' : 'Edit key'}
+                            </Button>
+                          )}
+                          <Button size="xs" variant="ghost" icon="copy" onPress={() => void copyProviderKey(key.secretKey)}>
+                            Copy key
+                          </Button>
+                          {keyUsageEntry?.block ? (
+                            <Button size="xs" variant="ghost" icon="refresh" onPress={() => void clearKeyBlock(provider.name, key)}>
+                              Clear mark
+                            </Button>
+                          ) : null}
+                        </Row>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          icon="delete"
+                          tone="danger"
+                          onPress={() => {
+                            closeKeyEdit()
+                            set(confirmTarget, token)
+                          }}
+                        >
+                          Remove key
+                        </Button>
+                      </Row>
+                      {read(keyEditValueOpen) ? (
+                        <Stack gap="sm">
+                          <Input
+                            label="API key"
+                            type="text"
+                            placeholder="Paste the replacement key"
+                            value={read(keyEditValue)}
+                            onChange={(value) => set(keyEditValue, value)}
+                          />
+                          <Row justify="end" gap="xs">
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              onPress={() => {
+                                set(keyEditValue, '')
+                                set(keyEditValueOpen, false)
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="solid"
+                              tone="accent"
+                              onPress={() => void saveKeyValueEdit(provider.name, key.secretKey)}
+                            >
+                              Save key
+                            </Button>
+                          </Row>
+                        </Stack>
+                      ) : null}
+                      <Separator />
+                      <Input
+                        label="Key name"
+                        placeholder={key.secretKey}
+                        value={read(keyEditName)}
+                        onChange={(value) => set(keyEditName, value)}
+                      />
+                      <Row gap="sm" align="start">
                         <Input
                           label="Priority"
                           placeholder="0"
-                          value={draft.priority}
-                          onChange={(value) => updateKeyDraft(index, { priority: value })}
+                          value={read(keyEditPriority)}
+                          onChange={(value) => set(keyEditPriority, value)}
                         />
                         <Input
                           label="Weight"
                           placeholder="1"
-                          value={draft.weight}
-                          onChange={(value) => updateKeyDraft(index, { weight: value })}
+                          value={read(keyEditWeight)}
+                          onChange={(value) => set(keyEditWeight, value)}
                         />
-                        <Input
-                          label="Limits JSON"
-                          placeholder='{"rpm":60,"rpd":1000}'
-                          value={draft.limits}
-                          onChange={(value) => updateKeyDraft(index, { limits: value })}
-                        />
-                      </Stack>
-                    ) : null}
-                  </Stack>
-                </Box>
-              ))}
-              <Button size="xs" variant="outline" icon="add" onPress={addAnotherKey}>
-                Add another key
-              </Button>
-              <Row gap="xs" wrap>
-                <Button size="xs" variant="solid" tone="accent" onPress={() => void submitKeyDrafts(provider.name)}>
-                  {filledDrafts > 1 ? `Add ${filledDrafts} keys` : 'Add key'}
-                </Button>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onPress={() => {
-                    set(keyFormFor, '')
-                    set(keyDrafts, [])
-                  }}
-                >
-                  Cancel
-                </Button>
-              </Row>
-              <Text muted size="xs">
-                Stored in Orca's secret store. Limits: rpm/rph/rpd, tpm/tph/tpd, ipm/iph/ipd.
-              </Text>
-            </Stack>
-          ) : null}
-
-          {pool.map((key) => {
-            const token = `key:${provider.name}:${key.secretKey}`
-            const editToken = `key-edit:${provider.name}:${key.secretKey || key.id || ''}`
-            const editingKey = read(keyEditFor) === editToken
-            const keyUsageEntry = keyUsage.get(key.secretKey)
-            const keyQuotaEntry = keyQuota.get(key.secretKey)
-            const rateLines = keyRateLines(keyUsageEntry, keyQuotaEntry)
-            const keyMeta = [
-              (key.priority ?? 0) !== 0 ? `Priority ${key.priority}` : '',
-              (key.weight ?? 1) !== 1 ? `Weight ${key.weight}` : '',
-              key.limits && Object.keys(key.limits).length ? `Limits ${JSON.stringify(key.limits)}` : ''
-            ].filter(Boolean).join(' · ')
-            return (
-              <Stack key={key.secretKey || key.id} gap="sm">
-                <Row justify="between" align="start" gap="sm">
-                  <Box grow minWidth={120}>
-                    <Row gap="xs" align="center">
-                      <Box minWidth={0} maxWidth={160}>
-                        <Text size="xs" weight="medium" truncate>
-                          {key.id || key.secretKey}
-                        </Text>
-                      </Box>
-                      <Box shrink={false}>
-                        <Switch
-                          label={'\u200B'}
-                          checked={key.enabled !== false}
-                          onChange={(checked) => void updateProviderKey(provider.name, key.secretKey, { enabled: checked })}
-                        />
-                      </Box>
-                      <KeyBadges
-                        usage={keyUsageEntry}
-                        quota={keyQuotaEntry}
-                        onClear={keyUsageEntry?.block ? () => void clearKeyBlock(provider.name, key) : undefined}
+                      </Row>
+                      <Input
+                        label="Limits JSON"
+                        placeholder='{"rpm":60,"rpd":1000}'
+                        value={read(keyEditLimits)}
+                        onChange={(value) => set(keyEditLimits, value)}
                       />
-                    </Row>
-                  </Box>
-                  {rateLines.length ? (
-                    <Box shrink={false}>
-                      <Stack gap="xs" align="end">
-                        {rateLines.map((line, index) => (
-                          <Text key={`${index}-${line}`} muted size="xs">
-                            {line}
-                          </Text>
-                        ))}
-                      </Stack>
-                    </Box>
-                  ) : null}
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    icon="edit"
-                    tooltip="Edit key options"
-                    onPress={() => {
-                      if (editingKey) closeKeyEdit()
-                      else startKeyEdit(provider.name, key)
-                    }}
-                  >
-                    {editingKey ? 'Close' : 'Options'}
-                  </Button>
-                </Row>
-                <KeyUsageBar usage={keyUsageEntry} quota={keyQuotaEntry} />
-                {!editingKey && keyMeta ? (
-                  <Text muted size="xs">
-                    {keyMeta}
-                  </Text>
-                ) : null}
-                {editingKey ? (
-                  <Stack gap="sm">
-                    <Row justify="between" align="center" gap="sm" wrap>
-                      <Row gap="xs" align="center" wrap>
-                        {read(keyEditValueOpen) ? null : (
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            icon="edit"
-                            disabled={read(keyEditValueLoading)}
-                            onPress={() => void openKeyValueEdit(provider.name, key.secretKey)}
-                          >
-                            {read(keyEditValueLoading) ? 'Loading…' : 'Edit key'}
-                          </Button>
-                        )}
-                        <Button size="xs" variant="ghost" icon="copy" onPress={() => void copyProviderKey(key.secretKey)}>
-                          Copy key
+                      <Row gap="xs">
+                        <Button size="xs" variant="solid" tone="accent" onPress={() => void saveKeyEdit(provider.name, key.secretKey)}>
+                          Save key options
+                        </Button>
+                        <Button size="xs" variant="ghost" onPress={closeKeyEdit}>
+                          Cancel
                         </Button>
                       </Row>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        icon="delete"
-                        tone="danger"
-                        onPress={() => {
-                          closeKeyEdit()
-                          set(confirmTarget, token)
-                        }}
-                      >
-                        Remove key
-                      </Button>
-                    </Row>
-                    {read(keyEditValueOpen) ? (
-                      <Stack gap="sm">
-                        <Input
-                          label="API key"
-                          type="text"
-                          placeholder="Paste the replacement key"
-                          value={read(keyEditValue)}
-                          onChange={(value) => set(keyEditValue, value)}
-                        />
-                        <Row justify="end" gap="xs">
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            onPress={() => {
-                              set(keyEditValue, '')
-                              set(keyEditValueOpen, false)
-                            }}
-                          >
-                            Cancel
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="solid"
-                            tone="accent"
-                            onPress={() => void saveKeyValueEdit(provider.name, key.secretKey)}
-                          >
-                            Save key
-                          </Button>
-                        </Row>
-                      </Stack>
-                    ) : null}
-                    <Separator />
-                    <Input
-                      label="Key name"
-                      placeholder={key.secretKey}
-                      value={read(keyEditName)}
-                      onChange={(value) => set(keyEditName, value)}
+                    </Stack>
+                    </Card>
+                  ) : null}
+                  {read(confirmTarget) === token ? (
+                    <ConfirmDelete
+                      message={`Remove key ${key.id || key.secretKey} from ${provider.name}?`}
+                      onConfirm={() => {
+                        set(confirmTarget, '')
+                        void removeProviderKey(provider.name, key.secretKey)
+                      }}
+                      onCancel={() => set(confirmTarget, '')}
                     />
-                    <Row gap="sm" align="start">
-                      <Input
-                        label="Priority"
-                        placeholder="0"
-                        value={read(keyEditPriority)}
-                        onChange={(value) => set(keyEditPriority, value)}
-                      />
-                      <Input
-                        label="Weight"
-                        placeholder="1"
-                        value={read(keyEditWeight)}
-                        onChange={(value) => set(keyEditWeight, value)}
-                      />
-                    </Row>
-                    <Input
-                      label="Limits JSON"
-                      placeholder='{"rpm":60,"rpd":1000}'
-                      value={read(keyEditLimits)}
-                      onChange={(value) => set(keyEditLimits, value)}
-                    />
-                    <Row gap="xs">
-                      <Button size="xs" variant="solid" tone="accent" onPress={() => void saveKeyEdit(provider.name, key.secretKey)}>
-                        Save key options
-                      </Button>
-                      <Button size="xs" variant="ghost" onPress={closeKeyEdit}>
-                        Cancel
-                      </Button>
-                    </Row>
-                  </Stack>
-                ) : null}
-                {read(confirmTarget) === token ? (
-                  <ConfirmDelete
-                    message={`Remove key ${key.id || key.secretKey} from ${provider.name}?`}
-                    onConfirm={() => {
-                      set(confirmTarget, '')
-                      void removeProviderKey(provider.name, key.secretKey)
-                    }}
-                    onCancel={() => set(confirmTarget, '')}
-                  />
-                ) : null}
-              </Stack>
-            )
-          })}
-        </Stack>
+                  ) : null}
+                </Stack>
+              )
+            })}
+          </Stack>
+        ) : null}
+
+        {divided ? <Separator /> : null}
       </Stack>
-    </Card>
+    </ListItem>
   )
 }
 
@@ -4825,7 +4738,7 @@ async function saveVpnServer() {
       password: read(vpnPassword)
     }) as { server: VpnServerConfig }
     resetVpnForm()
-    set(message, `Saved VPN server ${result.server.name}`)
+    flash(`Saved VPN server ${result.server.name}`)
     await refresh()
   } catch (cause) {
     set(error, `Save failed: ${(cause as Error).message}`)
@@ -4836,16 +4749,64 @@ async function removeVpnServer(id: string) {
   try {
     await plugin.request('router.vpn.remove', { id })
     resetVpnForm()
-    set(message, 'VPN server removed')
+    flash('VPN server removed')
     await refresh()
   } catch (cause) {
     set(error, `Remove failed: ${(cause as Error).message}`)
   }
 }
 
+function VpnFormPage() {
+  const editing = Boolean(read(vpnEditId))
+  return (
+    <FullPage
+      title={editing ? 'Edit VPN server' : 'New VPN server'}
+      onBack={resetVpnForm}
+      actions={
+        <PagePrimary
+          icon="check"
+          label={editing ? 'Save VPN server' : 'Add VPN server'}
+          short={editing ? 'Save' : 'Add'}
+          onPress={() => void saveVpnServer()}
+        />
+      }
+    >
+      <Input label="Server name" placeholder="Home proxy" value={read(vpnName)} onChange={(value) => set(vpnName, value)} />
+      <Select
+        label="Protocol"
+        value={read(vpnType)}
+        options={[
+          { value: 'socks5', label: 'SOCKS5' },
+          { value: 'http', label: 'HTTP CONNECT proxy' }
+        ]}
+        onChange={(value) => set(vpnType, value as 'http' | 'socks5')}
+      />
+      <Row gap="sm" wrap>
+        <Box grow minWidth={0}>
+          <Input label="Server host" placeholder="127.0.0.1" value={read(vpnHost)} onChange={(value) => set(vpnHost, value)} />
+        </Box>
+        <Box width={120}>
+          <Input label="Server port" placeholder={read(vpnType) === 'socks5' ? '1080' : '8080'} value={read(vpnPort)} onChange={(value) => set(vpnPort, value)} />
+        </Box>
+      </Row>
+      <Text muted size="xs">
+        {read(vpnType) === 'socks5'
+          ? 'Hostnames are resolved by the proxy, so DNS queries do not leave locally.'
+          : 'The proxy receives a CONNECT for each upstream endpoint.'}
+      </Text>
+      <Separator />
+      <Text size="sm" weight="semibold">Credentials (optional)</Text>
+      <Text muted size="xs">
+        Stored in Orca's secret store. Leave blank when editing to keep the current credentials.
+      </Text>
+      <Input label="Proxy username" value={read(vpnUsername)} onChange={(value) => set(vpnUsername, value)} />
+      <Input label="Proxy password" value={read(vpnPassword)} onChange={(value) => set(vpnPassword, value)} />
+    </FullPage>
+  )
+}
+
 function VpnServersCard() {
   const servers = vpnServers()
-  const editing = Boolean(read(vpnEditId))
   return (
     <Card
       title="VPN / proxy servers"
@@ -4878,54 +4839,20 @@ function VpnServersCard() {
           <Text muted size="xs">No servers yet. Add one below, then pick it on a route.</Text>
         )}
 
-        <Button
-          size="xs"
-          variant="outline"
-          icon={read(vpnFormOpen) ? 'close' : 'add'}
-          onPress={() => { if (read(vpnFormOpen)) resetVpnForm(); else set(vpnFormOpen, true) }}
-        >
-          {read(vpnFormOpen) ? 'Cancel' : editing ? 'Edit VPN server' : 'Add VPN server'}
-        </Button>
-
-        {read(vpnFormOpen) ? (
-          <Stack gap="sm">
-            <Input label="Server name" placeholder="Home proxy" value={read(vpnName)} onChange={(value) => set(vpnName, value)} />
-            <Select
-              label="Protocol"
-              value={read(vpnType)}
-              options={[
-                { value: 'socks5', label: 'SOCKS5' },
-                { value: 'http', label: 'HTTP CONNECT proxy' }
-              ]}
-              onChange={(value) => set(vpnType, value as 'http' | 'socks5')}
-            />
-            <Row gap="sm" wrap>
-              <Box grow minWidth={0}>
-                <Input label="Server host" placeholder="127.0.0.1" value={read(vpnHost)} onChange={(value) => set(vpnHost, value)} />
-              </Box>
-              <Box width={120}>
-                <Input label="Server port" placeholder={read(vpnType) === 'socks5' ? '1080' : '8080'} value={read(vpnPort)} onChange={(value) => set(vpnPort, value)} />
-              </Box>
-            </Row>
-            <Text muted size="xs">
-              {read(vpnType) === 'socks5'
-                ? 'Hostnames are resolved by the proxy, so DNS queries do not leave locally.'
-                : 'The proxy receives a CONNECT for each upstream endpoint.'}
-            </Text>
-            <Separator />
-            <Text size="sm" weight="semibold">Credentials (optional)</Text>
-            <Text muted size="xs">
-              Stored in Orca's secret store. Leave blank when editing to keep the current credentials.
-            </Text>
-            <Input label="Proxy username" value={read(vpnUsername)} onChange={(value) => set(vpnUsername, value)} />
-            <Input label="Proxy password" value={read(vpnPassword)} onChange={(value) => set(vpnPassword, value)} />
-            <Row justify="end">
-              <Button size="xs" variant="solid" tone="accent" onPress={() => void saveVpnServer()}>
-                {editing ? 'Save VPN server' : 'Add VPN server'}
-              </Button>
-            </Row>
-          </Stack>
-        ) : null}
+        <Row justify="end">
+          <Button
+            size="xs"
+            variant="solid"
+            tone="accent"
+            icon="add"
+            onPress={() => {
+              resetVpnForm()
+              set(vpnFormOpen, true)
+            }}
+          >
+            Add VPN server
+          </Button>
+        </Row>
       </Stack>
     </Card>
   )
@@ -5485,59 +5412,51 @@ function Usage() {
   )
 }
 
-function Providers() {
-  const ups = read(providers)
+function AddProviderPage() {
+  const mode = read(addMode)
   const preset = findPreset(read(presetId))
   return (
-    <Stack gap="md">
-      <InfoBanner
-        title="What providers are"
-        open={read(providersInfoOpen) ?? ups.length === 0}
-        onOpenChange={(open) => set(providersInfoOpen, open)}
-      >
-        <Text size="sm">
-          Providers are the model services your agents reach through the gateway — OpenAI, Anthropic, Gemini, a local
-          server, a free web-chat account, or any compatible endpoint. Each owns its endpoints, protocols, model list
-          and key pool. Keys are rotated by priority and weight, stored only as names in Orca's secret store, and a
-          provider is skipped while its circuit is open. Use <Code>Test all</Code> to check connectivity and{' '}
-          <Code>Fetch all models</Code> to pick which models it offers.
-        </Text>
-      </InfoBanner>
-
-      <AddSection
-        label="Add provider"
-        open={read(addProviderOpen)}
-        onOpenChange={(open) => set(addProviderOpen, open)}
-        extra={
-          <Row gap="xs" wrap>
-            <Button variant="outline" icon="search" disabled={read(globalModelsFetching)} onPress={() => void fetchAllModels()}>
-              {read(globalModelsFetching) ? 'Fetching...' : 'Fetch all models'}
-            </Button>
-            <Button variant="outline" icon="refresh" onPress={() => void testProviders()}>
-              Test all
-            </Button>
-          </Row>
-        }
-      >
-        <Stack gap="sm">
-          <Row gap="xs" wrap>
-            <Button
-              size="xs"
-              variant={read(addMode) === 'preset' ? 'solid' : 'outline'}
-              tone={read(addMode) === 'preset' ? 'accent' : undefined}
-              onPress={() => {
-                set(addMode, 'preset')
-                set(customKeys, [blankKeyDraft()])
-              }}
-            >
-              From preset
-            </Button>
+    <FullPage
+      title="Add provider"
+      onBack={exitAddProvider}
+      actions={
+        mode === 'preset' ? (
+          <PagePrimary
+            icon="check"
+            label="Add provider"
+            short="Add"
+            disabled={!read(presetId)}
+            onPress={() => void addPresetProvider()}
+          />
+        ) : mode === 'custom' ? (
+          <PagePrimary
+            icon="add"
+            label="Add provider"
+            short="Add"
+            onPress={() => void addCustomProvider()}
+          />
+        ) : null
+      }
+    >
+      <Stack gap="sm">
+        <Row gap="xs" wrap>
+          <Button
+            size="xs"
+            variant={read(addMode) === 'preset' ? 'solid' : 'outline'}
+            tone={read(addMode) === 'preset' ? 'accent' : undefined}
+            onPress={() => {
+              switchAddMode('preset')
+              set(customKeys, [blankKeyDraft()])
+            }}
+          >
+            From preset
+          </Button>
             <Button
               size="xs"
               variant={read(addMode) === 'custom' ? 'solid' : 'outline'}
               tone={read(addMode) === 'custom' ? 'accent' : undefined}
               onPress={() => {
-                set(addMode, 'custom')
+                switchAddMode('custom')
                 set(presetNameEditing, false)
                 set(presetKeys, [blankKeyDraft()])
               }}
@@ -5549,7 +5468,7 @@ function Providers() {
               variant={read(addMode) === 'webchat' ? 'solid' : 'outline'}
               tone={read(addMode) === 'webchat' ? 'accent' : undefined}
               onPress={() => {
-                set(addMode, 'webchat')
+                switchAddMode('webchat')
                 void refreshWebchat()
               }}
             >
@@ -5593,11 +5512,6 @@ function Providers() {
                   Add another key
                 </Button>
               </FormGroup>
-              <Row gap="xs" wrap>
-                <Button variant="solid" tone="accent" disabled={!read(presetId)} onPress={() => void addPresetProvider()}>
-                  Add provider
-                </Button>
-              </Row>
               <Text muted size="xs">
                 Add as many keys as you like; they form the provider's pool. Names are filled in for you, and keys are
                 stored in Orca's secret store.
@@ -5615,6 +5529,11 @@ function Providers() {
                   <Input label="Name" labelHidden placeholder="my-provider" value={read(customName)} onChange={(value) => set(customName, value)} />
                 </Box>
               </Row>
+              <Switch
+                label="Enabled"
+                checked={read(customEnabled)}
+                onChange={(checked) => set(customEnabled, checked)}
+              />
               <FormGroup
                 title={read(customEndpoints).length > 1 ? 'Endpoints' : 'Endpoint'}
                 description="Base URLs and the protocols each one serves."
@@ -5686,12 +5605,6 @@ function Providers() {
                     {read(fetchingModels) ? 'Fetching…' : 'Fetch models'}
                   </Button>
                 </Row>
-                <ModelPicker
-                  token="custom"
-                  saveLabel="Use"
-                  onSave={() => applyPickedModelsTo(customModels, 'Updated the model list')}
-                  onCancel={closeModelPicker}
-                />
               </FormGroup>
               <FormGroup title="Usage source">
                 <Input
@@ -5741,24 +5654,56 @@ function Providers() {
                   Add another key
                 </Button>
               </FormGroup>
-              <Row gap="xs" wrap>
-                <Button variant="solid" tone="accent" onPress={() => void addCustomProvider()}>
-                  Add provider
-                </Button>
-              </Row>
             </Stack>
           )}
         </Stack>
-      </AddSection>
+          </FullPage>
+  )
+}
 
-      <GlobalModelPicker />
+function Providers() {
+  if (read(modelPickerFor)) return <ModelPickerPage token={read(modelPickerFor)} />
+  if (read(providerEditFor)) return <ProviderEditPage name={read(providerEditFor)} />
+  if (read(addProviderOpen)) return <AddProviderPage />
+  const ups = read(providers)
+  return (
+    <Stack gap="md">
+      <InfoBanner
+        title="What providers are"
+        open={read(providersInfoOpen) ?? ups.length === 0}
+        onOpenChange={(open) => set(providersInfoOpen, open)}
+      >
+        <Text size="sm">
+          Providers are the model services your agents reach through the gateway — OpenAI, Anthropic, Gemini, a local
+          server, a free web-chat account, or any compatible endpoint. Each owns its endpoints, protocols, model list
+          and key pool. Keys are rotated by priority and weight, stored only as names in Orca's secret store, and a
+          provider is skipped while its circuit is open. Use <Code>Test all</Code> to check connectivity and{' '}
+          a provider's <Code>Fetch models</Code> button to pick which models it offers.
+        </Text>
+      </InfoBanner>
+
+      <Row gap="xs" wrap align="center">
+        <Button
+          variant="solid"
+          tone="accent"
+          icon="add"
+          onPress={openAddProvider}
+        >
+          Add provider
+        </Button>
+        <Button variant="outline" icon="refresh" onPress={() => void testProviders()}>
+          Test all
+        </Button>
+      </Row>
+
+      <Separator />
 
       {ups.length ? (
-        <Stack gap="sm">
-          {ups.map((provider) => (
-            <ProviderCard key={provider.name} provider={provider} />
+        <List label="Providers">
+          {ups.map((provider, index) => (
+            <ProviderRow key={provider.name} provider={provider} divided={index < ups.length - 1} />
           ))}
-        </Stack>
+        </List>
       ) : null}
     </Stack>
   )
@@ -5804,37 +5749,22 @@ function PolicyCard({ policy, index }: { policy: RequestPolicy; index: number })
   )
 }
 
-function PoliciesCard() {
-  const policyList = read(policies)
+function PolicyPage() {
+  const editing = read(policyEditIndex) >= 0
   return (
-    <Card
-      title="Global Policies"
-      description="Ordered request matchers. The first one that matches can rewrite the request, set a default model, or append a fallback chain."
+    <FullPage
+      title={editing ? `Edit policy · ${read(policyName) || 'policy'}` : 'New policy'}
+      onBack={cancelPolicyEdit}
+      actions={
+        <PagePrimary
+          icon="check"
+          label={editing ? 'Save policy' : 'Add policy'}
+          short={editing ? 'Save' : 'Add'}
+          onPress={() => void addPolicy()}
+        />
+      }
     >
-    <Stack gap="md">
-      <Row justify="end">
-        <Button
-          variant="solid"
-          tone="accent"
-          icon="add"
-          onPress={() => {
-            resetPolicyForm()
-            set(policyOpen, true)
-          }}
-        >
-          New policy
-        </Button>
-      </Row>
 
-      {read(policyOpen) || read(policyEditIndex) >= 0 ? (
-        <AddSection
-          label={read(policyEditIndex) >= 0 ? 'Edit policy' : 'Add a policy'}
-          open={read(policyOpen)}
-          onOpenChange={(open) => {
-            if (open) set(policyOpen, true)
-            else cancelPolicyEdit()
-          }}
-        >
         <Stack gap="sm">
           <Heading level={3}>Match</Heading>
           <Input label="Policy name" placeholder="Claude requests" value={read(policyName)} onChange={(value) => set(policyName, value)} />
@@ -5970,13 +5900,32 @@ function PoliciesCard() {
             <PolicyFallbackPicker entries={read(policyFallback)} onChange={(entries) => set(policyFallback, entries)} />
           )}
 
-          <Button variant="solid" tone="accent" onPress={() => void addPolicy()}>
-            {read(policyEditIndex) >= 0 ? 'Save policy' : 'Add policy'}
-          </Button>
         </Stack>
-      </AddSection>
-      ) : null}
+          </FullPage>
+  )
+}
 
+function PoliciesCard() {
+  const policyList = read(policies)
+  return (
+    <Card
+      title="Global Policies"
+      description="Ordered request matchers. The first one that matches can rewrite the request, set a default model, or append a fallback chain."
+    >
+    <Stack gap="md">
+      <Row justify="end">
+        <Button
+          variant="solid"
+          tone="accent"
+          icon="add"
+          onPress={() => {
+            resetPolicyForm()
+            set(policyOpen, true)
+          }}
+        >
+          New policy
+        </Button>
+      </Row>
       {policyList.length ? (
         <Stack gap="sm">
           {policyList.map((policy, index) => (
@@ -6070,7 +6019,7 @@ function PolicyFallbackPicker({
         </Text>
       ) : null}
       {shown.length ? (
-        <Box maxHeight={240} scroll="y">
+        <Box>
           <Stack gap="xs">
             {shown.map((choice) => (
               <Checkbox
@@ -6188,7 +6137,7 @@ function RouteTargetPicker({
         </Text>
       </Row>
       {shown.length ? (
-        <Box maxHeight={240} scroll="y">
+        <Box>
           <Stack gap="xs">
             {shown.map((choice) => (
               <Row key={targetIdentity(choice.target)} gap="sm" align="center">
@@ -6286,10 +6235,148 @@ function RouteTargetPicker({
   )
 }
 
+function routeRowsSummary(rows: ChainRow[]): string {
+  const labels = rows
+    .map((row) => (row.provider === ANY_PROVIDER ? row.model : `${row.provider}/${row.model || '…'}`))
+    .filter(Boolean)
+  if (!labels.length) return 'No targets yet. Choose the models this route may use.'
+  const shown = labels.slice(0, 3).join(' → ')
+  return labels.length > 3 ? `${shown} → +${labels.length - 3} more` : shown
+}
+
+function RouteTargetsPage() {
+  const name = read(routeName).trim()
+  return (
+    <FullPage
+      title={name ? `Targets · ${name}` : 'Targets'}
+      onBack={() => set(routeTargetsOpen, false)}
+      actions={
+        <PagePrimary
+          icon="check"
+          label="Done"
+          short="Done"
+          onPress={() => set(routeTargetsOpen, false)}
+        />
+      }
+    >
+      <Row justify="between" align="center" wrap gap="sm">
+        <Text muted size="xs">
+          Choose the provider/model targets this route may use.
+        </Text>
+        <Button
+          size="xs"
+          variant="ghost"
+          icon="search"
+          disabled={read(globalModelsFetching)}
+          onPress={() => void fetchRouteModels()}
+        >
+          {read(globalModelsFetching) ? 'Fetching...' : 'Fetch all models from all providers'}
+        </Button>
+      </Row>
+      <RouteTargetPicker
+        rows={read(routeTargets)}
+        fetched={read(routeFetchedModels)}
+        onChange={(rows) => set(routeTargets, rows)}
+      />
+      {routeTargetWarnings(read(routeTargets)).length ? (
+        <Text size="xs" tone="warning">
+          {routeTargetWarnings(read(routeTargets)).join(' ')}
+        </Text>
+      ) : null}
+    </FullPage>
+  )
+}
+
+function RouteFormPage() {
+  const editing = Boolean(read(routeEditName))
+  const rows = read(routeTargets)
+  const preview = previewChain('', rows, read(providers), read(aliases), disabledProviderNames())
+  return (
+    <FullPage
+      title={editing ? `Edit route · ${read(routeName)}` : 'New route'}
+      onBack={resetRouteForm}
+      actions={
+        <PagePrimary
+          icon="check"
+          label={editing ? 'Save route' : 'Add route'}
+          short={editing ? 'Save' : 'Add'}
+          onPress={() => void saveRoute()}
+        />
+      }
+    >
+      <Stack gap="xs">
+        <Text size="xs" muted>
+          Model alias
+        </Text>
+        <Input
+          label="Model alias"
+          labelHidden
+          placeholder="fast"
+          value={read(routeName)}
+          onChange={(value) => set(routeName, value)}
+        />
+        <Text muted size="xs">
+          The model name agents send.
+        </Text>
+      </Stack>
+
+      <Stack gap="xs">
+        <Row justify="between" align="center" wrap gap="sm">
+          <Text size="sm" weight="semibold">
+            Targets
+          </Text>
+          <Button size="xs" variant="outline" icon="search" onPress={() => set(routeTargetsOpen, true)}>
+            Choose targets
+          </Button>
+        </Row>
+        <Text muted size="xs">
+          {routeRowsSummary(rows)}
+        </Text>
+      </Stack>
+
+      {preview.warnings.length ? (
+        <Stack gap="xs">
+          {preview.warnings.map((warning, index) => (
+            <Text key={`${warning.entry}-${index}`} size="xs" tone="warning">
+              {warning.message}
+            </Text>
+          ))}
+        </Stack>
+      ) : null}
+
+      <Separator />
+      <Input
+        label="Retries per target"
+        placeholder="2"
+        value={read(routeRetries)}
+        onChange={(value) => set(routeRetries, value)}
+      />
+      <Text muted size="xs">
+        Number of attempts on the same target before moving to the next.
+      </Text>
+
+      <Separator />
+      <Select
+        label="VPN / proxy"
+        value={read(routeVpn) || 'direct'}
+        options={[
+          { value: 'direct', label: 'Direct (no VPN)' },
+          ...vpnServers()
+            .filter((server) => server.enabled !== false)
+            .map((server) => ({ value: server.id, label: server.name }))
+        ]}
+        onChange={(value) => set(routeVpn, value === 'direct' ? '' : value)}
+      />
+      <Text muted size="xs">
+        All upstream calls for this route — including streams — go through the selected server. Other routes stay
+        direct. Add servers under Settings.
+      </Text>
+    </FullPage>
+  )
+}
+
 function RoutesPane() {
   const routes = read(mergedRoutesView)
-  const ups = read(providers)
-  const routePreview = previewChain('', read(routeTargets), ups, read(aliases), disabledProviderNames())
   return (
     <Stack gap="md">
       {read(config)?.migration?.length ? (
@@ -6334,117 +6421,6 @@ function RoutesPane() {
         </Button>
       </Row>
 
-      {read(routeOpen) || read(routeEditName) ? (
-        <AddSection
-          label={read(routeEditName) ? 'Edit route' : 'Add a route'}
-          open={read(routeOpen)}
-          showToggle={false}
-          onOpenChange={(open) => {
-            if (open) {
-              set(routeOpen, true)
-            } else {
-              resetRouteForm()
-            }
-          }}
-        >
-        <Stack gap="sm">
-          <Stack gap="xs">
-            <Row gap="sm" align="center" wrap>
-              <Text size="sm" weight="semibold">
-                Model alias
-              </Text>
-              <Text muted size="xs">
-                model name used by agents.
-              </Text>
-            </Row>
-            <Input
-              label="Model alias"
-              labelHidden
-              placeholder="fast"
-              value={read(routeName)}
-              onChange={(value) => set(routeName, value)}
-            />
-          </Stack>
-
-          <Row justify="between" align="center" wrap gap="sm">
-            <Text size="sm" weight="semibold">
-              Targets
-            </Text>
-            <Button
-              size="xs"
-              variant="ghost"
-              icon="search"
-              disabled={read(globalModelsFetching)}
-              onPress={() => void fetchRouteModels()}
-            >
-              {read(globalModelsFetching) ? 'Fetching...' : 'Fetch all models from all providers'}
-            </Button>
-          </Row>
-          <RouteTargetPicker
-            rows={read(routeTargets)}
-            fetched={read(routeFetchedModels)}
-            onChange={(rows) => set(routeTargets, rows)}
-          />
-          {routePreview.warnings.length ? (
-            <Stack gap="xs">
-              {routePreview.warnings.map((warning, index) => (
-                <Text key={`${warning.entry}-${index}`} size="xs" tone="warning">
-                  {warning.message}
-                </Text>
-              ))}
-            </Stack>
-          ) : null}
-
-          <Separator />
-          <Input
-            label="Retries per target"
-            placeholder="2"
-            value={read(routeRetries)}
-            onChange={(value) => set(routeRetries, value)}
-          />
-          <Text muted size="xs">
-            Number of attempts on the same target before moving to the next.
-          </Text>
-
-          <Separator />
-          <Select
-            label="VPN / proxy"
-            value={read(routeVpn) || 'direct'}
-            options={[
-              { value: 'direct', label: 'Direct (no VPN)' },
-              ...vpnServers()
-                .filter((server) => server.enabled !== false)
-                .map((server) => ({ value: server.id, label: server.name })),
-              ...(read(routeVpn) && !vpnServers().some((server) => server.id === read(routeVpn) && server.enabled !== false)
-                ? [{ value: read(routeVpn), label: `${read(routeVpn)} (unavailable)` }]
-                : [])
-            ]}
-            onChange={(value) => set(routeVpn, value === 'direct' ? '' : value)}
-          />
-          <Text muted size="xs">
-            All upstream calls for this route — including streams — go through the selected server. Other routes stay
-            direct. If the selected server is missing or disabled, requests fail instead of going direct. Add servers
-            under Settings.
-          </Text>
-
-          {routeTargetWarnings(read(routeTargets)).length ? (
-            <Text size="xs" tone="warning">
-              {routeTargetWarnings(read(routeTargets)).join(' ')}
-            </Text>
-          ) : null}
-
-          <Separator />
-          <Row justify="end" gap="xs" wrap align="center">
-            <Button variant="ghost" onPress={() => resetRouteForm()}>
-              Cancel
-            </Button>
-            <Button variant="solid" tone="accent" onPress={() => void saveRoute()}>
-              {read(routeEditName) ? 'Save route' : 'Add route'}
-            </Button>
-          </Row>
-        </Stack>
-      </AddSection>
-      ) : null}
 
       {routes.length ? (
         <Stack gap="xs">
@@ -6527,10 +6503,12 @@ function healthLabel(state?: ProviderHealthView['state']) {
   if (state === 'open') return 'circuit open'
   if (state === 'degraded') return 'degraded'
   if (state === 'stale') return 'stale'
-  return 'no data'
+  return 'unknown'
 }
 
 function Routing() {
+  if (read(routeTargetsOpen)) return <RouteTargetsPage />
+  if (read(routeOpen) || read(routeEditName)) return <RouteFormPage />
   const routeCount = read(mergedRoutesView).length
   return (
     <Stack gap="md">
@@ -6559,6 +6537,9 @@ function Routing() {
 }
 
 function Settings() {
+  if (read(policyOpen) || read(policyEditIndex) >= 0) return <PolicyPage />
+  if (read(vpnFormOpen)) return <VpnFormPage />
+  if (read(clientKeyOpen)) return <ClientKeyPage />
   const ups = read(providers)
   return (
     <Stack gap="md">
@@ -6895,36 +6876,48 @@ function Profiles() {
   )
 }
 
+function ClientKeyPage() {
+  return (
+    <FullPage
+      title="New client key"
+      onBack={() => set(clientKeyOpen, false)}
+      actions={
+        <PagePrimary
+          icon="add"
+          label="Create key"
+          short="Create"
+          onPress={() => void createClientKey()}
+        />
+      }
+    >
+      <Input label="Key name" placeholder="Claude Code - laptop" value={read(clientKeyName)} onChange={(value) => set(clientKeyName, value)} />
+      <Input
+        label="Expires at"
+        placeholder="2026-12-31T00:00:00Z"
+        value={read(clientKeyExpires)}
+        onChange={(value) => set(clientKeyExpires, value)}
+      />
+      <Input
+        label="Limits JSON"
+        placeholder='{"rpm":60,"tpm":200000,"ipd":500}'
+        value={read(clientKeyLimits)}
+        onChange={(value) => set(clientKeyLimits, value)}
+      />
+      <Text muted size="xs">
+        Optional. Requests rpm/rph/rpd, tokens tpm/tph/tpd, images ipm/iph/ipd, or quotas maxRequests / maxTokens.
+      </Text>
+    </FullPage>
+  )
+}
+
 function ClientAccess() {
   return (
     <Stack gap="sm">
-      <AddSection
-        label="Create client key"
-        open={read(clientKeyOpen)}
-        onOpenChange={(open) => set(clientKeyOpen, open)}
-      >
-        <Stack gap="sm">
-          <Input label="Key name" placeholder="Claude Code - laptop" value={read(clientKeyName)} onChange={(value) => set(clientKeyName, value)} />
-          <Input
-            label="Expires at"
-            placeholder="2026-12-31T00:00:00Z"
-            value={read(clientKeyExpires)}
-            onChange={(value) => set(clientKeyExpires, value)}
-          />
-          <Input
-            label="Limits JSON"
-            placeholder='{"rpm":60,"tpm":200000,"ipd":500}'
-            value={read(clientKeyLimits)}
-            onChange={(value) => set(clientKeyLimits, value)}
-          />
-          <Text muted size="xs">
-            Optional. Requests rpm/rph/rpd, tokens tpm/tph/tpd, images ipm/iph/ipd, or quotas maxRequests / maxTokens.
-          </Text>
-          <Button variant="solid" tone="accent" onPress={() => void createClientKey()}>
-            Create key
-          </Button>
-        </Stack>
-      </AddSection>
+      <Row justify="end">
+        <Button variant="solid" tone="accent" icon="add" onPress={() => set(clientKeyOpen, true)}>
+          Create client key
+        </Button>
+      </Row>
 
       {read(clientKeys).length === 0 ? (
         <Text muted size="sm">
@@ -7249,7 +7242,7 @@ async function withWebchatBusy(transport: string, key: string, fn: () => Promise
   if (read(webchatBusy)) return
   set(webchatBusy, token)
   set(error, '')
-  set(message, '')
+  flash('')
   try {
     await fn()
     await refresh()
@@ -7277,7 +7270,7 @@ async function webchatAutoCapture(transport: 'deepseek-web' | 'qwen-web') {
   const tick = async () => {
     if (!read(webchatLogins)[transport]) return // cancelled / already captured
     if (Date.now() - startedAt > 180_000) {
-      set(message, 'Login timed out. Sign in in the browser and press Capture credentials, or use Paste auth JSON.')
+      flash('Login timed out. Sign in in the browser and press Capture credentials, or use Paste auth JSON.')
       stopWebchatPoll(transport)
       return
     }
@@ -7294,7 +7287,7 @@ async function webchatAutoCapture(transport: 'deepseek-web' | 'qwen-web') {
         update(webchatLogins, (current) => current[transport]
           ? { ...current, [transport]: { ...current[transport], captured: true } }
           : current)
-        set(message, `Credentials captured (${result.summary?.token ?? 'OK'}). Finish in the browser, then press Done.`)
+        flash(`Credentials captured (${result.summary?.token ?? 'OK'}). Finish in the browser, then press Done.`)
         await refreshWebchat()
         // Do not return here — keep the poll alive to refresh the credentials.
       }
@@ -7318,13 +7311,13 @@ async function webchatSetup(transport: 'deepseek-web' | 'qwen-web') {
         ...current,
         [transport]: { mode: login.mode, port: login.port, secretKey: login.secretKey }
       }))
-      set(message, 'Chrome is ready — sign in and send a short message. The provider is added once the credentials are verified.')
+      flash('Chrome is ready — sign in and send a short message. The provider is added once the credentials are verified.')
       void webchatAutoCapture(transport)
     } catch (cause) {
       // No browser means no login session to attach to, so show the paste form
       // right away instead of pointing at a control that was never rendered.
       set(webchatPasteFor, transport)
-      set(message, `The browser could not start: ${(cause as Error).message}. Paste your auth JSON below.`)
+      flash(`The browser could not start: ${(cause as Error).message}. Paste your auth JSON below.`)
     }
   })
 }
@@ -7336,7 +7329,7 @@ async function webchatStart(transport: 'deepseek-web' | 'qwen-web') {
       ...current,
       [transport]: { mode: result.mode, port: result.port, secretKey: result.secretKey }
     }))
-    set(message, 'Chrome is ready — sign in and send a short message; credentials are captured automatically.')
+    flash('Chrome is ready — sign in and send a short message; credentials are captured automatically.')
     void webchatAutoCapture(transport)
   })
 }
@@ -7350,7 +7343,7 @@ async function webchatCapture(transport: 'deepseek-web' | 'qwen-web') {
       delete next[transport]
       return next
     })
-    set(message, `Credentials saved (${result.summary.token}, ${result.summary.cookie}).`)
+    flash(`Credentials saved (${result.summary.token}, ${result.summary.cookie}).`)
   })
 }
 
@@ -7363,7 +7356,7 @@ async function webchatCancel(transport: 'deepseek-web' | 'qwen-web') {
       delete next[transport]
       return next
     })
-    set(message, 'Web login cancelled.')
+    flash('Web login cancelled.')
   })
 }
 
@@ -7377,7 +7370,7 @@ async function webchatDone(transport: 'deepseek-web' | 'qwen-web') {
       delete next[transport]
       return next
     })
-    set(message, 'Done — browser closed. Credentials are saved.')
+    flash('Done — browser closed. Credentials are saved.')
     await refreshWebchat()
   })
 }
@@ -7390,7 +7383,7 @@ async function webchatPaste(transport: 'deepseek-web' | 'qwen-web') {
     const result = await plugin.request('router.webchat.auth.paste', { provider: transport, json })
     set(webchatPasteFor, '')
     set(webchatPasteText, '')
-    set(message, `Credentials saved (${result.summary.token}).`)
+    flash(`Credentials saved (${result.summary.token}).`)
   })
 }
 
@@ -7581,6 +7574,7 @@ function Section() {
 // Panel
 // ---------------------------------------------------------------------------
 export default function Panel() {
+  if (pageOpen()) return <Section />
   return (
     <Stack gap="md">
       <StatusBanner />

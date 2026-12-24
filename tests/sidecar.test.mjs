@@ -84,6 +84,7 @@ import { createAnthropicSseTranslator } from '../worker/anthropic-stream.mjs'
 import {
   classifyKeyFailure,
   createSchedulerState,
+  looksLikeCredentialRejection,
   normalizeCircuitBreaker,
   normalizeProviderHealth,
   normalizeScheduler,
@@ -461,8 +462,9 @@ test('normalizeConfig migrates legacy upstreams/routes', () => {
   assert.equal(normalized.policies[0].condition.value, 'acme/')
 })
 
-test('provider enabled follows its key pool', () => {
+test('a provider has its own switch, separate from its key pool', () => {
   const normalized = normalizeConfig({
+    version: 5,
     providers: [
       {
         name: 'keyed',
@@ -484,9 +486,40 @@ test('provider enabled follows its key pool', () => {
     routes: []
   })
   const byName = Object.fromEntries(normalized.providers.map((provider) => [provider.name, provider]))
-  assert.equal(byName.keyed.enabled, true)
-  assert.equal(byName['all-off'].enabled, false)
+  assert.equal(byName.keyed.enabled, false, 'the provider switch is not overridden by an enabled key')
+  assert.equal(byName['all-off'].enabled, true, 'turning keys off leaves the provider switch alone')
   assert.equal(byName.keyless.enabled, false)
+})
+
+test('a switched-off provider is skipped by routes and selectors', () => {
+  const config = testConfig({
+    providers: [anthropicProvider, { ...openaiProvider, enabled: false }, deepseekProvider],
+    routes: [{
+      name: 'combo',
+      targets: [
+        { provider: 'openai', model: 'gpt-4o' },
+        { provider: 'deepseek', model: 'deepseek-chat' }
+      ],
+      strategy: 'ordered',
+      enabled: true
+    }]
+  })
+  assert.deepEqual(resolveChain(config, 'gpt-4o'), [], 'a bare model owned only by a switched-off provider resolves to nothing')
+  assert.deepEqual(resolveChain(config, 'openai/gpt-4o'), [], 'a raw provider/model selector does not reach a switched-off provider')
+  assert.deepEqual(
+    resolveChain(config, 'combo').map((item) => `${item.provider.name}/${item.model}`),
+    ['deepseek/deepseek-chat'],
+    'a route skips the switched-off target and keeps the rest of its chain'
+  )
+  const allKeysOff = testConfig({
+    providers: [{ ...deepseekProvider, keys: [{ id: 'k', secretKey: 'secret', enabled: false }] }],
+    routes: []
+  })
+  assert.deepEqual(
+    resolveChain(allKeysOff, 'deepseek/deepseek-chat'),
+    [],
+    'turning every key off still takes the provider out of routing'
+  )
 })
 
 test('full provider preset catalog is available', () => {
@@ -2656,6 +2689,36 @@ test('credential pool rotates to the next key after an auth error', async () => 
   )
 })
 
+test('a 401 that only says the key is invalid in its message rotates', async () => {
+  const config = pooledConfig([
+    { id: 'bad', secretKey: 'deepseek-key-1', enabled: true },
+    { id: 'good', secretKey: 'deepseek-key-2', enabled: true }
+  ])
+  config.retries = 1
+  let calls = 0
+  await withSidecar(
+    config,
+    async () => {
+      calls++
+      if (calls === 1) {
+        return new Response(JSON.stringify({ error: { message: 'Invalid API key provided' } }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+      return new Response(JSON.stringify({ id: 'r1', choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    },
+    async (base) => {
+      assert.equal((await proxy(base)).status, 200, 'the second credential serves it')
+      assert.equal(calls, 2)
+    },
+    { 'deepseek-key-1': 'sk-first', 'deepseek-key-2': 'sk-second' }
+  )
+})
+
 test('credential pool round-robins between keys across requests', async () => {
   const config = pooledConfig([
     { id: 'first', secretKey: 'deepseek-key-1', enabled: true },
@@ -2796,11 +2859,27 @@ test('scheduler normalization and Retry-After parsing are bounded', () => {
 
 test('a v3 config migrates its legacy 420 exhausted status to 429', () => {
   const migrated = normalizeConfig({ version: 3, scheduler: { exhaustedStatus: 420 } })
-  assert.equal(migrated.version, 4)
+  assert.equal(migrated.version, 5)
   assert.equal(migrated.scheduler.exhaustedStatus, 429)
   const explicit = normalizeConfig({ version: 4, scheduler: { exhaustedStatus: 420 } })
-  assert.equal(explicit.version, 4)
+  assert.equal(explicit.version, 5)
   assert.equal(explicit.scheduler.exhaustedStatus, 420, 'a v4 config can still opt into 420 explicitly')
+})
+
+test('a pre-v5 keyed provider switch migrates to the independent switch', () => {
+  const legacy = normalizeConfig({
+    version: 4,
+    providers: [{
+      name: 'keyed',
+      baseUrl: 'https://api.example.com/v1',
+      enabled: false,
+      keys: [{ id: 'off', secretKey: 'keyed-off', enabled: false }]
+    }]
+  })
+  assert.equal(legacy.version, 5)
+  assert.equal(legacy.providers[0].enabled, true, 'a pre-v5 keyed flag was derived from the keys, not a provider switch')
+  const explicit = normalizeConfig({ version: 5, providers: [{ ...legacy.providers[0], enabled: false }] })
+  assert.equal(explicit.providers[0].enabled, false, 'a v5 provider switch is explicit')
 })
 
 test('classifyKeyFailure reads quota, window, auth and unknown failures apart', () => {
@@ -2814,8 +2893,65 @@ test('classifyKeyFailure reads quota, window, auth and unknown failures apart', 
     { reason: 'quota', code: 'rate_limit_error', until: now + 30 * 60_000 }
   )
   // DashScope's AllocationQuota is documented as both a purchased-quota and a
-  // per-minute limit, so it is deliberately not treated as a spent balance.
+  // per-minute limit, so the code alone is not treated as a spent balance.
   assert.equal(classifyKeyFailure({ status: 429, code: 'Throttling.AllocationQuota', now }), null)
+  // Its message can settle it: an explicit exhausted quota is a spent balance.
+  assert.deepEqual(
+    classifyKeyFailure({
+      status: 429,
+      code: 'Throttling.AllocationQuota',
+      message: 'Your token-plan quota has been exhausted.',
+      now
+    }),
+    { reason: 'quota', code: 'Throttling.AllocationQuota', until: now + 30 * 60_000 }
+  )
+  assert.equal(
+    classifyKeyFailure({
+      status: 429,
+      code: 'Throttling.AllocationQuota',
+      message: 'You exceeded your current quota',
+      now
+    }),
+    null
+  )
+  // A rolling-window message and a negated one are not spent balances.
+  assert.equal(
+    classifyKeyFailure({
+      status: 429,
+      code: 'Throttling.AllocationQuota',
+      message: 'You have spent your request quota for this minute',
+      now
+    }),
+    null,
+    'a rolling-window message stays a plain 429'
+  )
+  assert.equal(
+    classifyKeyFailure({
+      status: 429,
+      code: 'Throttling.AllocationQuota',
+      message: 'You have exhausted your quota for this minute',
+      now
+    }),
+    null,
+    'a windowed exhausted message stays a plain 429'
+  )
+  assert.equal(
+    classifyKeyFailure({
+      status: 429,
+      code: 'Throttling.AllocationQuota',
+      message: 'Your quota has not been exhausted',
+      now
+    }),
+    null,
+    'a negated message stays a plain 429'
+  )
+  // Without the ambiguous code, a 429 is a plain 429 even when the body uses
+  // the words; the provider may be describing a rolling window.
+  assert.equal(
+    classifyKeyFailure({ status: 429, message: 'Your token-plan quota has been exhausted.', now }),
+    null,
+    'a plain 429 with no quota code stays unmarked'
+  )
   // A rolling limit with a stated reset is a window, not a spent balance.
   assert.deepEqual(
     classifyKeyFailure({ status: 429, code: 'Throttling.RateQuota', retryAfter: '20', now }),
@@ -2870,6 +3006,27 @@ test('classifyKeyFailure reads quota, window, auth and unknown failures apart', 
   assert.equal(classifyKeyFailure({ status: 401, message: 'The Secret Manager API is disabled for this project', now }), null)
   assert.equal(classifyKeyFailure({ status: 401, message: 'Invalid request: token budget exceeded for this organization', now }), null)
   assert.equal(classifyKeyFailure({ status: 401, message: 'model not enabled for this region', now }), null)
+  assert.equal(
+    looksLikeCredentialRejection({ message: 'Unauthorized: the token exchange failed because the service is disabled' }),
+    false
+  )
+  assert.equal(looksLikeCredentialRejection({ code: 'unauthorized' }), true, 'a bare unauthorized code still counts')
+  // Rolling-window wording and negations are not spent balances, including
+  // the forms that name the next/current window explicitly.
+  for (const message of [
+    '当前分钟配额不足',
+    '本小时配额已用完',
+    '配额没有耗尽',
+    'You have exhausted your quota for the next minute',
+    'You have used up your quota for the current 60 seconds',
+    'Your quota is exhausted for the next minute'
+  ]) {
+    assert.equal(
+      classifyKeyFailure({ status: 429, code: 'Throttling.AllocationQuota', message, now }),
+      null,
+      `rolling or negated wording stays a plain 429: ${message}`
+    )
+  }
   // Nothing to act on: forwarded as-is, remembered as nothing.
   assert.equal(classifyKeyFailure({ status: 429, now }), null)
   assert.equal(classifyKeyFailure({ status: 429, code: 'rate_limit_error', now }), null)
@@ -3443,6 +3600,46 @@ test('an exhausted balance moves the request to the next key and keeps the first
       assert.equal((await proxy(base)).status, 200)
       assert.equal(calls, 3)
       assert.equal(sidecar.logs.at(-1).failures.length, 0, 'no failed hop in the clean request')
+    },
+    { 'deepseek-key-1': 'sk-first', 'deepseek-key-2': 'sk-second' }
+  )
+})
+
+test('a DashScope AllocationQuota with an exhausted message marks the key', async () => {
+  const config = pooledConfig([
+    { id: 'first', secretKey: 'deepseek-key-1', enabled: true },
+    { id: 'second', secretKey: 'deepseek-key-2', enabled: true }
+  ])
+  config.retries = 1
+  let calls = 0
+  await withSidecar(
+    config,
+    async (_url, init) => {
+      calls++
+      if (calls === 1) {
+        return new Response(JSON.stringify({
+          code: 'Throttling.AllocationQuota',
+          message: 'Your token-plan quota has been exhausted.',
+          request_id: 'req-1'
+        }), {
+          status: 429,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+      assert.match(String(init?.headers?.authorization ?? init?.headers?.Authorization ?? ''), /sk-second/)
+      return new Response(JSON.stringify({ id: 'r1', choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    },
+    async (base, sidecar) => {
+      assert.equal((await proxy(base)).status, 200)
+      assert.equal(calls, 2)
+      const blocks = sidecar.keyBlocks()
+      assert.equal(blocks.length, 1)
+      assert.equal(blocks[0].credential, 'deepseek-key-1')
+      assert.equal(blocks[0].reason, 'quota')
+      assert.equal(blocks[0].code, 'Throttling.AllocationQuota')
     },
     { 'deepseek-key-1': 'sk-first', 'deepseek-key-2': 'sk-second' }
   )

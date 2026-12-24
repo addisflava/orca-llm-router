@@ -181,7 +181,7 @@ export function resolveUsageFetch(provider) {
 // Config defaults and normalization (including legacy upstreams -> providers).
 // ---------------------------------------------------------------------------
 export const DEFAULT_CONFIG = {
-  version: 4,
+  version: 5,
   token: 'orca-router',
   providers: [],
   // A route is a model name agents send, backed by one or more
@@ -594,10 +594,10 @@ export function normalizeProvider(provider) {
     protocols: protocols.map(mapLegacyProtocol),
     models: (provider.models ?? []).map(normalizeModelEntry).filter(Boolean),
     keys,
-    // A provider is active while at least one of its keys is active. The
-    // provider-level flag only applies to keyless providers, so legacy
-    // configs that marked a keyed provider disabled still route through it.
-    enabled: keys.length ? keys.some((key) => key.enabled !== false) : provider.enabled !== false,
+    // The provider switch and the key switches are independent: turning one
+    // key off never turns the provider off, and turning the provider off
+    // leaves every key as it was.
+    enabled: provider.enabled !== false,
     pricing: provider.pricing ?? {},
     usageFetch: provider.usageFetch,
     // Most third-party Responses endpoints reject Codex's Lark-constrained
@@ -651,6 +651,17 @@ export function normalizeConfig(input) {
   } else if (Array.isArray(providers)) {
     providers = providers.map(normalizeProvider)
   }
+  // v5 makes the provider switch independent from the key pool. Before v5 a
+  // keyed provider's `enabled` was derived from its keys and persisted that
+  // way, so a stored `false` was not an explicit provider switch: it just
+  // meant every key was off. Turn the switch on and let the key switches
+  // decide usability, so enabling a key later makes the provider routable
+  // again without a second trip to the form.
+  if (sourceVersion < 5 && Array.isArray(providers)) {
+    providers = providers.map((provider) => (
+      (provider.keys ?? []).length ? { ...provider, enabled: true } : provider
+    ))
+  }
   // Version gate: v3 stores `routes` (the failover unit) and `policies`
   // (global request matchers). Legacy configs (version < 3) used `routes`
   // for the policies and `resolvers`/`modelGroups` for the routes.
@@ -700,7 +711,7 @@ export function normalizeConfig(input) {
     : (source.scheduler ?? DEFAULT_CONFIG.scheduler)
   return {
     ...structuredClone(DEFAULT_CONFIG),
-    version: 4,
+    version: 5,
     token: source.token ?? DEFAULT_CONFIG.token,
     defaultModel: typeof source.defaultModel === 'string' ? source.defaultModel : DEFAULT_CONFIG.defaultModel,
     providers: providers ?? [],
@@ -2238,8 +2249,15 @@ export function buildResponsesSse(response) {
 // ---------------------------------------------------------------------------
 // Model resolution: aliases, provider/model selectors, rules, fallback.
 // ---------------------------------------------------------------------------
+// A provider is usable when its own switch is on and, for a keyed provider,
+// at least one key is enabled. A keyless provider depends on the switch alone.
+function providerUsable(provider) {
+  const keys = provider.keys ?? []
+  return provider.enabled !== false && (!keys.length || keys.some((key) => key.enabled !== false))
+}
+
 function providersFor(normalized) {
-  return normalized.providers.filter((provider) => provider.enabled !== false)
+  return normalized.providers.filter((provider) => providerUsable(provider))
 }
 
 function providerByName(normalized, name) {
@@ -2265,7 +2283,13 @@ function resolveSelector(normalized, selector, fallbackModel = '') {
   const slash = text.indexOf('/')
   if (slash > 0) {
     const provider = providerByName(normalized, text.slice(0, slash))
-    if (provider) return { provider, model: text.slice(slash + 1) }
+    if (provider) {
+      // An explicitly named provider that is switched off resolves to
+      // nothing: the request is a model_not_found, not a guess at another
+      // provider that happens to list the same model id.
+      if (!providerUsable(provider)) return null
+      return { provider, model: text.slice(slash + 1) }
+    }
     // A model id may itself contain a slash (e.g. `qwen/qwen3-max`). When the
     // prefix is not a provider name, fall through to an exact model-id match
     // instead of dropping the selector — otherwise such catalogs are unusable.
@@ -2273,7 +2297,7 @@ function resolveSelector(normalized, selector, fallbackModel = '') {
   const owner = findModelOwner(normalized, text)
   if (owner) return { provider: owner, model: text }
   const named = providerByName(normalized, text)
-  if (named) return { provider: named, model: fallbackModel }
+  if (named && providerUsable(named)) return { provider: named, model: fallbackModel }
   return null
 }
 
@@ -2281,7 +2305,12 @@ function resolveRouteTarget(normalized, target, fallbackModel = '', vpn = '') {
   if (!target) return null
   const withVpn = (resolved) => (resolved && vpn ? { ...resolved, vpn } : resolved)
   const provider = target.provider ? providerByName(normalized, target.provider) : null
-  if (provider) return withVpn({ provider, model: target.model || fallbackModel })
+  if (provider) {
+    // A route target on a disabled provider is skipped so the rest of the
+    // chain still gets a chance, instead of sending the request anyway.
+    if (!providerUsable(provider)) return null
+    return withVpn({ provider, model: target.model || fallbackModel })
+  }
   if (target.model) return withVpn(resolveSelector(normalized, target.model, fallbackModel))
   return null
 }
@@ -5360,7 +5389,9 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     // The panel's "Clear mark" action, and the escape hatch after a top-up.
     // Returns whether anything was actually marked.
     clearKeyBlock(providerName, keyRef) {
-      const providers = providersFor(configRef())
+      // Clear a mark even while the provider's own switch is off: the key row
+      // is still visible, and the action is about the credential, not traffic.
+      const providers = configRef().providers
       const scoped = providerName ? providers.filter((item) => item.name === providerName) : providers
       for (const provider of scoped) {
         const key = (provider.keys ?? []).find((item) => item.secretKey === keyRef || item.id === keyRef)
