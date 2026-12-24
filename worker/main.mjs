@@ -300,11 +300,29 @@ const CLAUDE_SETTINGS_ENV_KEYS = [
   'ANTHROPIC_DEFAULT_HAIKU_MODEL'
 ]
 
-function writeClaudeSettings(env) {
+function pickClaudeSettingsEnv(env) {
   const settingsEnv = {}
   for (const key of CLAUDE_SETTINGS_ENV_KEYS) {
     if (typeof env[key] === 'string' && env[key] !== '') settingsEnv[key] = env[key]
   }
+  return settingsEnv
+}
+
+// The global write has no launch event env to merge NO_PROXY with, so it leaves
+// the user's proxy bypass alone (each launch still passes its own through
+// --settings). A pre-existing ANTHROPIC_API_KEY in the settings env would
+// outrank the auth token and raise the custom-key prompt, so blank it the way
+// the launch hook does.
+function globalClaudeEnv(current, { base, token }) {
+  const env = pickClaudeSettingsEnv(buildAgentLaunchEnv(current, 'claude', { base, token }).env)
+  delete env.NO_PROXY
+  delete env.no_proxy
+  env.ANTHROPIC_API_KEY = ''
+  return env
+}
+
+function writeClaudeSettings(env) {
+  const settingsEnv = pickClaudeSettingsEnv(env)
   try {
     mkdirSync(CLAUDE_SETTINGS_DIR, { recursive: true })
     // An empty apiKeyHelper removes any helper the user's own settings define
@@ -842,6 +860,10 @@ function agentHasGlobalWriter(agentId) {
 // profiles carry `scope: 'router-only'`.
 function profilePublishesGlobally(profile) {
   if (!profile || profile.enabled === false) return false
+  // Claude only gained a global writer after the two-switch Agents tab, so a
+  // scope-less Claude profile predates it and has not opted in: the switch
+  // must be turned on explicitly.
+  if (canonicalAgentId(profile.agent) === 'claude') return profile.scope === 'system-default'
   return profile.scope !== 'router-only'
 }
 
@@ -896,11 +918,16 @@ async function syncGlobalAgentConfig(orca, current) {
   // config file. This runs on every config save, so adding/removing models in the
   // Providers tab updates their pickers without waiting for a relaunch.
   try {
+    const base = gatewayAddress()
+    const token = current.token || 'orca-router'
     writeAgentConfigs(current, {
-      base: gatewayAddress(),
-      token: current.token || 'orca-router',
+      base,
+      token,
       modelIds: routerModelIds(current),
-      agents: [...enabledAgentIds(current)]
+      agents: [...enabledAgentIds(current)],
+      // The same env the launch hook pins through --settings, so a restored
+      // Claude session or a `claude` spawned inside another agent is routed too.
+      claudeEnv: globalClaudeEnv(current, { base, token })
     })
   } catch { /* an agent config write must never block routing */ }
   return applyGlobalAgentConfig(orca, current, { codex, opencode })

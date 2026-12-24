@@ -7,6 +7,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { dirname, isAbsolute, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
+import { decodeSyntheticModelId } from './agent-catalog.mjs'
 
 const home = (...parts) => join(process.env.HOME || homedir(), ...parts)
 const xdgConfig = (name, ...parts) => join(process.env.XDG_CONFIG_HOME || home('.config'), name, ...parts)
@@ -23,6 +24,7 @@ const LEGACY_BACKUP_DIR = join(tmpdir(), 'orca-llm-router', 'agent-config-backup
 export const AGENT_CONFIG_BACKUP_DIR = BACKUP_DIR
 
 export const AGENT_CONFIG_TARGETS = {
+  claude: { settings: home('.claude', 'settings.json') },
   codebuddy: {
     settings: home('.codebuddy', 'settings.json'),
     models: home('.codebuddy', 'models.json')
@@ -60,6 +62,10 @@ export const KILO_CONFIG_FILE = join(tmpdir(), 'orca-llm-router', 'kilo.json')
 // agent already has its own config home; the router never creates a folder for
 // an agent that is not installed. `paths` is what a disable restores.
 const AGENT_GROUPS = {
+  // ~/.claude/settings.json is also written by Claude Code itself (model
+  // choice, hooks, permissions), so it is restored key by key by
+  // restoreClaudeGlobalEnv() instead of from a whole-file backup.
+  claude: { installed: () => existsSync(home('.claude')), paths: [] },
   codebuddy: { installed: () => existsSync(home('.codebuddy')), paths: [AGENT_CONFIG_TARGETS.codebuddy.settings, AGENT_CONFIG_TARGETS.codebuddy.models] },
   gemini: { installed: () => existsSync(home('.gemini')), paths: [AGENT_CONFIG_TARGETS.gemini.env, AGENT_CONFIG_TARGETS.gemini.settings] },
   'qwen-code': { installed: () => existsSync(home('.qwen')), paths: [AGENT_CONFIG_TARGETS['qwen-code'].env, AGENT_CONFIG_TARGETS['qwen-code'].settings] },
@@ -316,12 +322,140 @@ function tomlString(value) {
   return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
 }
 
+// --- Claude Code global settings -------------------------------------------
+// ~/.claude/settings.json is shared with Claude Code itself (model choice,
+// hooks, permissions, theme), so it cannot use the whole-file backup the other
+// agents use: switching the router off must undo only the values this writer
+// changed and leave later edits alone. A small state record remembers the
+// values we applied and the values they replaced.
+const CLAUDE_STATE_FILE = join(BACKUP_DIR, 'claude-settings-state.json')
+
+function readClaudeState(path) {
+  try {
+    const state = JSON.parse(readFileSync(CLAUDE_STATE_FILE, 'utf8'))
+    return state && state.path === path ? state : null
+  } catch {
+    return null
+  }
+}
+
+function writeClaudeState(state) {
+  ensureBackupDir()
+  try {
+    writeFileSync(CLAUDE_STATE_FILE, JSON.stringify(state), { mode: 0o600 })
+  } catch { /* best effort */ }
+}
+
+/** Merge the launch env into ~/.claude/settings.json. False when the file is not readable JSON. */
+function writeClaudeGlobalEnv(path, claudeEnv, modelIds = []) {
+  if (existsSync(path) && !isFile(path)) return false
+  const original = isFile(path) ? readFileSync(path, 'utf8') : null
+  let existing = {}
+  if (original !== null) {
+    try { existing = JSON.parse(original) } catch { return false }
+  }
+  if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return false
+  const state = readClaudeState(path) ?? {
+    path,
+    created: original === null,
+    prior: {
+      env: {},
+      hadEnv: Boolean(existing.env && typeof existing.env === 'object'),
+      apiKeyHelper: 'apiKeyHelper' in existing ? existing.apiKeyHelper : null
+    },
+    applied: { env: {} }
+  }
+  const prior = state.prior
+  const previous = state.applied ?? { env: {} }
+  const env = existing.env && typeof existing.env === 'object' ? { ...existing.env } : {}
+  // Undo keys an earlier sync wrote that this sync no longer sets.
+  for (const [key, value] of Object.entries(previous.env ?? {})) {
+    if (key in claudeEnv || env[key] !== value) continue
+    const before = prior.env?.[key]
+    if (before === null || before === undefined) delete env[key]
+    else env[key] = before
+  }
+  for (const [key, value] of Object.entries(claudeEnv)) {
+    if (!(key in (prior.env ?? {}))) {
+      prior.env = prior.env ?? {}
+      prior.env[key] = key in env ? env[key] : null
+    }
+    env[key] = String(value)
+  }
+  const next = { ...existing, env }
+  // Another router's helper must not outrank the token this plugin injects.
+  next.apiKeyHelper = ''
+  // A gateway model picked in Claude Code is a synthetic anthropic/claude-
+  // orca-h<hex> id only the router understands: keep the choice as the real
+  // selector, or drop it once the router no longer lists that model.
+  let appliedModel = previous.model
+  const decoded = decodeSyntheticModelId(existing.model)
+  if (decoded !== existing.model) {
+    if (!('model' in prior)) prior.model = 'model' in existing ? existing.model : null
+    if (modelIds.includes(decoded)) next.model = decoded
+    else delete next.model
+    appliedModel = next.model === undefined ? null : next.model
+  }
+  const applied = { env: { ...claudeEnv }, apiKeyHelper: next.apiKeyHelper }
+  if (appliedModel !== undefined) applied.model = appliedModel
+  const text = `${JSON.stringify(next, null, 2)}\n`
+  if (text !== original) atomicWrite(path, text)
+  writeClaudeState({ path, created: state.created, prior, applied })
+  return true
+}
+
+/** Undo the keys this writer changed; anything edited since is left alone. */
+function restoreClaudeGlobalEnv(path) {
+  const state = readClaudeState(path)
+  if (!state) return false
+  rmSync(CLAUDE_STATE_FILE, { force: true })
+  if (!isFile(path)) return false
+  let existing
+  try { existing = JSON.parse(readFileSync(path, 'utf8')) } catch { return false }
+  if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return false
+  const applied = state.applied ?? {}
+  const prior = state.prior ?? {}
+  let touched = false
+  if (existing.env && typeof existing.env === 'object') {
+    const env = { ...existing.env }
+    for (const [key, value] of Object.entries(applied.env ?? {})) {
+      if (env[key] !== value) continue
+      const before = prior.env?.[key]
+      if (before === null || before === undefined) delete env[key]
+      else env[key] = before
+      touched = true
+    }
+    if (touched) {
+      if (Object.keys(env).length === 0 && !prior.hadEnv) delete existing.env
+      else existing.env = env
+    }
+  }
+  if ('apiKeyHelper' in applied && existing.apiKeyHelper === applied.apiKeyHelper) {
+    if (prior.apiKeyHelper === null || prior.apiKeyHelper === undefined) delete existing.apiKeyHelper
+    else existing.apiKeyHelper = prior.apiKeyHelper
+    touched = true
+  }
+  if ('model' in applied) {
+    const unchanged = applied.model === null ? !('model' in existing) : existing.model === applied.model
+    if (unchanged) {
+      if (prior.model === null || prior.model === undefined) delete existing.model
+      else existing.model = prior.model
+      touched = true
+    }
+  }
+  if (touched) {
+    if (state.created && Object.keys(existing).length === 0) removeFileOnly(path)
+    else atomicWrite(path, `${JSON.stringify(existing, null, 2)}\n`)
+  }
+  return touched
+}
+
 /**
  * Publish the gateway to agents that read their provider from a config file.
  * `modelIds` are real router ids from /v1/models; the list is refreshed on every
  * config change so adding/removing models in the Providers tab propagates here.
  */
-export function writeAgentConfigs(config, { base, token, modelIds = [], agents = [] } = {}) {
+export function writeAgentConfigs(config, { base, token, modelIds = [], agents = [], claudeEnv = null } = {}) {
   migrateLegacyBackups()
   const root = String(base).replace(/\/+$/, '')
   const v1 = `${root}/v1`
@@ -335,11 +469,22 @@ export function writeAgentConfigs(config, { base, token, modelIds = [], agents =
   for (const [id, group] of Object.entries(AGENT_GROUPS)) {
     if (!on(id)) restorePaths(group.paths)
   }
+  // ~/.claude/settings.json is shared with Claude Code, so it is restored key
+  // by key instead of from a whole-file backup.
+  if (!on('claude')) restoreClaudeGlobalEnv(targets.claude.settings)
   // Pi and Kilo read their provider from a generated coding-agent dir at
   // launch. These live in the OS temp folder, never in the user's config, so
   // they are refreshed even when the agent's global toggle is off.
   writePiFiles({ v1, token, modelIds, first })
   writeKiloLaunchConfig(config, { base: root, token, modelIds })
+
+  // Orca does not run the launch hook for restored sessions or for `claude`
+  // spawned inside another agent's shell, and Claude Code reads its own
+  // settings over the process env. Publishing the same env into
+  // ~/.claude/settings.json keeps those sessions on the gateway.
+  if (on('claude') && claudeEnv && Object.keys(claudeEnv).length) {
+    if (writeClaudeGlobalEnv(targets.claude.settings, claudeEnv, modelIds)) written.push('claude')
+  }
 
   if (on('codebuddy')) {
     // CodeBuddy is a Claude Code fork with its own env keys in settings.json.
@@ -731,6 +876,7 @@ export function restoreAgentConfigs() {
   for (const group of Object.values(AGENT_GROUPS)) {
     for (const path of group.paths) stripManagedFile(path)
   }
+  restoreClaudeGlobalEnv(AGENT_CONFIG_TARGETS.claude.settings)
   return restored
 }
 
