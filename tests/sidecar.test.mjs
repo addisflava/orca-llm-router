@@ -461,7 +461,7 @@ test('normalizeConfig migrates legacy upstreams/routes', () => {
   assert.equal(normalized.policies[0].condition.value, 'acme/')
 })
 
-test('provider enabled follows its key pool', () => {
+test('a provider has its own switch, separate from its key pool', () => {
   const normalized = normalizeConfig({
     providers: [
       {
@@ -484,9 +484,40 @@ test('provider enabled follows its key pool', () => {
     routes: []
   })
   const byName = Object.fromEntries(normalized.providers.map((provider) => [provider.name, provider]))
-  assert.equal(byName.keyed.enabled, true)
-  assert.equal(byName['all-off'].enabled, false)
+  assert.equal(byName.keyed.enabled, false, 'the provider switch is not overridden by an enabled key')
+  assert.equal(byName['all-off'].enabled, true, 'turning keys off leaves the provider switch alone')
   assert.equal(byName.keyless.enabled, false)
+})
+
+test('a switched-off provider is skipped by routes and selectors', () => {
+  const config = testConfig({
+    providers: [anthropicProvider, { ...openaiProvider, enabled: false }, deepseekProvider],
+    routes: [{
+      name: 'combo',
+      targets: [
+        { provider: 'openai', model: 'gpt-4o' },
+        { provider: 'deepseek', model: 'deepseek-chat' }
+      ],
+      strategy: 'ordered',
+      enabled: true
+    }]
+  })
+  assert.deepEqual(resolveChain(config, 'gpt-4o'), [], 'a bare model owned only by a switched-off provider resolves to nothing')
+  assert.deepEqual(resolveChain(config, 'openai/gpt-4o'), [], 'a raw provider/model selector does not reach a switched-off provider')
+  assert.deepEqual(
+    resolveChain(config, 'combo').map((item) => `${item.provider.name}/${item.model}`),
+    ['deepseek/deepseek-chat'],
+    'a route skips the switched-off target and keeps the rest of its chain'
+  )
+  const allKeysOff = testConfig({
+    providers: [{ ...deepseekProvider, keys: [{ id: 'k', secretKey: 'secret', enabled: false }] }],
+    routes: []
+  })
+  assert.deepEqual(
+    resolveChain(allKeysOff, 'deepseek/deepseek-chat'),
+    [],
+    'turning every key off still takes the provider out of routing'
+  )
 })
 
 test('full provider preset catalog is available', () => {
@@ -2834,6 +2865,44 @@ test('classifyKeyFailure reads quota, window, auth and unknown failures apart', 
       now
     }),
     null
+  )
+  // A rolling-window message and a negated one are not spent balances.
+  assert.equal(
+    classifyKeyFailure({
+      status: 429,
+      code: 'Throttling.AllocationQuota',
+      message: 'You have spent your request quota for this minute',
+      now
+    }),
+    null,
+    'a rolling-window message stays a plain 429'
+  )
+  assert.equal(
+    classifyKeyFailure({
+      status: 429,
+      code: 'Throttling.AllocationQuota',
+      message: 'You have exhausted your quota for this minute',
+      now
+    }),
+    null,
+    'a windowed exhausted message stays a plain 429'
+  )
+  assert.equal(
+    classifyKeyFailure({
+      status: 429,
+      code: 'Throttling.AllocationQuota',
+      message: 'Your quota has not been exhausted',
+      now
+    }),
+    null,
+    'a negated message stays a plain 429'
+  )
+  // Without the ambiguous code, a 429 is a plain 429 even when the body uses
+  // the words; the provider may be describing a rolling window.
+  assert.equal(
+    classifyKeyFailure({ status: 429, message: 'Your token-plan quota has been exhausted.', now }),
+    null,
+    'a plain 429 with no quota code stays unmarked'
   )
   // A rolling limit with a stated reset is a window, not a spent balance.
   assert.deepEqual(

@@ -215,7 +215,16 @@ export function resetHeaderMs(value, timestamp = Date.now()) {
 // code stays a plain 429. Its message can settle it, though: "your token-plan
 // quota has been exhausted" is an explicit spent-balance statement.
 const QUOTA_ERROR_PATTERN = /insufficient_quota|credit_balance_exhausted|insufficient_balance|quota_exceeded|spend_limit|spend_cap|billing_hard_limit|budget_exceeded|payment_required/i
-const QUOTA_EXHAUSTED_MESSAGE_PATTERN = /quota[^.]{0,30}(?:exhausted|depleted|used up|spent)|(?:exhausted|depleted|used up|spent)[^.]{0,30}quota|(?:额度|配额)[^。]{0,20}(?:用完|耗尽|不足)/i
+// Some providers only say a balance is spent in prose, not in a code (DashScope
+// answers AllocationQuota with "Your token-plan quota has been exhausted.").
+// That code is documented as both a purchased-quota and a per-minute limit, so
+// only it leans on the message, and only explicit spent-balance wording creates
+// the 30-minute lease: a rolling-window message ("... for this minute") or a
+// negation ("... not been exhausted") stays a plain 429 forwarded verbatim.
+const DASHSCOPE_QUOTA_CODE = /Throttling\.AllocationQuota/i
+const QUOTA_EXHAUSTED_MESSAGE_PATTERN = /quota[^.]{0,30}(?:exhausted|depleted|used up)|(?:exhausted|depleted|used up)[^.]{0,30}quota|(?:额度|配额)[^。]{0,20}(?:用完|耗尽|不足)/i
+const QUOTA_WINDOW_MESSAGE_PATTERN = /\b(?:this|the current|each)\s+(?:second|minute|hour|day|week|month)\b|\bper[-\s]+(?:second|minute|hour|day|week|month)\b|每(?:秒|分钟|小时|天|周|月)/i
+const NEGATED_QUOTA_MESSAGE_PATTERN = /\b(?:not|never|no longer|isn'?t|wasn'?t|hasn'?t|haven'?t)\b[^.]{0,24}(?:exhausted|depleted|used up)|未[^。]{0,6}(?:用完|耗尽)/i
 // Providers word a rejected credential differently: `invalid_api_key`,
 // `API_KEY_INVALID`, "Invalid API key provided", "Your API token has expired",
 // and Gemini's "API key not valid. Please pass a valid API key."
@@ -279,7 +288,12 @@ export function classifyKeyFailure({
   // is out — a gateway or load balancer can relay that text — and treating it
   // as one would hide a working key for the whole lease.
   const quotaStatus = Number(status) === 402 || Number(status) === 429
-  const exhaustedMessage = Number(status) === 429 && QUOTA_EXHAUSTED_MESSAGE_PATTERN.test(message)
+  const exhaustedMessage =
+    Number(status) === 429 &&
+    DASHSCOPE_QUOTA_CODE.test(code) &&
+    !QUOTA_WINDOW_MESSAGE_PATTERN.test(message) &&
+    !NEGATED_QUOTA_MESSAGE_PATTERN.test(message) &&
+    QUOTA_EXHAUSTED_MESSAGE_PATTERN.test(message)
   if (quotaStatus && (Number(status) === 402 || QUOTA_ERROR_PATTERN.test(described) || exhaustedMessage)) {
     return { reason: 'quota', code: String(code || type || ''), until: now + (statedReset || leaseMs) }
   }

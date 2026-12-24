@@ -163,6 +163,7 @@ const presetName = atom('')
 const presetKeys = atom<KeyDraft[]>([blankKeyDraft()])
 
 const customName = atom('')
+const customEnabled = atom(true)
 const customEndpoints = atom<{ baseUrl: string; protocols: string[] }[]>([{ baseUrl: '', protocols: ['openai'] }])
 const customModels = atom('')
 const customKeys = atom<KeyDraft[]>([blankKeyDraft()])
@@ -296,6 +297,7 @@ const logsInfoOpen = atom<boolean | null>(null)
 // owns the edit slot; the shared add forms double as editors for rules/routes.
 const providerEditFor = atom('')
 const providerEditDisplayName = atom('')
+const providerEditEnabled = atom(true)
 const providerEditEndpoints = atom<{ baseUrl: string; protocols: string[] }[]>('providerEditEndpoints', [])
 const providerEditModels = atom('')
 // Which provider's full model list is expanded under its header, so long
@@ -490,8 +492,8 @@ async function refreshUsage(targetWindow?: UsageWindow) {
   }
 }
 
-async function refresh() {
-  set(error, '')
+async function refresh({ clearError = true }: { clearError?: boolean } = {}) {
+  if (clearError) set(error, '')
   try {
     const activeWindow = currentUsageWindow()
     const [status, loadedConfig, metrics, presets] = await Promise.all([
@@ -581,12 +583,14 @@ async function testProviders() {
       .filter((result) => result.ok && Number.isFinite(result.latencyMs))
       .sort((a, b) => a.latencyMs - b.latencyMs)[0]
     const fastestNote = fastest ? ` · fastest ${fastest.provider} ${fastest.latencyMs}ms` : ''
-    set(
-      message,
-      down.length
-        ? `Unreachable: ${down.map((result) => `${result.provider}${result.message ? ` (${result.message})` : ''}`).join(', ')}`
-        : `${results.length} provider${results.length === 1 ? '' : 's'} reachable${fastestNote}`
-    )
+    if (down.length) {
+      set(
+        error,
+        `Unreachable: ${down.map((result) => `${result.provider}${result.message ? ` (${result.message})` : ''}`).join(', ')}`
+      )
+    } else {
+      flash(`${results.length} provider${results.length === 1 ? '' : 's'} reachable${fastestNote}`)
+    }
   } catch (cause) {
     set(error, `Connectivity test failed: ${(cause as Error).message}`)
   }
@@ -599,9 +603,11 @@ async function testProvider(name: string) {
     const { results } = await plugin.request('router.testProvider', { provider: name })
     await refresh()
     const result = results[0]
-    flash(result?.ok
-      ? `${name} is reachable (${result.latencyMs ?? '—'}ms)`
-      : `${name} failed${result?.status ? ` (HTTP ${result.status})` : ''}${result?.message ? `: ${result.message}` : ''}`)
+    if (result?.ok) {
+      flash(`${name} is reachable (${result.latencyMs ?? '—'}ms)`)
+    } else {
+      set(error, `${name} failed${result?.status ? ` (HTTP ${result.status})` : ''}${result?.message ? `: ${result.message}` : ''}`)
+    }
   } catch (cause) {
     set(error, `Test failed: ${(cause as Error).message}`)
   }
@@ -676,8 +682,15 @@ async function closeWebchatFlows() {
 
 function exitAddProvider() {
   closeModelPicker()
-  if (read(addMode) === 'webchat') void closeWebchatFlows()
+  void closeWebchatFlows()
   set(addProviderOpen, false)
+}
+
+// Switching away from Web chat abandons the login the same way Back does:
+// stop its poll, cancel the browser session, and clear the transient state.
+function switchAddMode(next: 'preset' | 'custom' | 'webchat') {
+  if (read(addMode) === 'webchat' && next !== 'webchat') void closeWebchatFlows()
+  set(addMode, next)
 }
 
 async function addPresetProvider() {
@@ -737,7 +750,7 @@ async function addCustomProvider() {
   set(error, '')
   flash('')
   const saved = await saveConfig((next) => {
-    next.providers.push({ name, baseUrl: endpoints[0].baseUrl, endpoints, protocols, models, keys: [] })
+    next.providers.push({ name, baseUrl: endpoints[0].baseUrl, endpoints, protocols, models, keys: [], enabled: read(customEnabled) })
   })
   if (!saved) return
   let added = 0
@@ -775,6 +788,7 @@ async function addCustomProvider() {
   }
   flash(`Added provider ${name}${added ? ` with ${added} key${added === 1 ? '' : 's'}` : ''}`)
   set(customName, '')
+  set(customEnabled, true)
   set(customEndpoints, [{ baseUrl: '', protocols: ['openai'] }])
   set(customModels, '')
   set(customKeys, [blankKeyDraft()])
@@ -1050,10 +1064,7 @@ async function discover(name: string) {
     const result = await plugin.request('router.discoverModels', { provider: name })
     const knownIds = (configProvider(name)?.models ?? []).map((model) => model.id)
     openModelPicker(`provider:${name}`, result.models, knownIds)
-    set(
-      message,
-      `Found ${result.models.length} model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to save.`
-    )
+    flash(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to save.`)
   } catch (cause) {
     set(error, `Fetch models failed: ${(cause as Error).message}`)
   } finally {
@@ -1194,12 +1205,9 @@ async function fetchRouteModels() {
       }
     }
     set(routeFetchedModels, fetched)
-    set(
-      message,
-      fetched.length
-        ? `Found ${total} models; ${fetched.length} not saved yet — tick them to add and save.`
-        : `Found ${total} models, all already available${failed ? ` (${failed} provider(s) unreachable)` : ''}.`
-    )
+    flash(fetched.length
+      ? `Found ${total} models; ${fetched.length} not saved yet — tick them to add and save.`
+      : `Found ${total} models, all already available${failed ? ` (${failed} provider(s) unreachable)` : ''}.`)
   } catch (cause) {
     set(error, `Search models failed: ${(cause as Error).message}`)
   } finally {
@@ -1287,10 +1295,7 @@ async function fetchEditModels(name: string) {
   try {
     const result = await plugin.request('router.discoverModels', { provider: name })
     openModelPicker(`edit:${name}`, result.models, modelTextIds(read(providerEditModels)))
-    set(
-      message,
-      `Found ${result.models.length} model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to save.`
-    )
+    flash(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to save.`)
   } catch (cause) {
     set(error, `Fetch models failed: ${(cause as Error).message}`)
   } finally {
@@ -1527,6 +1532,7 @@ function startEditProvider(provider: ProviderView) {
   closeModelPicker()
   set(providerEditFor, provider.name)
   set(providerEditDisplayName, cfg?.displayName ?? provider.displayName ?? '')
+  set(providerEditEnabled, cfg?.enabled !== false)
   set(providerEditEndpoints, editEndpointsFor(cfg, provider))
   set(providerEditModels, formatModelLines(cfg?.models))
   set(usageDraft, {
@@ -1651,6 +1657,7 @@ async function saveProviderEdit(name: string) {
     provider.endpoints = endpoints
     provider.protocols = protocols
     provider.models = models
+    provider.enabled = read(providerEditEnabled)
     if (displayName) provider.displayName = displayName
     else delete provider.displayName
   })
@@ -1731,13 +1738,13 @@ function resolveChainTarget(
   const slash = text.indexOf('/')
   if (slash > 0) {
     const provider = byName.get(text.slice(0, slash))
-    if (!provider) return null
+    if (!provider || disabled.has(provider.name)) return null
     return { provider: provider.name, model: text.slice(slash + 1), entry: selector, duplicate: false }
   }
   const owner = list.find((provider) => !disabled.has(provider.name) && (provider.models ?? []).includes(text))
   if (owner) return { provider: owner.name, model: text, entry: selector, duplicate: false }
   const named = byName.get(text)
-  if (named) return { provider: named.name, model: fallbackModel, entry: selector, duplicate: false }
+  if (named && !disabled.has(named.name)) return { provider: named.name, model: fallbackModel, entry: selector, duplicate: false }
   return null
 }
 
@@ -1784,25 +1791,32 @@ function previewChain(
       const provider = byName.get(row.provider)
       if (!provider) {
         warnings.push({ entry, message: `Provider "${row.provider}" is not configured; this target is skipped.` })
-      } else {
-        if (disabled.has(row.provider)) {
-          warnings.push({ entry, message: `${provider.displayName || provider.name} is disabled.` })
-        }
-        if (model && !(provider.models ?? []).includes(model)) {
-          warnings.push({
-            entry,
-            message: `"${model}" is not in ${provider.displayName || provider.name}'s model list. It will still be sent.`
-          })
-        }
+        continue
+      }
+      if (disabled.has(row.provider)) {
+        warnings.push({ entry, message: `${provider.displayName || provider.name} is switched off; this target is skipped.` })
+        continue
+      }
+      if (model && !(provider.models ?? []).includes(model)) {
+        warnings.push({
+          entry,
+          message: `"${model}" is not in ${provider.displayName || provider.name}'s model list. It will still be sent.`
+        })
       }
     } else {
       const slash = model.indexOf('/')
       if (slash > 0) {
-        if (!byName.has(model.slice(0, slash))) {
+        const provider = byName.get(model.slice(0, slash))
+        if (!provider) {
           warnings.push({
             entry,
             message: `Provider "${model.slice(0, slash)}" is not configured; this target is skipped.`
           })
+          continue
+        }
+        if (disabled.has(provider.name)) {
+          warnings.push({ entry, message: `${provider.displayName || provider.name} is switched off; this target is skipped.` })
+          continue
         }
       } else if (!aliasMap[model] && !list.some((provider) => !disabled.has(provider.name) && (provider.models ?? []).includes(model))) {
         warnings.push({ entry, message: `No provider lists "${model}"; this target is skipped.` })
@@ -2497,17 +2511,23 @@ export function setup(ctx: PanelContext): void {
   // Poll status occasionally so a worker-side restart while the panel is open
   // doesn't leave the badge stale. Avoid heavy filesystem detection on every poll.
   let refreshInFlight = false
-  const runRefresh = async () => {
+  const runRefresh = async (clearError = true) => {
     if (refreshInFlight) return
     refreshInFlight = true
-    try { await refresh() } finally { refreshInFlight = false }
+    try { await refresh({ clearError }) } finally { refreshInFlight = false }
   }
-  const poll = setInterval(() => void runRefresh(), 5000)
+  // The periodic poll must not clear an error the person is still reading:
+  // only an explicit refresh or the next user action starts a clean slate.
+  const poll = setInterval(() => void runRefresh(false), 5000)
   ctx.subscriptions.push({ dispose: () => clearInterval(poll) })
   ctx.subscriptions.push({
     dispose: () => {
       for (const timer of webchatPollTimers.values()) clearTimeout(timer)
       webchatPollTimers.clear()
+      if (flashTimer) {
+        clearTimeout(flashTimer)
+        flashTimer = null
+      }
     }
   })
   lastKeyQuotaRefresh = 0
@@ -3971,6 +3991,8 @@ function KeyUsageBar({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyPr
 function ProviderEditPage({ name }: { name: string }) {
   const provider = read(providers).find((item) => item.name === name)
   const cfg = configProvider(name)
+  const usageNoteFor = read(usageNote)
+  const note = usageNoteFor?.provider === name ? usageNoteFor : null
   if (!provider) {
     return (
       <FullPage title="Edit provider" onBack={() => set(providerEditFor, '')}>
@@ -3997,6 +4019,15 @@ function ProviderEditPage({ name }: { name: string }) {
       }
     >
           <Stack gap="xs">
+            <Switch
+              label="Enabled"
+              checked={read(providerEditEnabled)}
+              onChange={(checked) => set(providerEditEnabled, checked)}
+            />
+            <Text muted size="xs">
+              When off, the provider stays configured but its models are hidden from the gateway, routes, and agent
+              configs.
+            </Text>
             <Row gap="xs" align="center">
               <Text size="xs" muted>
                 Display name
@@ -4136,6 +4167,11 @@ function ProviderEditPage({ name }: { name: string }) {
                     </Button>
                   ) : null}
                 </Row>
+                {note ? (
+                  <Text size="xs" tone={note.tone} muted={note.tone === 'neutral'}>
+                    {note.text}
+                  </Text>
+                ) : null}
               </FormGroup>
           </Stack>
     </FullPage>
@@ -4181,6 +4217,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                     {provider.displayName || provider.name}
                   </Text>
                 </Box>
+                {enabled ? null : <Badge tone="neutral">off</Badge>}
                 {provider.baseUrl ? (
                   <IconButton
                     size="xs"
@@ -4210,15 +4247,18 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
               </Row>
             </Box>
           </Row>
-          <Row gap="xs" align="center" wrap justify="end">
+          {enabled ? (
+            <>
+              <Row gap="xs" align="center" wrap justify="end">
                 <Badge tone="neutral">
-                  {enabled ? (keyCount ? `${keyCount} ${keyCount === 1 ? 'key' : 'keys'}` : 'no key') : 'disabled'}
+                  {keyCount ? `${keyCount} ${keyCount === 1 ? 'key' : 'keys'}` : 'no key'}
                 </Badge>
                 {models.length ? (
                   <Button
                     size="xs"
                     variant="outline"
                     tooltip={models.slice(0, 12).join(', ') + (models.length > 12 ? `, +${models.length - 12} more` : '')}
+                    onPress={() => openModelPicker(`provider:${provider.name}`, models, models)}
                   >
                     {`${models.length} ${models.length === 1 ? 'model' : 'models'}`}
                   </Button>
@@ -4237,59 +4277,65 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                     <Badge tone={healthTone(health?.state)}>{healthLabel(health?.state)}</Badge>
                   )
                 ) : null}
-          </Row>
-          {showHealthMetrics && health?.latencyMs != null ? (
-            <Row gap="xs" align="center" wrap>
-              <Text muted size="xs">
-                {`Response avg ${health.latencyMs} ms / ${health.samples} req${health.samples === 1 ? '' : 's'}`}
-              </Text>
-              {lastOutcomeAt ? (
-                <>
+              </Row>
+              {showHealthMetrics && health?.latencyMs != null ? (
+                <Row gap="xs" align="center" wrap>
                   <Text muted size="xs">
-                    {' · '}
+                    {`Response avg ${health.latencyMs} ms / ${health.samples} req${health.samples === 1 ? '' : 's'}`}
                   </Text>
-                  {lastOutcomeFailed ? (
-                    <Text tone="warning" size="xs">
-                      {'failed '}
-                      <RelativeTime at={lastOutcomeAt} format="short" />
-                    </Text>
-                  ) : (
-                    <Text tone="success" size="xs">
-                      {'ok '}
-                      <RelativeTime at={lastOutcomeAt} format="short" />
-                    </Text>
-                  )}
-                </>
+                  {lastOutcomeAt ? (
+                    <>
+                      <Text muted size="xs">
+                        {' · '}
+                      </Text>
+                      {lastOutcomeFailed ? (
+                        <Text tone="warning" size="xs">
+                          {'failed '}
+                          <RelativeTime at={lastOutcomeAt} format="short" />
+                        </Text>
+                      ) : (
+                        <Text tone="success" size="xs">
+                          {'ok '}
+                          <RelativeTime at={lastOutcomeAt} format="short" />
+                        </Text>
+                      )}
+                    </>
+                  ) : null}
+                </Row>
               ) : null}
-            </Row>
+            </>
           ) : null}
         </Stack>
 
-        <Row gap="xs" wrap align="center">
-          <Button size="xs" variant="outline" icon="activity" onPress={() => void testProvider(provider.name)}>
-            Test
-          </Button>
-          <Button size="xs" variant="ghost" icon="search" disabled={read(fetchingModels)} onPress={() => void discover(provider.name)}>
-            Fetch models
-          </Button>
-        </Row>
+        {enabled ? (
+          <>
+            <Row gap="xs" wrap align="center">
+              <Button size="xs" variant="outline" icon="activity" onPress={() => void testProvider(provider.name)}>
+                Test
+              </Button>
+              <Button size="xs" variant="ghost" icon="search" disabled={read(fetchingModels)} onPress={() => void discover(provider.name)}>
+                Fetch models
+              </Button>
+            </Row>
 
-        {note?.provider === provider.name ? (
-          <Row gap="xs" align="center" wrap>
-            <Text size="xs" tone={note.tone} muted={note.tone === 'neutral'}>
-              {note.text}
-            </Text>
-            {detected?.provider === provider.name ? (
-              <Button size="xs" variant="ghost" onPress={() => void saveDetectedUsage(provider.name)}>
-                Save usage source
-              </Button>
+            {note?.provider === provider.name ? (
+              <Row gap="xs" align="center" wrap>
+                <Text size="xs" tone={note.tone} muted={note.tone === 'neutral'}>
+                  {note.text}
+                </Text>
+                {detected?.provider === provider.name ? (
+                  <Button size="xs" variant="ghost" onPress={() => void saveDetectedUsage(provider.name)}>
+                    Save usage source
+                  </Button>
+                ) : null}
+                {note.action === 'configure' ? (
+                  <Button size="xs" variant="ghost" onPress={() => startEditProvider(provider)}>
+                    Set up
+                  </Button>
+                ) : null}
+              </Row>
             ) : null}
-            {note.action === 'configure' ? (
-              <Button size="xs" variant="ghost" onPress={() => startEditProvider(provider)}>
-                Set up
-              </Button>
-            ) : null}
-          </Row>
+          </>
         ) : null}
 
         {read(confirmTarget) === `provider:${provider.name}` ? (
@@ -4306,315 +4352,314 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
           />
         ) : null}
 
-        <Stack gap="sm">
-          <Row justify="between" align="center" gap="sm" wrap>
-            <Text size="sm" weight="semibold">
-              Keys
-            </Text>
-            <Row gap="xs" wrap align="center">
-              <Button
-                size="xs"
-                variant="ghost"
-                icon="bar-chart-3"
-                disabled={read(usageBusy) === provider.name}
-                tooltip={provider.usageSource ? 'Fetch the provider\'s reported usage' : 'Probe for a usage source'}
-                onPress={() => void fetchUsage(provider.name)}
-              >
-                {read(usageBusy) === provider.name ? 'Checking...' : 'Fetch usage'}
-              </Button>
-              {formOpen ? null : (
+        {enabled ? (
+          <Stack gap="sm">
+            <Row justify="between" align="center" gap="sm" wrap>
+              <Text size="sm" weight="semibold">
+                Keys
+              </Text>
+              <Row gap="xs" wrap align="center">
                 <Button
                   size="xs"
-                  variant="outline"
-                  icon="add"
-                  onPress={() => {
-                    set(keyDrafts, [blankKeyDraft()])
-                    set(keyFormFor, provider.name)
-                  }}
+                  variant="ghost"
+                  icon="bar-chart-3"
+                  disabled={read(usageBusy) === provider.name}
+                  tooltip={provider.usageSource ? 'Fetch the provider\'s reported usage' : 'Probe for a usage source'}
+                  onPress={() => void fetchUsage(provider.name)}
                 >
-                  Add key
+                  {read(usageBusy) === provider.name ? 'Checking...' : 'Fetch usage'}
                 </Button>
-              )}
+                {formOpen ? null : (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    icon="add"
+                    onPress={() => {
+                      set(keyDrafts, [blankKeyDraft()])
+                      set(keyFormFor, provider.name)
+                    }}
+                  >
+                    Add key
+                  </Button>
+                )}
+              </Row>
             </Row>
-          </Row>
 
-          {formOpen ? (
-            <Card title="Add key">
-            <Stack gap="sm">
-              {drafts.map((draft, index) => (
-                <Box key={index} background="muted" radius="md" padding="sm">
-                  <Stack gap="sm">
-                    <Row justify="between" align="center" gap="sm">
-                      <Text size="sm" weight="semibold">
-                        Key {index + 1}
-                      </Text>
-                      {drafts.length > 1 ? (
-                        <IconButton
-                          size="xs"
-                          icon="delete"
-                          label={`Remove key ${index + 1}`}
-                          tooltip="Remove this key"
-                          onPress={() => removeKeyDraft(index)}
-                        />
+            {formOpen ? (
+              <Card title="Add key">
+              <Stack gap="sm">
+                {drafts.map((draft, index) => (
+                  <Box key={index} background="muted" radius="md" padding="sm">
+                    <Stack gap="sm">
+                      <Row justify="between" align="center" gap="sm">
+                        <Text size="sm" weight="semibold">
+                          Key {index + 1}
+                        </Text>
+                        {drafts.length > 1 ? (
+                          <IconButton
+                            size="xs"
+                            icon="delete"
+                            label={`Remove key ${index + 1}`}
+                            tooltip="Remove this key"
+                            onPress={() => removeKeyDraft(index)}
+                          />
+                        ) : null}
+                      </Row>
+                      <Input
+                        label="API key"
+                        type="password"
+                        placeholder="sk-..."
+                        value={draft.value}
+                        onChange={(value) => updateKeyDraft(index, { value })}
+                      />
+                      <Row justify="between" align="center" gap="sm" wrap>
+                        <Text muted size="xs" truncate>
+                          Saved as: {draftNames[index]}
+                        </Text>
+                        <Button size="xs" variant="ghost" onPress={() => updateKeyDraft(index, { open: !draft.open })}>
+                          {draft.open ? 'Hide options' : 'Options'}
+                        </Button>
+                      </Row>
+                      {draft.open ? (
+                        <Stack gap="sm">
+                          <Input
+                            label="Key name"
+                            placeholder={draftNames[index]}
+                            value={draft.name}
+                            onChange={(value) => updateKeyDraft(index, { name: value })}
+                          />
+                          <Input
+                            label="Priority"
+                            placeholder="0"
+                            value={draft.priority}
+                            onChange={(value) => updateKeyDraft(index, { priority: value })}
+                          />
+                          <Input
+                            label="Weight"
+                            placeholder="1"
+                            value={draft.weight}
+                            onChange={(value) => updateKeyDraft(index, { weight: value })}
+                          />
+                          <Input
+                            label="Limits JSON"
+                            placeholder='{"rpm":60,"rpd":1000}'
+                            value={draft.limits}
+                            onChange={(value) => updateKeyDraft(index, { limits: value })}
+                          />
+                        </Stack>
                       ) : null}
-                    </Row>
-                    <Input
-                      label="API key"
-                      type="password"
-                      placeholder="sk-..."
-                      value={draft.value}
-                      onChange={(value) => updateKeyDraft(index, { value })}
-                    />
-                    <Row justify="between" align="center" gap="sm" wrap>
-                      <Text muted size="xs" truncate>
-                        Saved as: {draftNames[index]}
-                      </Text>
-                      <Button size="xs" variant="ghost" onPress={() => updateKeyDraft(index, { open: !draft.open })}>
-                        {draft.open ? 'Hide options' : 'Options'}
-                      </Button>
-                    </Row>
-                    {draft.open ? (
-                      <Stack gap="sm">
-                        <Input
-                          label="Key name"
-                          placeholder={draftNames[index]}
-                          value={draft.name}
-                          onChange={(value) => updateKeyDraft(index, { name: value })}
-                        />
+                    </Stack>
+                  </Box>
+                ))}
+                <Button size="xs" variant="outline" icon="add" onPress={addAnotherKey}>
+                  Add another key
+                </Button>
+                <Row gap="xs" wrap>
+                  <Button size="xs" variant="solid" tone="accent" onPress={() => void submitKeyDrafts(provider.name)}>
+                    {filledDrafts > 1 ? `Add ${filledDrafts} keys` : 'Add key'}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onPress={() => {
+                      set(keyFormFor, '')
+                      set(keyDrafts, [])
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </Row>
+                <Text muted size="xs">
+                  Stored in Orca's secret store. Limits: rpm/rph/rpd, tpm/tph/tpd, ipm/iph/ipd.
+                </Text>
+              </Stack>
+              </Card>
+            ) : null}
+
+            {pool.map((key) => {
+              const token = `key:${provider.name}:${key.secretKey}`
+              const editToken = `key-edit:${provider.name}:${key.secretKey || key.id || ''}`
+              const editingKey = read(keyEditFor) === editToken
+              const keyUsageEntry = keyUsage.get(key.secretKey)
+              const keyQuotaEntry = keyQuota.get(key.secretKey)
+              const rateLines = keyRateLines(keyUsageEntry, keyQuotaEntry)
+              const keyMeta = [
+                (key.priority ?? 0) !== 0 ? `Priority ${key.priority}` : '',
+                (key.weight ?? 1) !== 1 ? `Weight ${key.weight}` : '',
+                key.limits && Object.keys(key.limits).length ? `Limits ${JSON.stringify(key.limits)}` : ''
+              ].filter(Boolean).join(' · ')
+              return (
+                <Stack key={key.secretKey || key.id} gap="sm">
+                  <Row justify="between" align="center" gap="sm">
+                    <Box grow minWidth={120}>
+                      <Row gap="xs" align="center">
+                        <Box minWidth={0} maxWidth={160}>
+                          <Text size="xs" weight="medium" truncate>
+                            {key.id || key.secretKey}
+                          </Text>
+                        </Box>
+                        <Box shrink={false}>
+                          <Switch
+                            label={'\u200B'}
+                            checked={key.enabled !== false}
+                            onChange={(checked) => void updateProviderKey(provider.name, key.secretKey, { enabled: checked })}
+                          />
+                        </Box>
+                        <KeyBadges usage={keyUsageEntry} quota={keyQuotaEntry} />
+                      </Row>
+                    </Box>
+                    {rateLines.length ? (
+                      <Box shrink={false}>
+                        <Stack gap="xs" align="end">
+                          {rateLines.map((line, index) => (
+                            <Text key={`${index}-${line}`} muted size="xs">
+                              {line}
+                            </Text>
+                          ))}
+                        </Stack>
+                      </Box>
+                    ) : null}
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      icon="edit"
+                      tooltip="Edit key options"
+                      onPress={() => {
+                        if (editingKey) closeKeyEdit()
+                        else startKeyEdit(provider.name, key)
+                      }}
+                    >
+                      {editingKey ? 'Close' : 'Options'}
+                    </Button>
+                  </Row>
+                  <KeyUsageBar usage={keyUsageEntry} quota={keyQuotaEntry} />
+                  {!editingKey && keyMeta ? (
+                    <Text muted size="xs">
+                      {keyMeta}
+                    </Text>
+                  ) : null}
+                  {editingKey ? (
+                    <Card title="Key options">
+                    <Stack gap="sm">
+                      <Row justify="between" align="center" gap="sm" wrap>
+                        <Row gap="xs" align="center" wrap>
+                          {read(keyEditValueOpen) ? null : (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              icon="edit"
+                              disabled={read(keyEditValueLoading)}
+                              onPress={() => void openKeyValueEdit(provider.name, key.secretKey)}
+                            >
+                              {read(keyEditValueLoading) ? 'Loading…' : 'Edit key'}
+                            </Button>
+                          )}
+                          <Button size="xs" variant="ghost" icon="copy" onPress={() => void copyProviderKey(key.secretKey)}>
+                            Copy key
+                          </Button>
+                          {keyUsageEntry?.block ? (
+                            <Button size="xs" variant="ghost" icon="refresh" onPress={() => void clearKeyBlock(provider.name, key)}>
+                              Clear mark
+                            </Button>
+                          ) : null}
+                        </Row>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          icon="delete"
+                          tone="danger"
+                          onPress={() => {
+                            closeKeyEdit()
+                            set(confirmTarget, token)
+                          }}
+                        >
+                          Remove key
+                        </Button>
+                      </Row>
+                      {read(keyEditValueOpen) ? (
+                        <Stack gap="sm">
+                          <Input
+                            label="API key"
+                            type="text"
+                            placeholder="Paste the replacement key"
+                            value={read(keyEditValue)}
+                            onChange={(value) => set(keyEditValue, value)}
+                          />
+                          <Row justify="end" gap="xs">
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              onPress={() => {
+                                set(keyEditValue, '')
+                                set(keyEditValueOpen, false)
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="solid"
+                              tone="accent"
+                              onPress={() => void saveKeyValueEdit(provider.name, key.secretKey)}
+                            >
+                              Save key
+                            </Button>
+                          </Row>
+                        </Stack>
+                      ) : null}
+                      <Separator />
+                      <Input
+                        label="Key name"
+                        placeholder={key.secretKey}
+                        value={read(keyEditName)}
+                        onChange={(value) => set(keyEditName, value)}
+                      />
+                      <Row gap="sm" align="start">
                         <Input
                           label="Priority"
                           placeholder="0"
-                          value={draft.priority}
-                          onChange={(value) => updateKeyDraft(index, { priority: value })}
+                          value={read(keyEditPriority)}
+                          onChange={(value) => set(keyEditPriority, value)}
                         />
                         <Input
                           label="Weight"
                           placeholder="1"
-                          value={draft.weight}
-                          onChange={(value) => updateKeyDraft(index, { weight: value })}
+                          value={read(keyEditWeight)}
+                          onChange={(value) => set(keyEditWeight, value)}
                         />
-                        <Input
-                          label="Limits JSON"
-                          placeholder='{"rpm":60,"rpd":1000}'
-                          value={draft.limits}
-                          onChange={(value) => updateKeyDraft(index, { limits: value })}
-                        />
-                      </Stack>
-                    ) : null}
-                  </Stack>
-                </Box>
-              ))}
-              <Button size="xs" variant="outline" icon="add" onPress={addAnotherKey}>
-                Add another key
-              </Button>
-              <Row gap="xs" wrap>
-                <Button size="xs" variant="solid" tone="accent" onPress={() => void submitKeyDrafts(provider.name)}>
-                  {filledDrafts > 1 ? `Add ${filledDrafts} keys` : 'Add key'}
-                </Button>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onPress={() => {
-                    set(keyFormFor, '')
-                    set(keyDrafts, [])
-                  }}
-                >
-                  Cancel
-                </Button>
-              </Row>
-              <Text muted size="xs">
-                Stored in Orca's secret store. Limits: rpm/rph/rpd, tpm/tph/tpd, ipm/iph/ipd.
-              </Text>
-            </Stack>
-            </Card>
-          ) : null}
-
-          {pool.map((key) => {
-            const token = `key:${provider.name}:${key.secretKey}`
-            const editToken = `key-edit:${provider.name}:${key.secretKey || key.id || ''}`
-            const editingKey = read(keyEditFor) === editToken
-            const keyUsageEntry = keyUsage.get(key.secretKey)
-            const keyQuotaEntry = keyQuota.get(key.secretKey)
-            const rateLines = keyRateLines(keyUsageEntry, keyQuotaEntry)
-            const keyMeta = [
-              (key.priority ?? 0) !== 0 ? `Priority ${key.priority}` : '',
-              (key.weight ?? 1) !== 1 ? `Weight ${key.weight}` : '',
-              key.limits && Object.keys(key.limits).length ? `Limits ${JSON.stringify(key.limits)}` : ''
-            ].filter(Boolean).join(' · ')
-            return (
-              <Stack key={key.secretKey || key.id} gap="sm">
-                <Row justify="between" align="center" gap="sm">
-                  <Box grow minWidth={120}>
-                    <Row gap="xs" align="center">
-                      <Box minWidth={0} maxWidth={160}>
-                        <Text size="xs" weight="medium" truncate>
-                          {key.id || key.secretKey}
-                        </Text>
-                      </Box>
-                      <Box shrink={false}>
-                        <Switch
-                          label={'\u200B'}
-                          checked={key.enabled !== false}
-                          onChange={(checked) => void updateProviderKey(provider.name, key.secretKey, { enabled: checked })}
-                        />
-                      </Box>
-                      <KeyBadges
-                        usage={keyUsageEntry}
-                        quota={keyQuotaEntry}
-                      />
-                    </Row>
-                  </Box>
-                  {rateLines.length ? (
-                    <Box shrink={false}>
-                      <Stack gap="xs" align="end">
-                        {rateLines.map((line, index) => (
-                          <Text key={`${index}-${line}`} muted size="xs">
-                            {line}
-                          </Text>
-                        ))}
-                      </Stack>
-                    </Box>
-                  ) : null}
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    icon="edit"
-                    tooltip="Edit key options"
-                    onPress={() => {
-                      if (editingKey) closeKeyEdit()
-                      else startKeyEdit(provider.name, key)
-                    }}
-                  >
-                    {editingKey ? 'Close' : 'Options'}
-                  </Button>
-                </Row>
-                <KeyUsageBar usage={keyUsageEntry} quota={keyQuotaEntry} />
-                {!editingKey && keyMeta ? (
-                  <Text muted size="xs">
-                    {keyMeta}
-                  </Text>
-                ) : null}
-                {editingKey ? (
-                  <Card title="Key options">
-                  <Stack gap="sm">
-                    <Row justify="between" align="center" gap="sm" wrap>
-                      <Row gap="xs" align="center" wrap>
-                        {read(keyEditValueOpen) ? null : (
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            icon="edit"
-                            disabled={read(keyEditValueLoading)}
-                            onPress={() => void openKeyValueEdit(provider.name, key.secretKey)}
-                          >
-                            {read(keyEditValueLoading) ? 'Loading…' : 'Edit key'}
-                          </Button>
-                        )}
-                        <Button size="xs" variant="ghost" icon="copy" onPress={() => void copyProviderKey(key.secretKey)}>
-                          Copy key
-                        </Button>
-                        {keyUsageEntry?.block ? (
-                          <Button size="xs" variant="ghost" icon="refresh" onPress={() => void clearKeyBlock(provider.name, key)}>
-                            Clear mark
-                          </Button>
-                        ) : null}
                       </Row>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        icon="delete"
-                        tone="danger"
-                        onPress={() => {
-                          closeKeyEdit()
-                          set(confirmTarget, token)
-                        }}
-                      >
-                        Remove key
-                      </Button>
-                    </Row>
-                    {read(keyEditValueOpen) ? (
-                      <Stack gap="sm">
-                        <Input
-                          label="API key"
-                          type="text"
-                          placeholder="Paste the replacement key"
-                          value={read(keyEditValue)}
-                          onChange={(value) => set(keyEditValue, value)}
-                        />
-                        <Row justify="end" gap="xs">
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            onPress={() => {
-                              set(keyEditValue, '')
-                              set(keyEditValueOpen, false)
-                            }}
-                          >
-                            Cancel
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="solid"
-                            tone="accent"
-                            onPress={() => void saveKeyValueEdit(provider.name, key.secretKey)}
-                          >
-                            Save key
-                          </Button>
-                        </Row>
-                      </Stack>
-                    ) : null}
-                    <Separator />
-                    <Input
-                      label="Key name"
-                      placeholder={key.secretKey}
-                      value={read(keyEditName)}
-                      onChange={(value) => set(keyEditName, value)}
-                    />
-                    <Row gap="sm" align="start">
                       <Input
-                        label="Priority"
-                        placeholder="0"
-                        value={read(keyEditPriority)}
-                        onChange={(value) => set(keyEditPriority, value)}
+                        label="Limits JSON"
+                        placeholder='{"rpm":60,"rpd":1000}'
+                        value={read(keyEditLimits)}
+                        onChange={(value) => set(keyEditLimits, value)}
                       />
-                      <Input
-                        label="Weight"
-                        placeholder="1"
-                        value={read(keyEditWeight)}
-                        onChange={(value) => set(keyEditWeight, value)}
-                      />
-                    </Row>
-                    <Input
-                      label="Limits JSON"
-                      placeholder='{"rpm":60,"rpd":1000}'
-                      value={read(keyEditLimits)}
-                      onChange={(value) => set(keyEditLimits, value)}
+                      <Row gap="xs">
+                        <Button size="xs" variant="solid" tone="accent" onPress={() => void saveKeyEdit(provider.name, key.secretKey)}>
+                          Save key options
+                        </Button>
+                        <Button size="xs" variant="ghost" onPress={closeKeyEdit}>
+                          Cancel
+                        </Button>
+                      </Row>
+                    </Stack>
+                    </Card>
+                  ) : null}
+                  {read(confirmTarget) === token ? (
+                    <ConfirmDelete
+                      message={`Remove key ${key.id || key.secretKey} from ${provider.name}?`}
+                      onConfirm={() => {
+                        set(confirmTarget, '')
+                        void removeProviderKey(provider.name, key.secretKey)
+                      }}
+                      onCancel={() => set(confirmTarget, '')}
                     />
-                    <Row gap="xs">
-                      <Button size="xs" variant="solid" tone="accent" onPress={() => void saveKeyEdit(provider.name, key.secretKey)}>
-                        Save key options
-                      </Button>
-                      <Button size="xs" variant="ghost" onPress={closeKeyEdit}>
-                        Cancel
-                      </Button>
-                    </Row>
-                  </Stack>
-                  </Card>
-                ) : null}
-                {read(confirmTarget) === token ? (
-                  <ConfirmDelete
-                    message={`Remove key ${key.id || key.secretKey} from ${provider.name}?`}
-                    onConfirm={() => {
-                      set(confirmTarget, '')
-                      void removeProviderKey(provider.name, key.secretKey)
-                    }}
-                    onCancel={() => set(confirmTarget, '')}
-                  />
-                ) : null}
-              </Stack>
-            )
-          })}
-        </Stack>
+                  ) : null}
+                </Stack>
+              )
+            })}
+          </Stack>
+        ) : null}
 
         {divided ? <Separator /> : null}
       </Stack>
@@ -5381,7 +5426,7 @@ function AddProviderPage() {
             variant={read(addMode) === 'preset' ? 'solid' : 'outline'}
             tone={read(addMode) === 'preset' ? 'accent' : undefined}
             onPress={() => {
-              set(addMode, 'preset')
+              switchAddMode('preset')
               set(customKeys, [blankKeyDraft()])
             }}
           >
@@ -5392,7 +5437,7 @@ function AddProviderPage() {
               variant={read(addMode) === 'custom' ? 'solid' : 'outline'}
               tone={read(addMode) === 'custom' ? 'accent' : undefined}
               onPress={() => {
-                set(addMode, 'custom')
+                switchAddMode('custom')
                 set(presetNameEditing, false)
                 set(presetKeys, [blankKeyDraft()])
               }}
@@ -5404,7 +5449,7 @@ function AddProviderPage() {
               variant={read(addMode) === 'webchat' ? 'solid' : 'outline'}
               tone={read(addMode) === 'webchat' ? 'accent' : undefined}
               onPress={() => {
-                set(addMode, 'webchat')
+                switchAddMode('webchat')
                 void refreshWebchat()
               }}
             >
@@ -5465,6 +5510,11 @@ function AddProviderPage() {
                   <Input label="Name" labelHidden placeholder="my-provider" value={read(customName)} onChange={(value) => set(customName, value)} />
                 </Box>
               </Row>
+              <Switch
+                label="Enabled"
+                checked={read(customEnabled)}
+                onChange={(checked) => set(customEnabled, checked)}
+              />
               <FormGroup
                 title={read(customEndpoints).length > 1 ? 'Endpoints' : 'Endpoint'}
                 description="Base URLs and the protocols each one serves."

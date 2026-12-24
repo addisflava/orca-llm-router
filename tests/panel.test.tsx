@@ -673,6 +673,10 @@ test('the Usage button explains a failed probe and the editor saves a custom sou
     assert.ok(saved, 'the custom connector is persisted')
     assert.equal(saved.usageFetch.connectors[0].endpoint, 'https://api.example.test/v1/credits')
     assert.equal(saved.usageFetch.connectors[0].mapping.meters[0].remaining, '$.data.balance')
+    assert.ok(
+      app.find({ text: 'No usage source found after trying 1 endpoint.' }),
+      'the fetch result is visible on the edit page where the source was saved'
+    )
   } finally {
     await app.unmount()
   }
@@ -1365,14 +1369,111 @@ test('add provider dialog exposes login, paste and session actions for a configu
   }
 })
 
+test('leaving Web chat cancels the in-flight login even after switching modes', async () => {
+  const calls: string[] = []
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config }),
+      'router.usage': usage,
+      'router.presets': { presets: [] },
+      'router.webchat.auth.status': ({ provider }: { provider: string }) => ({
+        ok: true,
+        configured: false,
+        secretKey: `webchat:${provider}:auth`,
+        session: null
+      }),
+      'router.webchat.auth.start': ({ provider }: { provider: string }) => {
+        calls.push(`start:${provider}`)
+        return { ok: true, mode: 'launch', port: 9222, profileDir: '', source: '', reused: false, secretKey: `webchat:${provider}:auth` }
+      },
+      'router.webchat.auth.cancel': ({ provider }: { provider: string }) => {
+        calls.push(`cancel:${provider}`)
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    await openWebChatDialog(app)
+    await app.press(app.findAll({ text: 'Add as a provider' })[0])
+    await app.settled()
+    assert.deepEqual(calls, ['start:deepseek-web'], 'the login starts the browser session')
+    await app.press({ text: 'From preset' })
+    await app.settled()
+    assert.deepEqual(
+      calls,
+      ['start:deepseek-web', 'cancel:deepseek-web'],
+      'switching away from Web chat cancels the running login'
+    )
+    await app.press({ text: '← Back' })
+    await app.settled()
+    assert.deepEqual(calls, ['start:deepseek-web', 'cancel:deepseek-web'], 'Back does not cancel an already-closed login')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('a failed provider test is shown as an error, not a success message', async () => {
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config }),
+      'router.usage': usage,
+      'router.presets': { presets: [] },
+      'router.testProvider': {
+        results: [{ provider: 'anthropic', ok: false, status: 401, message: 'Invalid API key' }]
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    await app.press({ text: 'Test' })
+    await app.settled()
+    const callouts = app.findAll({ type: 'Callout' })
+    assert.ok(callouts.some((callout) => callout.props.title === 'Something went wrong'), 'a failed test uses the error callout')
+    assert.ok(callouts.some((callout) => callout.text.includes('anthropic failed')), 'the failure reason is shown')
+    assert.ok(!callouts.some((callout) => callout.props.title === 'Done'), 'a failed test does not read as a success')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('the status poll leaves a failure message in place', async () => {
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config }),
+      'router.usage': usage,
+      'router.presets': { presets: [] },
+      'router.testProvider': {
+        results: [{ provider: 'anthropic', ok: false, status: 401, message: 'Invalid API key' }]
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    await app.press({ text: 'Test' })
+    await app.settled()
+    assert.ok(app.find({ text: /anthropic failed/ }), 'the failure is shown before the poll')
+    await new Promise((resolve) => setTimeout(resolve, 5_500))
+    await app.settled()
+    assert.ok(app.find({ text: /anthropic failed/ }), 'the periodic refresh does not clear the error')
+  } finally {
+    await app.unmount()
+  }
+})
+
 test('a provider row keeps its models behind the count chip', async () => {
+  const models = Array.from({ length: 14 }, (_, index) => `m${index + 1}`)
   const host = mockHost({
     requests: {
       'router.status': {
         ...status,
-        providers: [
-          { ...status.providers[0], models: ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8'] }
-        ]
+        providers: [{ ...status.providers[0], models }]
       } as never,
       'router.config.get': () => ({ config }),
       'router.usage': usage,
@@ -1382,8 +1483,56 @@ test('a provider row keeps its models behind the count chip', async () => {
   const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
   try {
     await app.settled()
-    assert.ok(app.find({ text: '8 models' }), 'the count chip replaces the flat model list')
+    assert.ok(app.find({ text: '14 models' }), 'the count chip replaces the flat model list')
     assert.equal(app.find({ text: 'Show all' }), null, 'models are not flattened into the row')
+    await app.press({ text: '14 models' })
+    await app.settled()
+    assert.ok(app.find({ label: 'm14' }), 'pressing the chip lists every saved model, not only the tooltip preview')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('the provider switch lives in the edit form and saves the provider flag', async () => {
+  let saved: RouterConfig | null = null
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config: saved ?? config }),
+      'router.usage': usage,
+      'router.presets': { presets: [] },
+      'router.config.save': (input) => {
+        saved = input.config
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    assert.equal(app.findAll({ role: 'switch' }).length, 0, 'the provider list carries no switch')
+    await app.press({ label: 'Edit provider anthropic' })
+    await app.settled()
+    const enabledSwitch = app.find({ label: 'Enabled' })
+    assert.ok(enabledSwitch, 'the edit form carries the provider switch')
+    assert.equal(app.valueOf(enabledSwitch), true, 'the switch starts on when the provider has no flag')
+    await app.toggle(enabledSwitch)
+    await app.press({ text: 'Save' })
+    await app.settled()
+    assert.equal(saved?.providers?.[0]?.enabled, false, 'saving writes the provider flag')
+    assert.ok(app.find({ text: 'off' }), 'the list marks a switched-off provider')
+    assert.equal(app.findAll({ text: 'Keys' }).length, 0, 'a switched-off provider collapses to its title row')
+    assert.equal(app.findAll({ text: 'Fetch models' }).length, 0, 'a collapsed row hides its actions')
+    await app.press({ label: 'Edit provider anthropic' })
+    await app.settled()
+    const reopen = app.find({ label: 'Enabled' })
+    assert.ok(reopen, 'the edit form opens for a switched-off provider')
+    assert.equal(app.valueOf(reopen), false, 'the switch remembers the saved off state')
+    await app.toggle(reopen)
+    await app.press({ text: 'Save' })
+    await app.settled()
+    assert.equal(saved?.providers?.[0]?.enabled, true, 'turning the switch back on saves the flag')
+    assert.equal(app.findAll({ text: 'Keys' }).length, 1, 'turning the provider back on restores its row')
   } finally {
     await app.unmount()
   }

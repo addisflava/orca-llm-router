@@ -63,10 +63,10 @@ Orca 右侧栏很窄。现在所有「展开一大块」的编辑/选择界面�
 - 顶部栏固定；正文在它下面单独滚动。实现是 `Box height="100%"` 的纵向布局 + `Box grow minHeight={0} scroll="y"` 的正文区，不依赖 CSS sticky。
 - 顶栏里预留一个固定高度的状态位；成功/错误提示只替换这一行的内容，出现和消失都不改变正文起点，不把正文往下推。
 - `← Back` 就是取消：关闭当前页，丢弃未保存的改动，回到来源页；不再有底部 `Cancel`。
-- 表单页主操作沿用现有文案（`Add provider` / `Save route` / `Add policy` / `Create key` / `Add VPN server` 等），不统一改写成 `Save`。
-- 选择器页主操作沿用现有动词（`Use N models` / `Apply changes` / `Make N available` / `Done`），不为了统一而丢掉信息。
+- 表单页主操作沿用现有动词（`Add provider` / `Save route` / `Add policy` / `Create key` / `Add VPN server` 等），不统一改写成单一的 `Save`；顶栏按钮用短标签（`Add` / `Save` / `Create`），完整文案放在 tooltip。
+- 选择器页主操作沿用现有动词（`Use N models` / `Apply changes` / `Make N available` / `Done`），完整文案放在 tooltip，不为了统一而丢掉信息。
 - 主操作放顶部右侧；次要操作（如 `Remove usage source`）排在主操作左边。
-- components panel **收不到页面宽度**：宿主只给 guest 发 `render` / `event` / `visibility` / `hydrate` 等消息，没有 `width` / `resize`；guest 本身是隐藏的。因此不能按宽度在「图标+文字」和「图标」之间切换。固定用紧凑形态：左边 `← Back` 用短文字，右边操作一律 `IconButton` + `tooltip`，最多两个；需要更多操作时放到页面正文的次要按钮里。
+- components panel **收不到页面宽度**：宿主只给 guest 发 `render` / `event` / `visibility` / `hydrate` 等消息，没有 `width` / `resize`；guest 本身是隐藏的。因此不能按宽度在「图标+文字」和「图标」之间切换。固定用紧凑形态：左边 `← Back` 用短文字，右边主操作用 `Button`（图标 + 短标签，完整文案在 `tooltip`），最多一个；需要更多操作时放到页面正文的次要按钮里。
 
 ### 4.2 页面范围
 
@@ -360,7 +360,7 @@ Providers 顶部的全局模型搜索已移除。批量发现只保留在 Route 
 | ~~Q7~~ | ~~整页正文依赖面板根滚动，还是固定高度自滚动？~~ **已更新：固定顶栏 + 正文独立滚动；用 `Box height="100%"` 的纵向布局，不用 CSS sticky。** | — | — |
 | ~~Q8~~ | ~~三个选择器是否改用 Orca 原生 `Table` 多选？~~ **已定：不采用，保留自建 Checkbox 列表并去掉 `maxHeight`。** | — | — |
 | ~~Q9~~ | ~~操作后的 `Done` 能否用 toast / Orca 通知？~~ **已定：都不用；用固定顶栏下方的一行内联状态，成功 4 秒自动消失、错误常驻。** | — | — |
-| ~~Q10~~ | ~~顶栏能否按页面宽度切换「图标+文字 / 图标」？~~ **已定：components panel 拿不到宽度，不能切换；固定用 `← Back` + 右侧 `IconButton` + tooltip。** | — | — |
+| ~~Q10~~ | ~~顶栏能否按页面宽度切换「图标+文字 / 图标」？~~ **已定：components panel 拿不到宽度，不能切换；固定用 `← Back` + 右侧带图标和短标签的 `Button`，完整文案在 tooltip。** | — | — |
 
 ## 12. 实施切分
 
@@ -386,7 +386,7 @@ Providers 顶部的全局模型搜索已移除。批量发现只保留在 Route 
 ## 14. 实现记录（2026-12-06）
 
 - `src/panel.tsx`
-  - 新增 `FullPage`：固定顶栏（`← Back` + 标题 + 右侧 `IconButton`）、预留状态行、正文 `Box grow minHeight={0} scroll="y"`。
+  - 新增 `FullPage`：固定顶栏（`← Back` + 标题 + 右侧图标 + 短标签 `Button`）、预留状态行、正文 `Box grow minHeight={0} scroll="y"`。
   - 新增 `pageOpen()`：整页时隐藏 `StatusBanner` 与 `Navigation`，由 `Section()` 直接渲染页面。
   - 新增 `routeTargetsOpen`，Route 表单与目标选择器成为「表单 ↔ 子页」。
   - 新增 `flash()`：成功消息 4 秒后自动清空；错误保持。
