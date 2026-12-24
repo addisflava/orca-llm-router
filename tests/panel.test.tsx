@@ -1992,3 +1992,133 @@ test('fetching models from the provider editor returns to the same editor', asyn
     await app.unmount()
   }
 })
+
+test('a preset provider shows a read-only Base URL and cannot add endpoints', async () => {
+  const presetConfig: RouterConfig = {
+    ...config,
+    providers: [
+      {
+        name: 'alibaba-cn',
+        displayName: 'Alibaba Bailian',
+        type: 'preset',
+        preset: 'alibaba-cn',
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        protocols: ['openai'],
+        models: [{ id: 'qwen-plus' }],
+        keys: []
+      }
+    ]
+  }
+  const presetStatus = {
+    ...status,
+    providers: [
+      {
+        ...status.providers[0],
+        name: 'alibaba-cn',
+        displayName: 'Alibaba Bailian',
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        protocols: ['openai'],
+        models: ['qwen-plus']
+      }
+    ]
+  }
+  const host = mockHost({
+    requests: {
+      'router.status': presetStatus as never,
+      'router.config.get': { config: presetConfig },
+      'router.usage': usage,
+      'router.presets': {
+        presets: [
+          {
+            id: 'alibaba-cn',
+            name: 'Alibaba Bailian',
+            baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            capabilities: ['openai_chat_completions'],
+            defaultModels: []
+          }
+        ]
+      },
+      'router.keyUsage': { providers: [] }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    await app.press({ label: 'Edit provider alibaba-cn' })
+    await app.settled()
+    const baseUrl = app.find({ label: 'Base URL' })
+    assert.ok(baseUrl, 'the preset editor shows the Base URL')
+    assert.equal(baseUrl.disabled, true, 'the preset Base URL is read-only')
+    assert.ok(
+      app.find({ text: 'Base URL comes from models.dev for this preset and cannot be changed.' }),
+      'the form says where the URL comes from'
+    )
+    assert.equal(app.findAll({ text: 'Add endpoint' }).length, 0, 'a preset cannot add endpoints')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('Settings has a Refresh models.dev button that reports the provider count', async () => {
+  let refreshes = 0
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config }),
+      'router.usage': usage,
+      'router.presets': { presets: [] },
+      'router.modelsDev.refresh': () => {
+        refreshes += 1
+        return { ok: true, changed: true, providers: 30 }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'settings' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    assert.ok(app.find({ text: 'Refresh models.dev' }), 'the button is under settings')
+    await app.press({ text: 'Refresh models.dev' })
+    await app.settled()
+    assert.equal(refreshes, 1, 'the worker was asked to refresh')
+    assert.ok(app.find({ text: /models\.dev catalog refreshed \(30 providers\)/ }), 'the count is shown')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('a preset suggests up to eight models and counts the rest', async () => {
+  const many = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10']
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config }),
+      'router.usage': usage,
+      'router.presets': {
+        presets: [
+          {
+            id: 'many',
+            name: 'Many Models',
+            baseUrl: 'https://many.example/v1',
+            capabilities: ['openai_chat_completions'],
+            defaultModels: many
+          }
+        ]
+      },
+      'router.keyUsage': { providers: [] }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    await app.press({ text: 'Add provider' })
+    await app.settled()
+    await app.select({ label: 'Preset' }, 'many')
+    await app.settled()
+    assert.ok(app.find({ text: 'Suggested models: m1, m2, m3, m4, m5, m6, m7, m8 +2 more' }), 'eight ids and a count')
+  } finally {
+    await app.unmount()
+  }
+})

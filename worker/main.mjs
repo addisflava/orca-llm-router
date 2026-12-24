@@ -1633,7 +1633,10 @@ export default async function activate(orca) {
   refreshModelsDev(orca)
   // Like OpenCode's hourly models.dev schedule: preset base URLs come from the
   // catalog, so keep it fresh while the plugin is active.
-  if (modelsDevTimer == null && typeof setInterval === 'function') {
+  if (typeof setInterval === 'function') {
+    // A second activate (without deactivate) must not leave the old interval
+    // bound to the previous orca handle.
+    if (modelsDevTimer != null) clearInterval(modelsDevTimer)
     modelsDevTimer = setInterval(() => refreshModelsDev(orca), MODELS_DEV_TTL_MS)
     modelsDevTimer.unref?.()
   }

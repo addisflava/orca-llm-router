@@ -18,9 +18,10 @@ Core goals:
 
 - `src/panel.tsx` — Orca panel UI: overview, providers, keys, routing rules, agents, logs, import/export.
 - `src/panel.check.ts` — render scenarios used by `orca plugin check`.
-- `src/protocol.ts` — shared panel/worker protocol and config types.
-- `worker/main.mjs` — plugin entry point, panel request handlers, config persistence, sidecar lifecycle, and Orca agent launch hooks.
-- `worker/sidecar.mjs` — HTTP gateway, protocol translation, routing, key pools, usage tracking, and legacy config conversion.
+- `src/protocol.ts` — shared panel/worker protocol and config types. A provider is `preset` (stores only its preset id; base URL, suggested models and pricing follow models.dev), `custom` (owns its base URL/endpoints) or `webchat` (a native transport, no URL).
+- `worker/main.mjs` — plugin entry point, panel request handlers, config persistence, sidecar lifecycle, the hourly models.dev catalog sync (`router.modelsDevCatalog`: preset URLs, suggested models, costs), and Orca agent launch hooks.
+- `worker/sidecar.mjs` — HTTP gateway, protocol translation, routing, key pools, usage tracking, provider presets, legacy config conversion.
+- `worker/pricing.mjs` — pure cost estimation from the runtime models.dev catalog: provider-id lookup only, tiers, cache/reasoning rates; `provider.pricing` wins.
 - `worker/transforms.mjs` — pure prompt-compression and failover context-relay helpers.
 - `worker/cache.mjs` — canonical cache keys, cosine similarity, and the in-memory response cache.
 - `worker/scheduler.mjs` — pure credential scheduler, circuit-breaker normalization, and `Retry-After` parsing.

@@ -126,6 +126,18 @@ test.after(() => {
   rmSync(sandbox, { recursive: true, force: true })
 })
 
+// activate() kicks off a models.dev refresh in the background. Tests must not
+// reach the network (and a slow real fetch would leak into later tests), so
+// answer the catalog URL locally; everything else keeps the real fetch.
+const originalGlobalFetch = globalThis.fetch
+globalThis.fetch = (input, init) => {
+  const url = typeof input === 'string' ? input : input?.url ?? String(input)
+  if (url.includes('models.dev')) {
+    return Promise.resolve(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
+  }
+  return originalGlobalFetch(input, init)
+}
+
 const anthropicProvider = {
   name: 'anthropic',
   type: 'preset',
@@ -6816,5 +6828,93 @@ test('a failed gateway start withdraws the Codex block and a stopped gateway doe
     if (blocker.listening) await new Promise((resolve) => blocker.close(resolve))
     process.env.CODEX_HOME = savedCodexHome
     rmSync(codexHome, { recursive: true, force: true })
+  }
+})
+
+test('router.modelsDev.refresh compacts the catalog, hydrates preset URLs and keeps the old catalog on failure', async () => {
+  const store = new Map()
+  const secrets = new Map()
+  const handlers = new Map()
+  const clone = (value) => JSON.parse(JSON.stringify(value))
+  const seed = normalizeConfig({
+    providers: [providerFromPreset('opencode-go', { name: 'opencode-go' })],
+    defaultFallback: { mode: 'retry', models: [], retryCount: 0 },
+    retries: 0,
+    routes: [],
+    aliases: {},
+    clientKeys: [],
+    agentProfiles: DEFAULT_CONFIG.agentProfiles
+  })
+  store.set('router.config', clone(seed))
+  const orca = {
+    storage: {
+      get: async (key) => (store.has(key) ? clone(store.get(key)) : null),
+      set: async (key, value) => {
+        store.set(key, clone(value))
+      }
+    },
+    settings: {
+      get: async () => ({ enabled: false, port: 18080, bindHost: '127.0.0.1', timeoutMs: 600000, retries: 2, baseDelayMs: 0 })
+    },
+    secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
+    host: { call: async () => null },
+    panels: { handle: (name, fn) => handlers.set(name, fn), post: () => {} },
+    commands: { register: () => {} },
+    hooks: { on: () => {} },
+    events: { on: () => {} },
+    log: () => {}
+  }
+  const { default: activate } = await import('../worker/main.mjs')
+  const originalFetch = globalThis.fetch
+  const catalog = {
+    'opencode-go': {
+      api: 'https://opencode.ai/inference/go/openai/v1',
+      models: {
+        'muse-ember-1.1': { cost: { input: 1, output: 2 } },
+        'claude-haiku-5-5': { provider: { npm: '@ai-sdk/anthropic', api: 'https://opencode.ai/inference/go/anthropic/v1' } }
+      }
+    }
+  }
+  let failing = false
+  globalThis.fetch = async () => new Response(
+    failing ? '{}' : JSON.stringify(catalog),
+    { status: 200, headers: { 'content-type': 'application/json' } }
+  )
+  try {
+    await activate(orca)
+    const call = (name, input) => handlers.get(name)(input)
+    // A sync left in flight by an earlier test may answer first; keep asking
+    // until the catalog in this test's own store is the one we expect.
+    let refreshed = await call('router.modelsDev.refresh', {})
+    for (let attempt = 0; attempt < 3 && store.get('router.modelsDevCatalog')?.providers['opencode-go']?.costs === undefined; attempt += 1) {
+      refreshed = await call('router.modelsDev.refresh', {})
+    }
+    assert.equal(refreshed.ok, true)
+    assert.equal(refreshed.providers, 1, 'only the preset provider is kept in the compact catalog')
+
+    const storedCatalog = store.get('router.modelsDevCatalog')
+    assert.ok(storedCatalog.providers['opencode-go'].costs['muse-ember-1.1'])
+    assert.deepEqual(storedCatalog.providers['opencode-go'].modelApis, {
+      'claude-haiku-5-5': { api: 'https://opencode.ai/inference/go/anthropic/v1', protocol: 'anthropic' }
+    })
+
+    const { config: hydrated } = await call('router.config.get', {})
+    const provider = hydrated.providers.find((item) => item.name === 'opencode-go')
+    assert.equal(provider.baseUrl, 'https://opencode.ai/inference/go/openai/v1')
+    assert.deepEqual(provider.endpoints, [
+      { baseUrl: 'https://opencode.ai/inference/go/openai/v1', protocols: ['openai', 'responses'] },
+      { baseUrl: 'https://opencode.ai/inference/go/anthropic/v1', protocols: ['anthropic'] }
+    ])
+    const stripped = store.get('router.config').providers.find((item) => item.name === 'opencode-go')
+    assert.equal(stripped.baseUrl, '', 'the stored config keeps no preset URL')
+    assert.deepEqual(stripped.endpoints, [])
+
+    const at = store.get('router.modelsDevSynced').at
+    failing = true
+    await assert.rejects(() => call('router.modelsDev.refresh', {}))
+    assert.deepEqual(Object.keys(store.get('router.modelsDevCatalog').providers), ['opencode-go'], 'the old catalog is kept')
+    assert.equal(store.get('router.modelsDevSynced').at, at, 'a failure does not look like a fresh sync')
+  } finally {
+    globalThis.fetch = originalFetch
   }
 })
