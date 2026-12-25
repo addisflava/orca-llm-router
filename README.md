@@ -2,7 +2,7 @@
 
 [![Orca Plugin Directory](https://img.shields.io/badge/Orca%20Plugin-Install%20on%20orca.dev-6366f1?style=for-the-badge&logo=orca)](https://orca.dev/plugins/addisflava/orca-llm-router)
 [![Version: 1.3.57](https://img.shields.io/badge/Version-1.3.57-blue?style=for-the-badge)](package.json)
-[![Providers: 35+](https://img.shields.io/badge/Providers-35%2B%20Presets-success?style=for-the-badge)](#supported-providers)
+[![Providers: 300+](https://img.shields.io/badge/Providers-300%2B%20Presets-success?style=for-the-badge)](#supported-providers)
 [![Agents: 45+](https://img.shields.io/badge/Agents-45%2B%20Supported-purple?style=for-the-badge)](#supported-coding-agents)
 [![Free Web Chat](https://img.shields.io/badge/Free%20Web%20Chat-DeepSeek%20%7C%20Qwen-emerald?style=for-the-badge)](#free-web-chat-transports-)
 [![Privacy](https://img.shields.io/badge/Privacy-100%25%20Localhost-green?style=for-the-badge)](#privacy--security)
@@ -120,7 +120,7 @@ Cut down context bloat and speed up responses with prompt whitespace/ANSI compre
 Click the **Orca LLM Router** icon in Orca's sidebar. The gateway starts automatically on `127.0.0.1:18080`.
 
 ### Step 2: Add Your Providers
-- **API Keys**: Go to **Providers → Add provider**, choose any of the **35 built-in presets** (OpenAI, Anthropic, Gemini, OpenRouter, etc.), and paste your API key.
+- **API Keys**: Go to **Providers → Add provider**, choose any of the **models.dev presets** (OpenAI, Anthropic, Gemini, OpenRouter, …), and paste your API key.
 - **Free Web Chat**: In **Add provider**, select **Web chat** and click **Add as a provider** for DeepSeek Web or Qwen Web. Log in through the opened browser window once—your credentials are encrypted and stored automatically.
 - **Local Models**: Add Ollama, LM Studio, or vLLM as a custom endpoint.
 
@@ -151,29 +151,30 @@ Orca LLM Router includes **native web-chat transports** for **DeepSeek Web** (`c
 
 ## Supported Providers
 
-**35 built-in presets**, plus unlimited custom endpoints and local servers:
+**Every models.dev provider is a built-in preset** (300+), plus unlimited custom endpoints and local servers:
 
 | Provider | Supported Protocols | Type |
 |---|---|---|
 | **OpenAI** | `openai`, `responses` | API Key / Subscription |
 | **Anthropic** | `anthropic` | API Key / Subscription |
 | **Google Gemini (AI Studio)** | `gemini` | API Key |
-| **OpenRouter** | `openai`, `responses` | Aggregator |
+| **OpenRouter** | `openai` | Aggregator |
 | **NVIDIA NIM** | `openai` | API Key |
-| **OpenCode Go** | `openai`, `responses`, `anthropic` | Coding Plan |
+| **OpenCode Go** | `openai`, `anthropic`, `gemini` | Coding Plan |
 | **DeepSeek** | `openai` | API Key |
 | <img src="assets/deepseek-web.png" width="16" height="16" alt="DeepSeek" /> **DeepSeek Web** ⚡ | `openai` | **Free Web Subscription** |
 | <img src="assets/qwen-web.png" width="16" height="16" alt="Qwen" /> **Qwen Web** ⚡ | `openai` | **Free Web Subscription** |
-| **Xiaomi MiMo & Regional Plans** | `openai`, `responses` | China, Singapore, Europe Plans |
+| **Xiaomi MiMo & Regional Plans** | `openai` | China, Singapore, Europe Plans |
 | **Kimi Code (Moonshot)** | `openai` | Coding Plan / API Key |
 | **Zhipu AI & Z.AI** | `openai` | General & Coding Plans |
-| **MiniMax** | `openai` | Global & China Endpoints |
+| **MiniMax** | `anthropic` | Global & China Endpoints |
 | **Mistral AI** | `openai` | API Key |
 | **SiliconFlow** | `openai` | Aggregator |
-| **Alibaba Bailian** | `openai` | DashScope Compatible |
-| **OceanToken** | `openai`, `responses`, `anthropic` | Aggregator |
-| **Qiniu, Fenno, Infistar, RunAPI** | `openai`, `anthropic` | Specialized Endpoints |
+| **Alibaba (Bailian, Token Plan, Coding Plan)** | `openai` | DashScope Compatible & Plans |
+| **Qiniu AI** | `openai` | API Key |
 | **Local Models (Ollama, LM Studio, vLLM)** | `openai`, `anthropic`, `gemini` | Self-Hosted / Localhost |
+
+Third-party relay gateways that models.dev does not list (Fenno, Infistar, RunAPI, OceanToken, Unity2, code0, claudeapi, Y-API) are not presets: **Add provider → Custom provider** offers a **Template** select that prefills a custom provider, and you own its URL.
 
 ---
 
@@ -216,7 +217,7 @@ Use **Settings → Configuration** in the panel to import or export, or run the 
 Agents need per-model context and output limits to report usage correctly and to avoid compacting long-context models early. Provider APIs do not agree on this metadata, so the router handles it in four layers:
 
 1. **Discovery** — `Fetch models` keeps the limits exposed by the provider. Common spellings are supported: `context_length` (OpenRouter), `top_provider.max_completion_tokens`, `inputTokenLimit` / `outputTokenLimit` (Gemini), `max_model_len` (vLLM), `max_input_tokens` / `max_output_tokens`, and `context_window` variants.
-2. **models.dev catalog** — most OpenAI-compatible endpoints only return model ids. The router fetches the same public catalog OpenCode uses (`https://models.dev/api.json`, cached for 24 hours) and matches a provider by its base URL. Model ids are matched exactly first, then with a trailing date suffix removed (`deepseek-v4.1-flash-1017` → `deepseek-v4.1-flash`). This is not tied to any third-party tool or local cache.
+2. **models.dev catalog** — most OpenAI-compatible endpoints only return model ids. The router fetches the same public catalog OpenCode uses (`https://models.dev/api.json`, refreshed every hour) and matches a provider by its base URL. Preset providers take their base URL, suggested models and pricing from the same catalog (a preset stores only its preset id, never a URL). Model ids are matched exactly first, then with a trailing date suffix removed (`deepseek-v4.1-flash-1017` → `deepseek-v4.1-flash`). This is not tied to any third-party tool or local cache.
 3. **Manual override** — in a provider's **Models** box, add two optional columns:
    ```
    deepseek-v4.1-flash | 1000000 | 384000
@@ -240,7 +241,7 @@ Restart an agent session after changing windows — the catalogs are generated a
 - **Localhost Bound**: The gateway listens on `127.0.0.1:18080`. No external network exposure.
 - **Encrypted Secret Storage**: All API keys and browser session cookies are stored in Orca’s encrypted `secrets:own` vault.
 - **Orca Agents Route by Default**: Agents you launch in Orca are pointed at the gateway through per-launch overrides. Each agent's **Write global config** switch is a separate, off-by-default opt-in that publishes the router provider into that tool's own config, so plain terminal sessions see the same models. The **Also route Codex and OpenCode outside Orca** setting forces both Codex and OpenCode on; when the router stops or the relevant switch is turned off, the added entries are removed again.
-- **No Telemetry**: No tracking or analytics. Apart from your configured providers, the only outbound request is the public models.dev catalog lookup (once per 24 hours) used to resolve model context windows.
+- **No Telemetry**: No tracking or analytics. Apart from your configured providers, the only outbound request is the public models.dev catalog lookup (once per hour) used for preset base URLs, suggested models, context windows and pricing.
 
 ---
 

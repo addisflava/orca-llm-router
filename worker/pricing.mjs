@@ -1,12 +1,8 @@
 // Pure cost estimation for routed requests. No Node built-ins, no network, no
-// Orca imports. Prices come from the generated models.dev snapshot; an explicit
-// provider.pricing entry always wins. Unpriced models return null — we never
-// invent a cost.
-
-import { GENERATED_AT, PRICE_ENTRIES } from './price-data.mjs'
-import { MODEL_PROVIDERS, ROUTER_TO_MODELS_DEV } from './price-providers.mjs'
-
-export const catalogVersion = GENERATED_AT
+// Orca imports. Prices come from the models.dev catalog kept at runtime, keyed
+// by the provider id the catalog lists (preset ids are models.dev ids); an
+// explicit provider.pricing entry always wins. Unpriced models return null — we
+// never invent a cost.
 
 const num = (value) => Number.isFinite(value) ? value : 0
 const isRate = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0
@@ -23,68 +19,123 @@ export function normalizeModelId(model) {
   return id
 }
 
-function canonicalProviderFor(model) {
-  const id = normalizeModelId(model)
-  for (const [pattern, provider] of MODEL_PROVIDERS) if (pattern.test(id)) return provider
-  return null
-}
-
-/** Build lookup indexes. Entries are the compact objects from price-data.mjs. */
-export function createPriceCatalog(entries = PRICE_ENTRIES) {
+/**
+ * Build lookup indexes over price entries (see priceEntriesFromModelsDev).
+ * Exact ids live in `byKey`; date-stripped ids in `byNorm`. A dated variant
+ * (`deepseek-v4.1-flash-1017`) and its undated name normalize to the same key,
+ * so the undated entry wins that key.
+ */
+export function createPriceCatalog(entries = []) {
   const byKey = new Map()
-  const byId = new Map()
-  const push = (map, key, entry) => {
-    const list = map.get(key)
-    if (list) list.push(entry)
-    else map.set(key, [entry])
-  }
+  const byNorm = new Map()
+  const canonical = new Set()
   for (const entry of entries) {
     const id = String(entry.id ?? '').toLowerCase()
+    const exact = `${entry.provider}/${id}`
+    if (!byKey.has(exact)) byKey.set(exact, entry)
     const norm = normalizeModelId(entry.id)
-    for (const key of [`${entry.provider}/${id}`, `${entry.provider}/${norm}`]) {
-      if (!byKey.has(key)) byKey.set(key, entry)
-    }
-    for (const key of [id, norm]) {
-      if (!key) continue
-      const list = byId.get(key)
-      if (!list?.some((candidate) => candidate.provider === entry.provider && candidate.id === id)) push(byId, key, entry)
+    if (!norm) continue
+    const key = `${entry.provider}/${norm}`
+    const bare = id.slice(id.lastIndexOf('/') + 1)
+    // An entry whose own id is the normalized id is the undated one.
+    const isCanonical = bare === norm
+    if (!byNorm.has(key) || (isCanonical && !canonical.has(key))) {
+      byNorm.set(key, entry)
+      if (isCanonical) canonical.add(key)
     }
   }
-  return { byKey, byId, version: GENERATED_AT }
+  return { byKey, byNorm }
 }
 
-export const DEFAULT_CATALOG = createPriceCatalog()
+const COST_FIELDS = { input: 'input', output: 'output', cacheRead: 'cache_read', cacheWrite: 'cache_write', reasoning: 'reasoning' }
 
-/** Find the price entry for a routed provider/model pair. Pure. */
-export function resolvePriceEntry(provider, model, catalog = DEFAULT_CATALOG) {
+function ratesFromModelsDev(cost) {
+  const rates = {}
+  for (const [field, source] of Object.entries(COST_FIELDS)) {
+    if (isRate(cost[source])) rates[field] = cost[source]
+  }
+  return rates
+}
+
+/**
+ * Normalize one models.dev model `cost` into the compact rate object the
+ * runtime catalog stores. Returns null when input/output are not both priced.
+ */
+export function compactModelCost(cost) {
+  if (!cost || typeof cost !== 'object') return null
+  const rates = ratesFromModelsDev(cost)
+  if (!isRate(rates.input) || !isRate(rates.output)) return null
+  const compact = { ...rates }
+  if (Array.isArray(cost.tiers)) {
+    const tiers = []
+    for (const tier of cost.tiers) {
+      const size = tier?.tier?.size
+      if (!isRate(size)) continue
+      const tierRates = ratesFromModelsDev(tier)
+      if (!isRate(tierRates.input) || !isRate(tierRates.output)) continue
+      tiers.push({ size, ...tierRates })
+    }
+    if (tiers.length) compact.tiers = tiers.sort((a, b) => a.size - b.size)
+  }
+  // models.dev also states a flat price for prompts over 200k tokens
+  // (`context_over_200k`); OpenCode turns it into a 200k tier and so do we.
+  const over = cost.context_over_200k
+  if (over && typeof over === 'object') {
+    const overRates = ratesFromModelsDev(over)
+    if (isRate(overRates.input) && isRate(overRates.output)) {
+      const tiers = compact.tiers ?? []
+      // A model may already list a 200k tier; one 200k tier is enough.
+      if (!tiers.some((tier) => tier.size === 200_000)) {
+        // Missing cache rates in the over-200k block count as 0 (as OpenCode
+        // does), so a cached request stays priced instead of going unpriced.
+        compact.tiers = [...tiers, { size: 200_000, cacheRead: 0, cacheWrite: 0, ...overRates }].sort((a, b) => a.size - b.size)
+      }
+    }
+  }
+  return compact
+}
+
+/**
+ * Flatten the compact models.dev catalog's `costs` blocks into the entry shape
+ * createPriceCatalog indexes. `providers` is the map compactModelsDevCatalog
+ * returns: { [providerId]: { costs?: { [modelId]: { input, output, ... } } } }.
+ */
+export function priceEntriesFromModelsDev(providers) {
+  const entries = []
+  for (const [provider, entry] of Object.entries(providers ?? {})) {
+    const costs = entry?.costs
+    if (!costs || typeof costs !== 'object') continue
+    for (const [id, rates] of Object.entries(costs)) {
+      if (!rates || typeof rates !== 'object') continue
+      if (!isRate(rates.input) || !isRate(rates.output)) continue
+      entries.push({ provider, id, ...rates })
+    }
+  }
+  return entries
+}
+
+/**
+ * Find the price entry for a provider/model pair. Pure. The provider is the
+ * models.dev provider id (the preset id); there is no cross-provider lookup.
+ */
+export function resolvePriceEntry(provider, model, catalog) {
+  if (!catalog?.byKey) return null
+  const providerId = String(provider ?? '').trim().toLowerCase()
+  if (!providerId) return null
   const id = String(model ?? '').trim().toLowerCase()
   const norm = normalizeModelId(model)
   if (!id && !norm) return null
-  const providerId = ROUTER_TO_MODELS_DEV[provider] ?? provider
-  const canonical = canonicalProviderFor(model)
-  const keys = [
-    providerId && `${providerId}/${id}`,
-    providerId && `${providerId}/${norm}`,
-    canonical && `${canonical}/${id}`,
-    canonical && `${canonical}/${norm}`
-  ].filter(Boolean)
-  for (const key of keys) {
-    const entry = catalog.byKey.get(key)
-    if (entry) return entry
-  }
-  const candidates = [...new Set([...(catalog.byId.get(id) ?? []), ...(catalog.byId.get(norm) ?? [])])]
-  if (!candidates.length) return null
-  if (canonical) {
-    const own = candidates.find((entry) => entry.provider === canonical)
-    if (own) return own
-  }
-  return candidates[0]
+  const exact = catalog.byKey.get(`${providerId}/${id}`)
+  if (exact) return exact
+  if (!norm) return null
+  return catalog.byNorm?.get(`${providerId}/${norm}`) ?? null
 }
 
 function ratesFor(entry, promptTokens) {
   let rates = entry
   for (const tier of entry.tiers ?? []) {
-    if (tier.size <= promptTokens && (!rates.size || tier.size > rates.size)) rates = tier
+    // OpenCode picks a tier only when the context is strictly above its size.
+    if (tier.size < promptTokens && (!rates.size || tier.size > rates.size)) rates = tier
   }
   return rates
 }
@@ -122,7 +173,7 @@ export function entryCostUsd(entry, tokens = {}) {
 }
 
 /** Cost a request against the catalog. Returns null when the model is unknown. */
-export function estimateCostUsd({ provider, model, ...tokens }, catalog = DEFAULT_CATALOG) {
+export function estimateCostUsd({ provider, model, ...tokens }, catalog) {
   const entry = resolvePriceEntry(provider, model, catalog)
   return entry ? entryCostUsd(entry, tokens) : null
 }
@@ -157,7 +208,7 @@ function costFromOverride(pricing, tokens) {
  * Quote one request. `pricing` is the provider's own pricing object and wins
  * over the catalog. Returns { usd, source: 'override' | 'catalog' | null }.
  */
-export function quoteCost({ pricing, provider, model, tokens = {} }, catalog = DEFAULT_CATALOG) {
+export function quoteCost({ pricing, provider, model, tokens = {} }, catalog) {
   // An explicit operator override keeps its historical input/output-only
   // behaviour, so we do not change what those users are charged.
   const override = costFromOverride(pricing, tokens)

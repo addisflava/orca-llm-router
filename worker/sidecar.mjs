@@ -69,69 +69,310 @@ const KEY_LIMIT_WINDOWS = [
 const DOWNSTREAM_FALLBACK_STATUSES = (s) => s >= 400 && s < 600
 
 // ---------------------------------------------------------------------------
-// Provider presets. Endpoints, protocols and default models are ported from
-// common gateway defaults and mapped to the sidecar's own protocol names when
-// a provider is created.
+// Provider presets. The preset list is the models.dev catalog itself: every
+// provider there is a preset, with `name`, `api` as the base URL and its
+// protocols from the SDK package it names (`npm`). This table only holds what
+// the catalog cannot give us: the web-chat transports (not models.dev
+// providers), fallback base URLs for providers whose catalog entry has no
+// `api`, usage scrapers (a path relative to the provider's base URL; the URL
+// itself still comes from models.dev) and request headers a provider expects.
 // ---------------------------------------------------------------------------
-export const PROVIDER_PRESETS = [
-  { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['gpt-4o'], websiteUrl: 'https://openai.com/' },
-  { id: 'anthropic', name: 'Anthropic', baseUrl: 'https://api.anthropic.com', capabilities: ['anthropic_messages'], defaultModels: ['claude-sonnet-4-20250514'], websiteUrl: 'https://www.anthropic.com/' },
-  { id: 'gemini', name: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com', capabilities: ['gemini_generate_content', 'gemini_interactions'], defaultModels: [], websiteUrl: 'https://gemini.google.com/' },
-  { id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: [], websiteUrl: 'https://openrouter.ai/', usage: { endpoint: 'https://openrouter.ai/api/v1/credits', auth: 'provider-api-key', mapping: { meters: [
+export const PRESET_OVERRIDES = [
+  { id: 'deepseek-web', name: 'DeepSeek Web', transport: 'deepseek-web', capabilities: ['openai_chat_completions'] },
+  { id: 'qwen-web', name: 'Qwen Web', transport: 'qwen-web', capabilities: ['openai_chat_completions'] },
+  // models.dev carries no `api` for these four; the fallback URL still works
+  // before the catalog has been fetched (or without one). Like a models.dev
+  // `api`, each is an SDK base that includes the version.
+  { id: 'openai', baseUrl: 'https://api.openai.com/v1' },
+  { id: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' },
+  { id: 'google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' },
+  { id: 'openrouter', headers: { 'HTTP-Referer': 'https://github.com/addisflava/orca-llm-router', 'X-Title': 'Orca LLM Router' }, usage: { path: '/credits', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', limit: '$.data.total_credits', used: '$.data.total_usage', unit: 'USD' }
   ] } } },
-  { id: 'nvidia', name: 'NVIDIA', baseUrl: 'https://integrate.api.nvidia.com/v1', capabilities: ['openai_chat_completions'], defaultModels: ['nvidia/nemotron-3-super-120b-a12b', 'nvidia/nemotron-3-ultra-550b-a55b'], websiteUrl: 'https://build.nvidia.com/models' },
-  { id: 'opencode-go', name: 'OpenCode Go', baseUrl: 'https://opencode.ai/zen/go/v1', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://opencode.ai/docs/go/', usage: { endpoint: 'https://opencode.ai/zen/go/v1/usage', auth: 'provider-api-key', mapping: { meters: [
+  // models.dev lists /inference/go/openai/v1; the usage meter still answers on
+  // the zen path, so it names its own base instead of following the catalog.
+  { id: 'opencode-go', usage: { base: 'https://opencode.ai/zen/go/v1', path: '/usage', auth: 'provider-api-key', mapping: { meters: [
     { id: 'opencode_go_5h', kind: 'quota', label: '5h limit', limit: 100, remaining: '100 - $.usage.rolling.percent', used: '$.usage.rolling.percent', unit: '%', window: '5h' },
     { id: 'opencode_go_weekly', kind: 'quota', label: 'Weekly limit', limit: 100, remaining: '100 - $.usage.weekly.percent', used: '$.usage.weekly.percent', unit: '%', window: 'weekly' },
     { id: 'opencode_go_monthly', kind: 'quota', label: 'Monthly limit', limit: 100, remaining: '100 - $.usage.monthly.percent', used: '$.usage.monthly.percent', unit: '%', window: 'monthly' }
   ] } } },
-  { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', capabilities: ['openai_chat_completions'], defaultModels: ['deepseek-chat'], websiteUrl: 'https://www.deepseek.com/', usage: { endpoint: 'https://api.deepseek.com/user/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'deepseek', usage: { path: '/user/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.balance_infos[0].total_balance', unit: '$.balance_infos[0].currency' }
   ] } } },
-  { id: 'xiaomi', name: 'Xiaomi MiMo', baseUrl: 'https://api.xiaomimimo.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'], websiteUrl: 'https://platform.xiaomimimo.com/' },
-  { id: 'xiaomi-token-plan-cn', name: 'Xiaomi Token Plan (China)', baseUrl: 'https://token-plan-cn.xiaomimimo.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'], websiteUrl: 'https://platform.xiaomimimo.com/' },
-  { id: 'xiaomi-token-plan-sgp', name: 'Xiaomi Token Plan (Singapore)', baseUrl: 'https://token-plan-sgp.xiaomimimo.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'], websiteUrl: 'https://platform.xiaomimimo.com/' },
-  { id: 'xiaomi-token-plan-ams', name: 'Xiaomi Token Plan (Europe)', baseUrl: 'https://token-plan-ams.xiaomimimo.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'], websiteUrl: 'https://platform.xiaomimimo.com/' },
-  { id: 'kimi-coding', name: 'Kimi Code - Coding Plan', baseUrl: 'https://api.kimi.com/coding/v1', capabilities: ['openai_chat_completions'], defaultModels: ['kimi-for-coding'], websiteUrl: 'https://www.kimi.com/code?aff=ccr' },
-  { id: 'zhipu-cn-coding', name: 'Zhipu AI (China) - Coding Plan', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-5.2', 'glm-5.1', 'glm-4.7', 'glm-4.5-air'], websiteUrl: 'https://www.bigmodel.cn/' },
-  { id: 'zhipu-cn-general', name: 'Zhipu AI (China) - General', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-4.5', 'glm-4.5-air'], websiteUrl: 'https://www.bigmodel.cn/' },
-  { id: 'zai-global-coding', name: 'Z.AI (Global) - Coding Plan', baseUrl: 'https://api.z.ai/api/coding/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-5.2', 'glm-5.1'], websiteUrl: 'https://z.ai/' },
-  { id: 'zai-global-general', name: 'Z.AI (Global) - General', baseUrl: 'https://api.z.ai/api/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-4.5', 'glm-4.5-air'], websiteUrl: 'https://z.ai/' },
-  { id: 'minimax-global', name: 'MiniMax (Global)', baseUrl: 'https://api.minimax.io/v1', capabilities: ['openai_chat_completions'], defaultModels: ['MiniMax-M3'], websiteUrl: 'https://platform.minimax.io/docs' },
-  { id: 'minimax-cn', name: 'MiniMax (China)', baseUrl: 'https://api.minimaxi.com/v1', capabilities: ['openai_chat_completions'], defaultModels: ['MiniMax-M3'], websiteUrl: 'https://platform.minimaxi.com/docs' },
-  { id: 'mistral', name: 'Mistral', baseUrl: 'https://api.mistral.ai/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://mistral.ai/', usage: { endpoint: 'https://api.mistral.ai/v1/billing/subscription', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'mistral', baseUrl: 'https://api.mistral.ai/v1', usage: { path: '/billing/subscription', auth: 'provider-api-key', mapping: { meters: [
     { id: 'credit_balance', kind: 'balance', label: 'Credit balance', remaining: '$.credit_balance', unit: 'EUR' },
     { id: 'monthly_budget', kind: 'quota', label: 'Monthly budget', limit: '$.monthly_budget', unit: 'EUR', window: 'monthly' }
   ] } } },
-  { id: 'moonshot', name: 'Kimi API (China)', baseUrl: 'https://api.moonshot.cn/v1', capabilities: ['openai_chat_completions'], defaultModels: ['kimi-k2.7-code'], websiteUrl: 'https://platform.kimi.com/', usage: { endpoint: 'https://api.moonshot.cn/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'moonshotai-cn', usage: { path: '/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.available_balance', unit: 'CNY' }
   ] } } },
-  { id: 'moonshot-global', name: 'Kimi API (Global)', baseUrl: 'https://api.moonshot.ai/v1', capabilities: ['openai_chat_completions'], defaultModels: ['kimi-k2.7-code'], websiteUrl: 'https://platform.kimi.ai/', usage: { endpoint: 'https://api.moonshot.ai/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'moonshotai', usage: { path: '/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.available_balance', unit: 'CNY' }
   ] } } },
-  { id: 'bailian', name: 'Alibaba Bailian', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://bailian.console.aliyun.com/' },
-  { id: 'siliconflow', name: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://siliconflow.cn/', usage: { endpoint: 'https://api.siliconflow.cn/v1/user/info', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'siliconflow-cn', usage: { path: '/user/info', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.totalBalance', unit: 'CNY' }
-  ] } } },
-  { id: 'qiniu-ai', name: '七牛云 AI', baseUrl: 'https://api.qnaigc.com', capabilities: ['openai_chat_completions', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://s.qiniu.com/AVjMVf' },
-  { id: 'fenno', name: 'Fenno.ai', baseUrl: 'https://api.fenno.ai', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://api.fenno.ai/' },
-  { id: 'infistar-ai', name: '无限星河', baseUrl: 'https://infistar.ai/v1', capabilities: ['openai_chat_completions'], defaultModels: ['gpt-4o'], websiteUrl: 'https://www.infistar.cc/' },
-  { id: 'runapi', name: 'RunAPI', baseUrl: 'https://runapi.co/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: [], websiteUrl: 'https://runapi.co/' },
-  { id: 'oceantoken', name: 'OceanToken', baseUrl: 'https://api.oceantoken.ai/v1', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://oceantoken.ai/', usage: { endpoint: 'https://api.oceantoken.ai/oceantoken/billing/summary', method: 'POST', auth: 'provider-api-key', mapping: { meters: [
+  ] } } }
+]
+
+// The capability name for a protocol.
+const PROTOCOL_CAPABILITY = Object.freeze({
+  openai: 'openai_chat_completions',
+  responses: 'openai_responses',
+  anthropic: 'anthropic_messages',
+  gemini: 'gemini_generate_content'
+})
+
+// The protocol a models.dev provider speaks, from the SDK package it names
+// (OpenCode picks its client package the same way). An unrecognised package is
+// null so a per-model api never invents a protocol.
+export function protocolFromNpm(npm) {
+  const value = String(npm ?? '')
+  if (value.includes('anthropic')) return 'anthropic'
+  if (value.includes('google')) return 'gemini'
+  if (value.includes('openai')) return 'openai'
+  return null
+}
+
+export function capabilitiesFromNpm(npm) {
+  const protocol = protocolFromNpm(npm)
+  if (protocol === 'anthropic') return [PROTOCOL_CAPABILITY.anthropic]
+  if (protocol === 'gemini') return [PROTOCOL_CAPABILITY.gemini]
+  // @ai-sdk/openai is the one SDK that also speaks the Responses API.
+  if (String(npm ?? '') === '@ai-sdk/openai') return [PROTOCOL_CAPABILITY.openai, PROTOCOL_CAPABILITY.responses]
+  return [PROTOCOL_CAPABILITY.openai]
+}
+
+const PRESET_OVERRIDE_BY_ID = new Map(PRESET_OVERRIDES.map((preset) => [preset.id, preset]))
+
+function presetOverride(presetId) {
+  return PRESET_OVERRIDE_BY_ID.get(presetId) ?? null
+}
+
+// A usage scraper runs against the provider's own base URL: the override names
+// only the path, so a base URL models.dev moves is followed rather than copied
+// into a second table.
+function usageConnector(preset, baseUrl) {
+  const usage = preset?.usage
+  if (!usage) return null
+  const base = String(usage.base ?? baseUrl ?? '').replace(/\/+$/, '')
+  if (!base) return null
+  const path = String(usage.path ?? '')
+  return {
+    id: preset.id,
+    type: 'http-json',
+    endpoint: `${base}${path.startsWith('/') ? path : `/${path}`}`,
+    ...(usage.method ? { method: usage.method } : {}),
+    auth: usage.auth,
+    mapping: usage.mapping
+  }
+}
+
+function usageFetchFor(preset, baseUrl) {
+  const connector = usageConnector(preset, baseUrl)
+  return connector ? { enabled: true, connectors: [connector] } : undefined
+}
+
+// A preset as the router uses it: the catalog row for the models.dev provider
+// merged with our local overrides. `catalog` is the compact catalog map.
+export function presetFor(presetId, catalog) {
+  const entry = catalog?.[presetId]
+  const override = presetOverride(presetId)
+  if (!entry && !override) return null
+  // Protocols come from the catalog: the provider's SDK package plus each
+  // model that names its own API's protocol (opencode-go's Anthropic models).
+  let capabilities = override?.capabilities ?? []
+  if (entry) {
+    const caps = new Set(capabilitiesFromNpm(entry.npm))
+    for (const info of Object.values(entry.modelApis ?? {})) {
+      const capability = PROTOCOL_CAPABILITY[info?.protocol]
+      if (capability) caps.add(capability)
+    }
+    capabilities = [...caps]
+  }
+  return {
+    id: presetId,
+    name: override?.name ?? entry?.name ?? presetId,
+    baseUrl: override?.baseUrl ?? entry?.api ?? '',
+    capabilities,
+    // Web-chat presets have no models.dev row: their list is the web-chat catalog.
+    defaultModels: override?.transport ? webchatCatalog(override).map((model) => model.id) : [],
+    ...(override?.usage ? { usage: override.usage } : {}),
+    ...(override?.transport ? { transport: override.transport } : {})
+  }
+}
+
+// Every preset: all models.dev providers plus the local-only ones (the web-chat
+// transports). Sorted by name so the picker reads predictably.
+export function allPresets(catalog) {
+  const ids = new Set([...Object.keys(catalog ?? {}), ...PRESET_OVERRIDES.map((preset) => preset.id)])
+  return [...ids]
+    .map((id) => presetFor(id, catalog))
+    .filter(Boolean)
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
+export const PROVIDER_TYPES = Object.freeze(['preset', 'custom', 'webchat'])
+
+// Third-party relay gateways that models.dev does not list. They are not
+// presets: there is no models.dev id, the URL belongs to the user, and no
+// price comes from the catalog. This table only prefills the Custom provider
+// form, and the OmniRoute import builds custom providers from it.
+export const CUSTOM_PROVIDER_TEMPLATES = Object.freeze([
+  { id: 'fenno', name: 'Fenno.ai', baseUrl: 'https://api.fenno.ai', protocols: ['openai', 'responses', 'anthropic'], defaultModels: [] },
+  { id: 'infistar-ai', name: '无限星河', baseUrl: 'https://infistar.ai/v1', protocols: ['openai'], defaultModels: ['gpt-4o'] },
+  { id: 'runapi', name: 'RunAPI', baseUrl: 'https://runapi.co/v1', protocols: ['openai', 'responses'], defaultModels: [] },
+  { id: 'oceantoken', name: 'OceanToken', baseUrl: 'https://api.oceantoken.ai/v1', protocols: ['openai', 'responses', 'anthropic'], defaultModels: [], usage: { endpoint: 'https://api.oceantoken.ai/oceantoken/billing/summary', method: 'POST', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.available', unit: '$.currency' }
   ] } } },
-  { id: 'teamorouter', name: 'TeamoRouter', baseUrl: 'https://api.teamorouter.com', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://teamorouter.com/' },
-  { id: 'unity2', name: 'Unity2.Ai', baseUrl: 'https://unity2.ai/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://unity2.ai/' },
-  { id: 'code0', name: 'code0.ai', baseUrl: 'https://console.code0.ai', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://code0.ai/' },
-  { id: 'claudeapi', name: 'claudeapi', baseUrl: 'https://gw.claudeapi.com', capabilities: ['anthropic_messages'], defaultModels: [], websiteUrl: 'https://console.claudeapi.com/' },
-  { id: 'y-api', name: 'Y-API', baseUrl: 'https://api.y-api.bestvirtualgoods.com/v1', capabilities: ['openai_chat_completions', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://y-api.bestvirtualgoods.com/' },
-  // Native web-chat transports. These drive the free web subscriptions directly
-  // (no HTTP gateway to reach); the router supplies the auth credential via a
-  // `secrets:own` secret. baseUrl is unused and kept empty.
-  { id: 'deepseek-web', name: 'DeepSeek Web', baseUrl: '', transport: 'deepseek-web', capabilities: ['openai_chat_completions'], defaultModels: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-reasoner-search', 'deepseek-v4-pro'], websiteUrl: 'https://chat.deepseek.com/' },
-  { id: 'qwen-web', name: 'Qwen Web', baseUrl: '', transport: 'qwen-web', capabilities: ['openai_chat_completions'], defaultModels: ['qwen3-max', 'qwen3-max-thinking', 'qwen3-plus', 'qwen3-plus-thinking'], websiteUrl: 'https://chat.qwen.ai/' }
-]
+  { id: 'unity2', name: 'Unity2.Ai', baseUrl: 'https://unity2.ai/v1', protocols: ['openai'], defaultModels: [] },
+  { id: 'code0', name: 'code0.ai', baseUrl: 'https://console.code0.ai', protocols: ['openai', 'responses', 'anthropic'], defaultModels: [] },
+  { id: 'claudeapi', name: 'claudeapi', baseUrl: 'https://gw.claudeapi.com', protocols: ['anthropic'], defaultModels: [] },
+  { id: 'y-api', name: 'Y-API', baseUrl: 'https://api.y-api.bestvirtualgoods.com/v1', protocols: ['openai', 'anthropic'], defaultModels: [] }
+])
+
+// Preset ids from before presets were named after models.dev providers.
+// Imported OmniRoute connections still carry them; map to the current preset
+// and rewrite `<old id>/<model>` references.
+export const LEGACY_PRESET_IDS = Object.freeze({
+  gemini: 'google',
+  'kimi-coding': 'kimi-code-plan-cn',
+  'zhipu-cn-coding': 'zhipuai-coding-plan',
+  'zhipu-cn-general': 'zhipuai',
+  'zai-global-coding': 'zai-coding-plan',
+  'zai-global-general': 'zai',
+  'minimax-global': 'minimax',
+  moonshot: 'moonshotai-cn',
+  'moonshot-global': 'moonshotai',
+  bailian: 'alibaba-cn',
+  siliconflow: 'siliconflow-cn'
+})
+
+// Rewrite `<old preset id>/<model>` targets in imported aliases and combos.
+function remapLegacyPresetRef(value) {
+  if (typeof value !== 'string') return value
+  const slash = value.indexOf('/')
+  if (slash < 1) return value
+  const mapped = LEGACY_PRESET_IDS[value.slice(0, slash)]
+  return mapped ? `${mapped}${value.slice(slash)}` : value
+}
+
+// models.dev renamed these API hosts, so a provider still configured with the
+// old URL would never match the catalog. The alias only redirects lookups;
+// modelWindows entries stay keyed by the URL the provider is configured with.
+export const MODELS_DEV_URL_ALIASES = Object.freeze({
+  'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1': 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
+  'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1': 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1'
+})
+
+function catalogEntryForPreset(preset, catalog) {
+  if (!preset?.id) return null
+  const entry = catalog?.[preset.id]
+  return entry && typeof entry === 'object' ? entry : null
+}
+
+// The preset's runtime base URL: models.dev's current `api` for the same
+// provider id, else the local URL the preset ships with.
+export function resolvePresetBaseUrl(preset, catalog) {
+  const api = catalogEntryForPreset(preset, catalog)?.api
+  return normalizeBaseUrlInput(api || preset?.baseUrl || '')
+}
+
+// Preset endpoints from the catalog. OpenCode lets a model's own API override
+// the provider-level one (`model.provider?.api ?? provider.api`); models.dev
+// uses that for e.g. opencode-go, whose Anthropic models live under
+// .../go/anthropic/v1. Group those per-model APIs by protocol so
+// `endpointFor(provider, protocol)` picks the right base URL.
+export function resolvePresetEndpoints(preset, catalog) {
+  const resolved = resolvePresetBaseUrl(preset, catalog)
+  if (!resolved) return []
+  const protocols = [...new Set((preset?.capabilities ?? []).map(mapLegacyProtocol))]
+  const byProtocol = new Map()
+  for (const info of Object.values(catalogEntryForPreset(preset, catalog)?.modelApis ?? {})) {
+    if (!info?.api || !info?.protocol || !protocols.includes(info.protocol)) continue
+    if (!byProtocol.has(info.protocol)) byProtocol.set(info.protocol, info.api)
+  }
+  const endpoints = []
+  const plain = protocols.filter((protocol) => !byProtocol.has(protocol))
+  if (plain.length) endpoints.push({ baseUrl: resolved, protocols: plain })
+  for (const [protocol, api] of byProtocol) endpoints.push({ baseUrl: api, protocols: [protocol] })
+  return endpoints
+}
+
+// A base URL is usable only when it is a real address: models.dev writes
+// `${VAR}` placeholders for providers that need an account-specific host
+// (Azure, Databricks, Cloudflare, ...), which would fail every request.
+function usableBaseUrl(value) {
+  const text = String(value ?? '')
+  if (!text || text.includes('${')) return false
+  try {
+    const url = new URL(text)
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+// The panel offers only presets that resolve to a usable endpoint. models.dev
+// omits `api` for some providers (groq, xai, ...) and uses placeholders for
+// others; adding one of those would create a provider with no URL to call.
+export function presetRoutable(preset, catalog) {
+  const endpoints = resolvePresetEndpoints(preset, catalog)
+  return endpoints.length > 0 && endpoints.every((endpoint) => usableBaseUrl(endpoint.baseUrl))
+}
+
+// Suggested models follow the catalog: curated ids that still exist are kept;
+// when every curated id has left the catalog, the catalog's current models are
+// suggested instead. A preset with no curated list stays on its empty list.
+export function resolvePresetDefaultModels(preset, catalog) {
+  const local = preset?.defaultModels ?? []
+  const known = catalogEntryForPreset(preset, catalog)?.models
+  if (!Array.isArray(known) || !known.length) return local
+  // Without a curated list the catalog's own models are the suggestion (as
+  // OpenCode lists a provider's catalog models directly).
+  if (!local.length) return [...known]
+  const ids = new Set(known.map((id) => String(id).toLowerCase()))
+  const kept = local.filter((id) => ids.has(String(id).toLowerCase()))
+  return kept.length ? kept : [...known]
+}
+
+// A preset as the panel should see it: baseUrl and defaultModels resolved
+// against the synced catalog, everything else from the local preset.
+export function resolvedPreset(preset, catalog) {
+  return {
+    ...preset,
+    baseUrl: resolvePresetBaseUrl(preset, catalog),
+    defaultModels: resolvePresetDefaultModels(preset, catalog)
+  }
+}
+
+// Fill in the base URL of preset-backed providers. The config file does not
+// store a preset's URL (models.dev can move it), so every consumer gets it
+// here. Always resolves against the catalog given: a moved model.dev URL
+// replaces the previous one.
+export function applyPresetUrls(config, catalog) {
+  const next = structuredClone(config)
+  for (const provider of next.providers ?? []) {
+    if (provider?.type !== 'preset' || !provider.preset) continue
+    const preset = presetFor(provider.preset, catalog)
+    if (!preset) continue
+    const endpoints = resolvePresetEndpoints(preset, catalog)
+    if (!endpoints.length) continue
+    provider.baseUrl = endpoints[0].baseUrl
+    provider.endpoints = endpoints
+  }
+  return next
+}
+
+// What the config file keeps: preset providers carry the preset id only.
+export function stripPresetUrls(config) {
+  const next = structuredClone(config)
+  for (const provider of next.providers ?? []) {
+    if (provider?.type !== 'preset' || !provider.preset) continue
+    provider.baseUrl = ''
+    provider.endpoints = []
+  }
+  return next
+}
 
 function mapLegacyProtocol(proto) {
   if (!proto) return 'openai'
@@ -143,38 +384,36 @@ function mapLegacyProtocol(proto) {
   return proto
 }
 
-export function providerFromPreset(presetId, { name, apiKeySecretKey } = {}) {
-  const preset = PROVIDER_PRESETS.find((p) => p.id === presetId)
+export function providerFromPreset(presetId, { name, apiKeySecretKey, catalog } = {}) {
+  const preset = presetFor(presetId, catalog)
   if (!preset) return null
   const protocols = [...new Set((preset.capabilities ?? []).map(mapLegacyProtocol))]
-  const endpoints = [{ baseUrl: preset.baseUrl, protocols }]
   const keys = apiKeySecretKey ? [{ id: 'key-1', secretKey: apiKeySecretKey, enabled: true, priority: 0, weight: 1 }] : []
   return {
-    name: name || preset.id,
+    // The name is slugged on save anyway; return the same value so a caller
+    // that keys on it (add-preset → add-key) names the stored provider.
+    name: slug(name || preset.id),
     displayName: preset.name,
-    baseUrl: preset.baseUrl,
-    endpoints,
+    // A preset provider is referenced by its preset id; the base URL comes from
+    // models.dev (or the preset's local fallback) at runtime and is not stored.
+    type: preset.transport ? 'webchat' : 'preset',
+    ...(preset.transport ? { transport: preset.transport } : { preset: preset.id }),
     protocols: protocols.length ? protocols : ['openai'],
-    models: (preset.defaultModels ?? []).map((id) => ({ id })),
+    models: resolvePresetDefaultModels(preset, catalog).map((id) => ({ id })),
     keys,
-    transport: preset.transport,
-    usageFetch: preset.usage
-      ? { enabled: true, connectors: [{ id: preset.id, type: 'http-json', ...preset.usage }] }
-      : undefined
+    usageFetch: usageFetchFor(preset, preset.baseUrl)
   }
 }
 
-// Older provider entries predate usage scrapers in the preset catalog. Match
-// those by base URL so existing installs get per-key quota without forcing the
-// user to delete and re-add the provider. Never match on display name: a
-// custom proxy could share a preset's label and must not receive its key.
+// A preset provider's usage source comes from its preset override (provider id
+// only, like OpenCode's provider-id credential lookup — never guessed from a
+// base URL: a custom proxy could share a preset's URL or label and must not
+// receive its key).
 export function resolveUsageFetch(provider) {
   if (provider?.usageFetch) return provider.usageFetch
-  const baseUrl = String(provider?.baseUrl ?? provider?.endpoints?.[0]?.baseUrl ?? '').replace(/\/+$/, '')
-  if (!baseUrl) return undefined
-  const preset = PROVIDER_PRESETS.find((item) => item.usage && String(item.baseUrl ?? '').replace(/\/+$/, '') === baseUrl)
+  const preset = provider?.preset ? presetOverride(provider.preset) : null
   if (!preset) return undefined
-  return { enabled: true, connectors: [{ id: preset.id, type: 'http-json', ...preset.usage }] }
+  return usageFetchFor(preset, provider?.baseUrl ?? provider?.endpoints?.[0]?.baseUrl)
 }
 
 // ---------------------------------------------------------------------------
@@ -577,6 +816,18 @@ export function normalizeProvider(provider) {
     ? storedEndpoints.map((endpoint) => ({ ...endpoint, baseUrl: normalizeBaseUrlInput(endpoint.baseUrl) }))
     : null
   const protocols = provider.protocols ?? provider.capabilities ?? []
+  // Providers are one of three kinds: `preset` (referenced by preset id, base
+  // URL resolved from models.dev), `custom` (owns its URL) or `webchat` (native
+  // web subscription). Configs written before the type field existed already
+  // carry a base URL, so they are custom providers; a web-chat transport keeps
+  // its own kind.
+  const declaredType = PROVIDER_TYPES.includes(provider.type) ? provider.type : null
+  let type = declaredType ?? (provider.transport ? 'webchat' : 'custom')
+  // A preset id that is no longer in the catalog (a removed preset) is kept:
+  // applyPresetUrls skips it and validateConfig names it, instead of silently
+  // degrading it to a URL-less custom provider.
+  const preset = type === 'preset' && typeof provider.preset === 'string' && provider.preset ? provider.preset : null
+  if (type === 'preset' && !preset) type = 'custom'
   const keys = (provider.keys ?? []).map((key, index) => ({
     id: key.id ?? `key-${index + 1}`,
     secretKey: key.secretKey,
@@ -589,6 +840,8 @@ export function normalizeProvider(provider) {
   const normalized = {
     name: slug(provider.name),
     displayName: provider.displayName ?? provider.name,
+    type,
+    ...(type === 'preset' ? { preset } : {}),
     baseUrl,
     endpoints: endpoints ?? (baseUrl ? [{ baseUrl, protocols: protocols.map(mapLegacyProtocol) }] : []),
     protocols: protocols.map(mapLegacyProtocol),
@@ -605,7 +858,7 @@ export function normalizeProvider(provider) {
     supportsCustomToolGrammar: provider.supportsCustomToolGrammar === true,
     // Web-chat native transports (deepseek-web | qwen-web) bypass the HTTP
     // endpoint and drive the web subscription directly. Absent for HTTP providers.
-    transport: provider.transport
+    transport: type === 'webchat' ? provider.transport : undefined
   }
   return normalized
 }
@@ -982,6 +1235,9 @@ export const convertLegacyConfig = convertClaudeCodeRouterConfig
 export function convertOmniRouteConfig(omni, options = {}) {
   const secrets = []
   const encryptionKey = options.encryptionKey ?? process.env.STORAGE_ENCRYPTION_KEY
+  // Presets come from the catalog when the caller has it (all models.dev
+  // providers); without one only the local overrides exist.
+  const presets = allPresets(options.catalog)
 
   const rawConnections = omni?.providerConnections ?? omni?.provider_connections ?? []
   const rawNodes = omni?.providerNodes ?? omni?.provider_nodes ?? []
@@ -1018,40 +1274,70 @@ export function convertOmniRouteConfig(omni, options = {}) {
   for (const conn of rawConnections) {
     const rawProvider = conn.provider || 'custom'
     const providerSlug = slug(rawProvider)
-    let provider = providerMap.get(providerSlug)
+    // `gemini`, `bailian`, ... were preset ids before presets took models.dev
+    // ids; imported connections still name them.
+    const presetSlug = LEGACY_PRESET_IDS[providerSlug] ?? providerSlug
+    let provider = providerMap.get(providerSlug) ?? providerMap.get(presetSlug)
 
     if (!provider) {
-      const preset = PROVIDER_PRESETS.find(
-        (p) => p.id === providerSlug || slug(p.name) === providerSlug
+      const preset = presets.find(
+        (p) => p.id === presetSlug || slug(p.name) === providerSlug
       )
       if (preset) {
-        const protocols = [...new Set((preset.capabilities ?? []).map(mapLegacyProtocol))]
+        // Imported providers are custom (no models.dev re-hydration later), so
+        // resolve the endpoints now – including a preset's own per-protocol
+        // base URLs (opencode-go's Anthropic host).
+        const endpoints = resolvePresetEndpoints(preset, options.catalog)
+        const protocols = [...new Set(endpoints.flatMap((endpoint) => endpoint.protocols))]
         provider = {
           name: preset.id,
           displayName: preset.name,
-          baseUrl: preset.baseUrl,
-          endpoints: [{ baseUrl: preset.baseUrl, protocols }],
+          baseUrl: endpoints[0]?.baseUrl ?? preset.baseUrl,
+          endpoints,
           protocols,
-          models: (preset.defaultModels ?? []).map((id) => ({ id })),
+          models: resolvePresetDefaultModels(preset, options.catalog).map((id) => ({ id })),
           keys: [],
           enabled: true
         }
         providers.push(provider)
         providerMap.set(slug(preset.id), provider)
         providerMap.set(slug(preset.name), provider)
+        providerMap.set(providerSlug, provider)
       } else {
-        provider = {
-          name: providerSlug,
-          displayName: conn.displayName || conn.display_name || conn.name || rawProvider,
-          baseUrl: '',
-          endpoints: [],
-          protocols: ['openai'],
-          models: [],
-          keys: [],
-          enabled: true
+        // Gateways models.dev does not list: build the custom provider from
+        // the template so the old OmniRoute connection keeps a base URL.
+        const template = CUSTOM_PROVIDER_TEMPLATES.find(
+          (item) => item.id === presetSlug || slug(item.name) === providerSlug
+        )
+        if (template) {
+          provider = {
+            name: slug(template.id),
+            displayName: template.name,
+            baseUrl: template.baseUrl,
+            endpoints: [{ baseUrl: template.baseUrl, protocols: template.protocols }],
+            protocols: template.protocols,
+            models: (template.defaultModels ?? []).map((id) => ({ id })),
+            keys: [],
+            enabled: true,
+            ...(template.usage
+              ? { usageFetch: { enabled: true, connectors: [{ id: template.id, type: 'http-json', ...template.usage }] } }
+              : {})
+          }
+        } else {
+          provider = {
+            name: providerSlug,
+            displayName: conn.displayName || conn.display_name || conn.name || rawProvider,
+            baseUrl: '',
+            endpoints: [],
+            protocols: ['openai'],
+            models: [],
+            keys: [],
+            enabled: true
+          }
         }
         providers.push(provider)
         providerMap.set(providerSlug, provider)
+        providerMap.set(slug(provider.name), provider)
       }
     }
 
@@ -1115,6 +1401,7 @@ export function convertOmniRouteConfig(omni, options = {}) {
       } catch {
         aliases[alias] = target
       }
+      aliases[alias] = remapLegacyPresetRef(aliases[alias])
     }
   }
 
@@ -1129,7 +1416,7 @@ export function convertOmniRouteConfig(omni, options = {}) {
     }
     const comboName = combo.name || comboData?.name || `combo-${index + 1}`
     const steps = comboData?.steps || comboData?.models || []
-    const models = steps.map((s) => typeof s === 'string' ? s : s?.model).filter(Boolean)
+    const models = steps.map((s) => typeof s === 'string' ? s : s?.model).filter(Boolean).map(remapLegacyPresetRef)
     if (models.length) {
       const primaryModel = models[0]
       const fallbackModels = models.slice(1)
@@ -1366,7 +1653,7 @@ export function readSqliteConfig(sqlitePath, options = {}) {
         modelAliases,
         customModels
       }
-      return { type: 'omniroute', ...convertOmniRouteConfig(raw, { encryptionKey }) }
+      return { type: 'omniroute', ...convertOmniRouteConfig(raw, { encryptionKey, catalog: options.catalog }) }
     }
 
     throw new Error(`Unrecognized SQLite database format. Tables found: ${tables.join(', ')}`)
@@ -1526,6 +1813,15 @@ export function joinUpstreamUrl(baseUrl, pathname) {
   const pathStartsV1 = pathname.toLowerCase().startsWith('/v1')
   const bare = withV1 && pathStartsV1 ? base.slice(0, -3) : base
   return `${bare}${pathname}`
+}
+
+// A models.dev `api` is the base URL an SDK appends its endpoint path to: the
+// version is part of that base (`/v1`, `/v1beta`, `/api/paas/v4`, ...) and the
+// endpoint path is version-less (`/chat/completions`, `/messages`,
+// `/models/...`). Agent-facing paths carry the version, so a preset drops it
+// before joining; a custom provider keeps its own URL's conventions.
+export function presetPath(pathname) {
+  return String(pathname ?? '').replace(/^\/v[0-9]+(?:[a-z]+[0-9]*)?(?=\/|$|\?)/i, '')
 }
 
 export function contentText(content) {
@@ -3082,7 +3378,7 @@ export function deriveAffinityKey(headers = {}, body = null) {
   return `prompt:${createHash('sha256').update(stableStringify(prompt)).digest('hex')}`
 }
 
-export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = null, onLog, now = Date.now, solvePOW = solvePOWFn, initialState = null, persistState = null }) {
+export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = null, onLog, now = Date.now, solvePOW = solvePOWFn, initialState = null, persistState = null, getPriceCatalog = () => null }) {
   const baseFetch = fetchImpl ?? globalThis.fetch
   const proxyFetch = createProxyFetch({ getSecret, baseFetch })
   // Routes opt in to a VPN server by id. Every upstream call made while that
@@ -3686,7 +3982,9 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
   }
 
   const buildHeaders = (provider, key, incoming, protocol, extraHeaders = {}) => {
-    const headers = { ...extraHeaders }
+    // A preset may name headers the provider expects (OpenRouter's app title).
+    const presetHeaders = provider?.preset ? presetOverride(provider.preset)?.headers : null
+    const headers = { ...extraHeaders, ...(presetHeaders ?? {}) }
     // Provider auth is explicit: never forward the caller's gateway credentials
     // to an upstream provider. Opt in per key with `forwardClientAuth` only for
     // providers that intentionally trust the client's own credential.
@@ -3924,15 +4222,16 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     return acc
   }
 
-  // Explicit provider pricing wins; otherwise price the resolved target model
-  // from the bundled models.dev catalog. Return the source so logs can show
-  // which requests were actually priced.
+  // Explicit provider pricing wins. Otherwise only preset providers are priced
+  // from the runtime models.dev catalog (a preset id is a models.dev provider
+  // id); custom providers keep their own pricing or stay unpriced. Return the
+  // source so logs can show which requests were actually priced.
   const computeCost = (pricing, tokens, provider, model) => quoteCost({
     pricing,
-    provider: provider?.name ?? provider,
+    provider: provider?.preset ?? null,
     model,
     tokens
-  })
+  }, getPriceCatalog())
 
   const clientLimitError = (state, limits, timestamp, imageCount = 0) => {
     const requests = (windowMs) => rateWindowCount(state.requests, windowMs, timestamp)
@@ -4120,6 +4419,9 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     if (responseProtocol === 'gemini' && chat) targetPath = geminiPath(target.model, geminiStreamUpstream)
     else if (responseProtocol !== clientProtocol && chat) targetPath = canonicalPath(responseProtocol, path)
     else if (responseProtocol !== clientProtocol && !chat) targetPath = path
+    // A preset's base URL is the models.dev SDK base: the endpoint path is
+    // version-less there (and catalog bases include /v4, /v3, /v1beta, ...).
+    if (provider?.type === 'preset') targetPath = presetPath(targetPath)
     const url = joinUpstreamUrl(baseUrl, targetPath)
     let upstreamBody = body ? structuredClone(body) : null
     // Codex sends apply_patch/code-mode as grammar-constrained custom tools.
@@ -5364,6 +5666,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
         providers: config.providers.map((p) => ({
           name: p.name,
           displayName: p.displayName,
+          type: p.type,
           baseUrl: p.baseUrl,
           protocols: p.protocols ?? [],
           models: (p.models ?? []).map((m) => m.id),
@@ -5699,53 +6002,24 @@ export async function fetchProviderUsage(provider, { getSecret, fetchImpl, secre
 }
 
 // Optional usage discovery: when a provider has no configured connector, try a
-// short list of well-known balance endpoints with the provider key. Only an
-// exact response-shape match is accepted, so an unrelated JSON body never turns
-// into a fabricated quota. Runs only on an explicit panel click.
+// short list of well-known balance paths on the provider's own base URL with
+// its key — never another vendor's host. The paths and meters are the preset
+// overrides' (one definition, not a second copy); two more shapes are not
+// presets. Only an exact response-shape match is accepted, so an unrelated
+// JSON body never turns into a fabricated quota. Runs only on an explicit
+// panel click.
+const probeDetect = (meters) => (payload) => meters
+  .flatMap((meter) => [meter.limit, meter.used, meter.remaining])
+  .filter((expression) => typeof expression === 'string' && expression.trim().startsWith('$'))
+  .some((expression) => evalMeterExpression(expression, payload) != null)
+
 const USAGE_PROBE_SPECS = [
-  {
-    id: 'openrouter',
-    path: '/credits',
-    detect: (payload) => typeof payload?.data?.total_credits === 'number' || typeof payload?.data?.total_usage === 'number',
-    meters: [{ id: 'balance', kind: 'balance', label: 'Balance', limit: '$.data.total_credits', used: '$.data.total_usage', unit: 'USD' }]
-  },
-  {
-    id: 'deepseek',
-    path: '/user/balance',
-    detect: (payload) => Array.isArray(payload?.balance_infos) && payload.balance_infos.some((entry) => entry && entry.total_balance != null),
-    meters: [{ id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.balance_infos[0].total_balance', unit: '$.balance_infos[0].currency' }]
-  },
-  {
-    id: 'opencode',
-    path: '/usage',
-    detect: (payload) => typeof payload?.usage?.rolling?.percent === 'number',
-    meters: [
-      { id: 'rolling_5h', kind: 'quota', label: '5h limit', limit: 100, used: '$.usage.rolling.percent', remaining: '100 - $.usage.rolling.percent', unit: '%', window: '5h' },
-      { id: 'rolling_weekly', kind: 'quota', label: 'Weekly limit', limit: 100, used: '$.usage.weekly.percent', remaining: '100 - $.usage.weekly.percent', unit: '%', window: 'weekly' },
-      { id: 'rolling_monthly', kind: 'quota', label: 'Monthly limit', limit: 100, used: '$.usage.monthly.percent', remaining: '100 - $.usage.monthly.percent', unit: '%', window: 'monthly' }
-    ]
-  },
-  {
-    id: 'moonshot',
-    path: '/users/me/balance',
-    detect: (payload) => typeof payload?.data?.available_balance === 'number',
-    meters: [{ id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.available_balance', unit: 'CNY' }]
-  },
-  {
-    id: 'siliconflow',
-    path: '/user/info',
-    detect: (payload) => typeof payload?.data?.totalBalance === 'number',
-    meters: [{ id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.totalBalance', unit: 'CNY' }]
-  },
-  {
-    id: 'mistral',
-    path: '/billing/subscription',
-    detect: (payload) => typeof payload?.credit_balance === 'number' || typeof payload?.monthly_budget === 'number',
-    meters: [
-      { id: 'credit_balance', kind: 'balance', label: 'Credit balance', remaining: '$.credit_balance', unit: 'EUR' },
-      { id: 'monthly_budget', kind: 'quota', label: 'Monthly budget', limit: '$.monthly_budget', unit: 'EUR', window: 'monthly' }
-    ]
-  },
+  ...PRESET_OVERRIDES.filter((preset) => preset.usage?.path).map((preset) => ({
+    id: preset.id,
+    path: preset.usage.path,
+    meters: preset.usage.mapping.meters,
+    detect: probeDetect(preset.usage.mapping.meters)
+  })),
   {
     id: 'openai-billing',
     path: '/dashboard/billing/credit_grants',

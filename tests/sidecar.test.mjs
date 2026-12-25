@@ -25,6 +25,8 @@ mkdirSync(process.env.TMPDIR, { recursive: true })
 const {
   applyCodexGlobal,
   buildCodexManagedConfig,
+  compactModelsDevCatalog,
+  unpackModelsDevCatalog,
   registerPanel,
   injectCodexProvider,
   modelsDevCandidates,
@@ -38,8 +40,14 @@ const {
 } = await import('../worker/main.mjs')
 import {
   DEFAULT_CONFIG,
-  PROVIDER_PRESETS,
+  MODELS_DEV_URL_ALIASES,
+  PRESET_OVERRIDES,
+  CUSTOM_PROVIDER_TEMPLATES,
+  allPresets,
+  presetFor,
+  capabilitiesFromNpm,
   anthropicToOpenAI,
+  applyPresetUrls,
   buildAgentLaunchEnv,
   buildOpenCodeConfig,
   buildCodexModelCatalog,
@@ -65,6 +73,7 @@ import {
   joinUpstreamUrl,
   normalizeBaseUrlInput,
   normalizeProvider,
+  presetPath,
   matchRoute,
   normalizeConfig,
   normalizeResponsesCustomTools,
@@ -74,11 +83,19 @@ import {
   openAIToGemini,
   buildResponsesSse,
   providerFromPreset,
+  LEGACY_PRESET_IDS,
+  resolvePresetBaseUrl,
+  resolvePresetEndpoints,
+  presetRoutable,
+  resolvePresetDefaultModels,
+  resolvedPreset,
   resolveAgentProfile,
   resolveChain,
   buildChainFromFallback,
   responsesToOpenAI,
-  openAIToResponses
+  openAIToResponses,
+  stripPresetUrls,
+  webchatCatalog
 } from '../worker/sidecar.mjs'
 import { createAnthropicSseTranslator } from '../worker/anthropic-stream.mjs'
 import {
@@ -107,6 +124,7 @@ import {
   semanticParamsKey,
   shouldCacheRequest
 } from '../worker/cache.mjs'
+import { createPriceCatalog, priceEntriesFromModelsDev } from '../worker/pricing.mjs'
 
 test.after(() => {
   for (const [key, value] of sandboxEnv) {
@@ -116,9 +134,25 @@ test.after(() => {
   rmSync(sandbox, { recursive: true, force: true })
 })
 
+// activate() kicks off a models.dev refresh in the background. Tests must not
+// reach the network (and a slow real fetch would leak into later tests), so
+// answer the catalog URL locally; everything else keeps the real fetch.
+const originalGlobalFetch = globalThis.fetch
+globalThis.fetch = (input, init) => {
+  const url = typeof input === 'string' ? input : input?.url ?? String(input)
+  if (url.includes('models.dev')) {
+    return Promise.resolve(new Response(JSON.stringify({
+      openai: { api: 'https://api.openai.com/v1', models: { 'gpt-4o': {} } }
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+  }
+  return originalGlobalFetch(input, init)
+}
+
 const anthropicProvider = {
   name: 'anthropic',
-  baseUrl: 'https://api.anthropic.com',
+  type: 'preset',
+  preset: 'anthropic',
+  baseUrl: 'https://api.anthropic.com/v1',
   protocols: ['anthropic'],
   models: [{ id: 'claude-sonnet-4-20250514', description: 'Strong coding model' }],
   keys: []
@@ -126,6 +160,8 @@ const anthropicProvider = {
 
 const openaiProvider = {
   name: 'openai',
+  type: 'preset',
+  preset: 'openai',
   baseUrl: 'https://api.openai.com/v1',
   protocols: ['openai', 'responses'],
   models: [{ id: 'gpt-4o' }],
@@ -134,6 +170,8 @@ const openaiProvider = {
 
 const deepseekProvider = {
   name: 'deepseek',
+  type: 'preset',
+  preset: 'deepseek',
   baseUrl: 'https://api.deepseek.com',
   protocols: ['openai'],
   models: [{ id: 'deepseek-chat' }],
@@ -157,6 +195,63 @@ function testConfig(overrides = {}) {
 test('joinUpstreamUrl strips a duplicate /v1', () => {
   assert.equal(joinUpstreamUrl('https://api.openai.com/v1/', '/v1/chat/completions'), 'https://api.openai.com/v1/chat/completions')
   assert.equal(joinUpstreamUrl('https://api.anthropic.com', '/v1/messages'), 'https://api.anthropic.com/v1/messages')
+})
+
+test('presetPath drops the version a models.dev base URL already carries', () => {
+  assert.equal(presetPath('/v1/chat/completions'), '/chat/completions')
+  assert.equal(presetPath('/v1/messages'), '/messages')
+  assert.equal(presetPath('/v1beta/models/gemini:generateContent'), '/models/gemini:generateContent')
+  assert.equal(presetPath('/health'), '/health')
+})
+
+test('a preset base URL is an SDK base: the endpoint path is version-less', async () => {
+  const seen = []
+  const presetProvider = (name, preset, baseUrl) => ({
+    name,
+    type: 'preset',
+    preset,
+    baseUrl,
+    endpoints: [{ baseUrl, protocols: ['openai'] }],
+    protocols: ['openai'],
+    models: [{ id: 'm' }],
+    keys: [{ id: 'k1', secretKey: `${name}-key`, enabled: true }]
+  })
+  const config = testConfig({
+    providers: [
+      presetProvider('zhipuai', 'zhipuai', 'https://open.bigmodel.cn/api/paas/v4'),
+      presetProvider('copilot', 'github-copilot', 'https://api.githubcopilot.com'),
+      {
+        name: 'custom',
+        type: 'custom',
+        baseUrl: 'https://api.custom.test',
+        protocols: ['openai'],
+        models: [{ id: 'm' }],
+        keys: [{ id: 'k1', secretKey: 'custom-key', enabled: true }]
+      }
+    ]
+  })
+  const reply = () => new Response(JSON.stringify({
+    id: 'r', choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 1, completion_tokens: 1 }
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  await withSidecar(config, async (url) => {
+    seen.push(url)
+    return reply()
+  }, async (base) => {
+    for (const model of ['zhipuai/m', 'copilot/m', 'custom/m']) {
+      const res = await fetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }] })
+      })
+      assert.equal(res.status, 200)
+    }
+    assert.deepEqual(seen, [
+      'https://open.bigmodel.cn/api/paas/v4/chat/completions',
+      'https://api.githubcopilot.com/chat/completions',
+      // A custom provider keeps the old join rule: an unversioned base gets /v1.
+      'https://api.custom.test/v1/chat/completions'
+    ])
+  }, { 'zhipuai-key': 'sk-z', 'copilot-key': 'sk-c', 'custom-key': 'sk-x' })
 })
 
 test('normalizeBaseUrlInput recovers a base URL from a pasted chat endpoint', () => {
@@ -522,36 +617,291 @@ test('a switched-off provider is skipped by routes and selectors', () => {
   )
 })
 
-test('full provider preset catalog is available', () => {
-  assert.ok(PROVIDER_PRESETS.length >= 30)
-  const IDs = new Set(PROVIDER_PRESETS.map((preset) => preset.id))
-  for (const id of ['openai', 'anthropic', 'openrouter', 'deepseek', 'opencode-go', 'zhipu-cn-coding', 'moonshot', 'mistral', 'siliconflow']) {
-    assert.ok(IDs.has(id), `missing preset ${id}`)
+test('the preset list is the models.dev catalog plus the local overrides', () => {
+  const catalog = {
+    openai: { name: 'OpenAI', models: ['gpt-4o'] },
+    anthropic: { name: 'Anthropic', api: 'https://api.anthropic.com', npm: '@ai-sdk/anthropic', models: [] },
+    deepseek: { name: 'DeepSeek', api: 'https://api.deepseek.com', npm: '@ai-sdk/openai-compatible', models: ['deepseek-chat'] },
+    'tiny-provider': { name: 'Tiny', api: 'https://tiny.example/v1', npm: '@ai-sdk/openai-compatible', models: [] }
   }
-  const provider = providerFromPreset('deepseek', { name: 'my-deepseek' })
-  assert.equal(provider.name, 'my-deepseek')
-  assert.ok(provider.protocols.includes('openai'))
+  const presets = allPresets(catalog)
+  const ids = new Set(presets.map((preset) => preset.id))
+  for (const id of ['openai', 'anthropic', 'deepseek', 'tiny-provider', 'opencode-go', 'deepseek-web']) {
+    assert.ok(ids.has(id), `missing preset ${id}`)
+  }
+  // A catalog provider becomes a preset: name, api and protocols (from npm).
+  const tiny = presetFor('tiny-provider', catalog)
+  assert.equal(tiny.name, 'Tiny')
+  assert.equal(tiny.baseUrl, 'https://tiny.example/v1')
+  assert.deepEqual(tiny.capabilities, ['openai_chat_completions'])
+  assert.deepEqual(presetFor('anthropic', catalog).capabilities, ['anthropic_messages'])
+  // A provider whose catalog row has no `api` falls back to its local URL.
+  assert.equal(presetFor('openai', catalog).baseUrl, 'https://api.openai.com/v1')
+  // The catalog's own models are the suggested models.
+  assert.deepEqual(resolvePresetDefaultModels(presetFor('openai', catalog), catalog), ['gpt-4o'])
+  // Overrides add what models.dev cannot: the usage scrapers.
+  assert.ok(presetFor('openrouter', catalog).usage)
+  assert.deepEqual(resolvePresetDefaultModels(presetFor('deepseek', catalog), catalog), ['deepseek-chat'])
+  // Old, non-models.dev preset ids are not fabricated.
+  for (const id of ['gemini', 'bailian', 'siliconflow', 'moonshot']) assert.equal(presetFor(id, catalog), null)
+  // Without a catalog only the local overrides remain (web-chat, fallback URLs).
+  assert.deepEqual(allPresets({}).map((preset) => preset.id).sort(), PRESET_OVERRIDES.map((preset) => preset.id).sort())
 })
 
-test('oceantoken preset serves OpenAI, Responses and Anthropic from one base URL and reads its balance', async () => {
-  const provider = providerFromPreset('oceantoken', { apiKeySecretKey: 'oceantoken-key' })
-  assert.deepEqual(provider.protocols, ['openai', 'responses', 'anthropic'])
-  assert.equal(joinUpstreamUrl(provider.baseUrl, '/v1/chat/completions'), 'https://api.oceantoken.ai/v1/chat/completions')
-  assert.equal(joinUpstreamUrl(provider.baseUrl, '/v1/responses'), 'https://api.oceantoken.ai/v1/responses')
-  assert.equal(joinUpstreamUrl(provider.baseUrl, '/v1/messages'), 'https://api.oceantoken.ai/v1/messages')
-
-  const calls = []
-  const usage = await fetchProviderUsage(provider, {
-    getSecret: (name) => (name === 'oceantoken-key' ? 'sk-test' : undefined),
-    fetchImpl: async (url, init) => {
-      calls.push({ url, method: init.method, authorization: init.headers.authorization })
-      return new Response(JSON.stringify({ available: 12.5, balance: 99, currency: 'eur' }), { status: 200 })
+test('a preset with no address is not routable and stays out of the picker', () => {
+  const catalog = {
+    groq: { name: 'Groq', npm: '@ai-sdk/groq', models: ['llama-3.3-70b'] },
+    deepseek: { name: 'DeepSeek', api: 'https://api.deepseek.com', npm: '@ai-sdk/openai-compatible', models: [] },
+    openai: { name: 'OpenAI', npm: '@ai-sdk/openai', models: ['gpt-5'] },
+    cloudflare: {
+      name: 'Cloudflare', api: 'https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1',
+      npm: '@ai-sdk/openai-compatible', models: []
     }
+  }
+  // models.dev carries no `api` for groq and there is no local fallback.
+  assert.equal(presetRoutable(presetFor('groq', catalog), catalog), false)
+  // A `${VAR}` placeholder from the catalog is not a usable base URL either.
+  assert.equal(presetRoutable(presetFor('cloudflare', catalog), catalog), false)
+  // A catalog `api` resolves; so does the local fallback when the catalog lacks one.
+  assert.equal(presetRoutable(presetFor('deepseek', catalog), catalog), true)
+  assert.equal(presetRoutable(presetFor('openai', catalog), catalog), true)
+  // Without a catalog no preset has protocols, so none is offered.
+  assert.equal(presetRoutable(presetFor('openai', {}), {}), false)
+})
+
+test('protocols come from the SDK package the catalog names', () => {
+  assert.deepEqual(capabilitiesFromNpm('@ai-sdk/anthropic'), ['anthropic_messages'])
+  assert.deepEqual(capabilitiesFromNpm('@ai-sdk/google'), ['gemini_generate_content'])
+  assert.deepEqual(capabilitiesFromNpm('@ai-sdk/google-vertex/anthropic'), ['anthropic_messages'])
+  assert.deepEqual(capabilitiesFromNpm('@ai-sdk/openai'), ['openai_chat_completions', 'openai_responses'])
+  assert.deepEqual(capabilitiesFromNpm('@ai-sdk/openai-compatible'), ['openai_chat_completions'])
+  assert.deepEqual(capabilitiesFromNpm(undefined), ['openai_chat_completions'])
+})
+
+test('preset base URLs follow the models.dev catalog entry of the same id', () => {
+  const catalog = {
+    'alibaba-cn': { name: 'Alibaba', api: 'https://dashscope.aliyuncs.com/compatible-mode/v1/', npm: '@ai-sdk/openai-compatible', models: ['qwen-plus'] },
+    'kimi-code-plan-cn': { name: 'Kimi', api: 'https://kimi.example.test/v1', npm: '@ai-sdk/openai-compatible', models: ['kimi-for-coding'] },
+    google: { name: 'Google', api: 'https://catalog.example.test/v1beta', npm: '@ai-sdk/google', models: ['gemini-2.5-pro'] },
+    'opencode-go': { name: 'OpenCode Go', api: 'https://opencode.example.test/go/v1', npm: '@ai-sdk/openai-compatible', models: [] },
+    openai: { name: 'OpenAI', models: ['gpt-4o'] }
+  }
+  const preset = (id) => presetFor(id, catalog)
+  // A preset id is the models.dev provider id: no mapping table in between.
+  assert.equal(resolvePresetBaseUrl(preset('alibaba-cn'), catalog), 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+  assert.equal(resolvePresetBaseUrl(preset('kimi-code-plan-cn'), catalog), 'https://kimi.example.test/v1')
+  // models.dev carries no api for openai (SDK default there): the local URL stands.
+  assert.equal(resolvePresetBaseUrl(preset('openai'), catalog), 'https://api.openai.com/v1')
+  assert.equal(resolvePresetBaseUrl(preset('google'), catalog), 'https://catalog.example.test/v1beta')
+  assert.equal(resolvePresetBaseUrl(preset('opencode-go'), catalog), 'https://opencode.example.test/go/v1')
+  // Without a catalog only override-backed presets exist, with their fallback URL.
+  assert.equal(resolvePresetBaseUrl(presetFor('google', {}), {}), 'https://generativelanguage.googleapis.com/v1beta')
+  assert.equal(presetFor('alibaba-cn', {}), null, 'a catalog-only provider has no preset without a catalog')
+})
+
+test('third-party gateways models.dev does not list are not presets', () => {
+  const ids = new Set(allPresets({}).map((preset) => preset.id))
+  for (const id of ['fenno', 'infistar-ai', 'runapi', 'oceantoken', 'unity2', 'code0', 'claudeapi', 'y-api']) {
+    assert.ok(!ids.has(id), `${id} is a relay gateway, not a preset`)
+  }
+  assert.ok(CUSTOM_PROVIDER_TEMPLATES.some((template) => template.id === 'oceantoken'), 'it lives in the custom templates instead')
+})
+
+test('minimax presets speak the Anthropic protocol that models.dev registers', () => {
+  const catalog = {
+    minimax: { name: 'MiniMax', api: 'https://api.minimax.io/anthropic/v1', npm: '@ai-sdk/anthropic', models: ['MiniMax-M2.7', 'MiniMax-M3'] },
+    'minimax-cn': { name: 'MiniMax (China)', api: 'https://api.minimax.cn/anthropic/v1', npm: '@ai-sdk/anthropic', models: ['MiniMax-M3'] }
+  }
+  const provider = providerFromPreset('minimax', { name: 'minimax', catalog })
+  assert.deepEqual(provider.protocols, ['anthropic'])
+  assert.deepEqual(providerFromPreset('minimax-cn', { name: 'minimax-cn', catalog }).protocols, ['anthropic'])
+  const hydrated = applyPresetUrls({ providers: [provider] }, catalog).providers[0]
+  assert.equal(hydrated.baseUrl, 'https://api.minimax.io/anthropic/v1')
+  assert.deepEqual(hydrated.endpoints, [{ baseUrl: 'https://api.minimax.io/anthropic/v1', protocols: ['anthropic'] }])
+  assert.deepEqual(resolvePresetDefaultModels(presetFor('minimax', catalog), catalog), ['MiniMax-M2.7', 'MiniMax-M3'])
+})
+
+test('a preset endpoint follows the catalog per-model API (opencode-go Anthropic models)', () => {
+  const catalog = {
+    'opencode-go': {
+      name: 'OpenCode Go',
+      api: 'https://opencode.ai/inference/go/openai/v1',
+      npm: '@ai-sdk/openai-compatible',
+      models: ['muse-ember-1.1', 'claude-haiku-5-5'],
+      modelApis: {
+        'claude-haiku-5-5': { api: 'https://opencode.ai/inference/go/anthropic/v1', protocol: 'anthropic' }
+      }
+    }
+  }
+  const preset = presetFor('opencode-go', catalog)
+  const endpoints = resolvePresetEndpoints(preset, catalog)
+  assert.deepEqual(endpoints, [
+    { baseUrl: 'https://opencode.ai/inference/go/openai/v1', protocols: ['openai'] },
+    { baseUrl: 'https://opencode.ai/inference/go/anthropic/v1', protocols: ['anthropic'] }
+  ])
+  const hydrated = applyPresetUrls({ providers: [providerFromPreset('opencode-go', { name: 'opencode-go', catalog })] }, catalog).providers[0]
+  assert.equal(hydrated.baseUrl, 'https://opencode.ai/inference/go/openai/v1')
+  assert.deepEqual(hydrated.endpoints, endpoints)
+})
+
+test('preset suggested models follow the catalog', () => {
+  const catalog = {
+    xiaomi: { name: 'Xiaomi', api: 'https://api.xiaomimimo.com/v1', npm: '@ai-sdk/openai-compatible', models: ['mimo-v2.6-pro', 'mimo-v2.6-flash'] },
+    openrouter: { name: 'OpenRouter', api: 'https://openrouter.ai/api/v1', npm: '@ai-sdk/openai-compatible', models: ['a', 'b'] }
+  }
+  const preset = (id) => presetFor(id, catalog)
+  // No curated list: the catalog's own models are the suggestion (as OpenCode).
+  assert.deepEqual(resolvePresetDefaultModels(preset('xiaomi'), catalog), ['mimo-v2.6-pro', 'mimo-v2.6-flash'])
+  assert.deepEqual(resolvePresetDefaultModels(preset('openrouter'), catalog), ['a', 'b'])
+  // A web-chat preset has no models.dev row: its list is the web-chat catalog.
+  assert.deepEqual(
+    resolvePresetDefaultModels(presetFor('deepseek-web', catalog), catalog),
+    webchatCatalog({ transport: 'deepseek-web' }).map((model) => model.id)
+  )
+  // Without a catalog there is no list to suggest.
+  assert.deepEqual(resolvePresetDefaultModels(preset('xiaomi'), {}), [])
+})
+
+test('resolvedPreset exposes the catalog URL and suggested models to the panel', () => {
+  const catalog = { 'alibaba-cn': { name: 'Alibaba', api: 'https://dashscope.aliyuncs.com/compatible-mode/v1', npm: '@ai-sdk/openai-compatible', models: ['qwen-plus'] } }
+  const resolved = resolvedPreset(presetFor('alibaba-cn', catalog), catalog)
+  assert.equal(resolved.baseUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+  assert.equal(resolved.name, 'Alibaba')
+  assert.equal(resolved.id, 'alibaba-cn')
+})
+
+test('preset providers resolve their base URL at runtime and keep none in the config file', () => {
+  const catalog = { 'alibaba-cn': { name: 'Alibaba', api: 'https://dashscope.example.test/compatible-mode/v1', npm: '@ai-sdk/openai-compatible', models: ['qwen-plus'] } }
+  const provider = providerFromPreset('alibaba-cn', { name: 'alibaba-cn', catalog })
+  assert.equal(provider.type, 'preset')
+  assert.equal(provider.preset, 'alibaba-cn')
+  assert.equal(provider.baseUrl, undefined)
+  const hydrated = applyPresetUrls({ providers: [provider] }, catalog)
+  assert.equal(hydrated.providers[0].baseUrl, 'https://dashscope.example.test/compatible-mode/v1')
+  assert.deepEqual(hydrated.providers[0].endpoints, [{ baseUrl: 'https://dashscope.example.test/compatible-mode/v1', protocols: ['openai'] }])
+  const stored = stripPresetUrls(hydrated)
+  assert.equal(stored.providers[0].baseUrl, '')
+  assert.deepEqual(stored.providers[0].endpoints, [])
+  assert.equal(stored.providers[0].preset, 'alibaba-cn')
+  // A custom provider keeps its URL through the same pair.
+  const custom = { name: 'mine', type: 'custom', baseUrl: 'https://api.example.test/v1', protocols: ['openai'] }
+  const mixed = stripPresetUrls(applyPresetUrls({ providers: [provider, custom] }, catalog))
+  assert.equal(mixed.providers[1].baseUrl, 'https://api.example.test/v1')
+  assert.equal(mixed.providers[1].type, 'custom')
+})
+
+test('normalizeProvider keeps old configs as custom and web-chat as webchat', () => {
+  const legacy = normalizeProvider({ name: 'old', baseUrl: 'https://api.deepseek.com', protocols: ['openai'], models: [], keys: [] })
+  assert.equal(legacy.type, 'custom')
+  assert.equal(legacy.baseUrl, 'https://api.deepseek.com')
+  const webchat = normalizeProvider({ name: 'ds', transport: 'deepseek-web', protocols: ['openai'], models: [], keys: [] })
+  assert.equal(webchat.type, 'webchat')
+  assert.equal(webchat.transport, 'deepseek-web')
+  const preset = normalizeProvider({ name: 'p', type: 'preset', preset: 'alibaba-cn', protocols: ['openai'], models: [], keys: [] })
+  assert.equal(preset.type, 'preset')
+  assert.equal(preset.preset, 'alibaba-cn')
+  const unknown = normalizeProvider({ name: 'u', type: 'preset', preset: 'no-such-preset', baseUrl: 'https://x.example.test', protocols: ['openai'], models: [], keys: [] })
+  // A preset id that is no longer in the catalog is kept (not degraded to a
+  // URL-less custom provider) so validateConfig can name it.
+  assert.equal(unknown.type, 'preset')
+  assert.equal(unknown.preset, 'no-such-preset')
+})
+
+test('normalizeConfig stamps a type on every provider so rewritten old data shows custom', () => {
+  const normalized = normalizeConfig({
+    providers: [
+      { name: 'legacy', baseUrl: 'https://api.deepseek.com', protocols: ['openai'], models: [], keys: [] },
+      { name: 'web', transport: 'deepseek-web', protocols: ['openai'], models: [], keys: [] },
+      { name: 'p', type: 'preset', preset: 'alibaba-cn', protocols: ['openai'], models: [], keys: [] }
+    ]
   })
-  assert.deepEqual(calls, [{ url: 'https://api.oceantoken.ai/oceantoken/billing/summary', method: 'POST', authorization: 'Bearer sk-test' }])
-  const balance = usage.meters.find((meter) => meter.id === 'balance')
-  assert.equal(balance.remaining, 12.5, 'reads the available field, not balance')
-  assert.equal(balance.unit, 'eur', 'the response currency is the unit')
+  assert.deepEqual(normalized.providers.map((provider) => provider.type), ['custom', 'webchat', 'preset'])
+  // Normalizing again keeps the stamped types.
+  assert.deepEqual(normalizeConfig(normalized).providers.map((provider) => provider.type), ['custom', 'webchat', 'preset'])
+})
+
+test('a stored preset provider round-trips through normalize, hydrate and strip', () => {
+  const catalog = { 'alibaba-cn': { api: 'https://dashscope.aliyuncs.com/compatible-mode/v1', models: ['qwen-plus'] } }
+  const created = normalizeConfig({ providers: [providerFromPreset('alibaba-cn', { name: 'aliyun', catalog })] })
+  const hydrated = applyPresetUrls(created, catalog)
+  assert.equal(hydrated.providers[0].baseUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+  const stored = stripPresetUrls(hydrated)
+  assert.equal(stored.providers[0].baseUrl, '')
+  const reloaded = normalizeConfig(stored)
+  assert.equal(reloaded.providers[0].type, 'preset')
+  assert.equal(reloaded.providers[0].preset, 'alibaba-cn')
+  assert.equal(applyPresetUrls(reloaded, catalog).providers[0].baseUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+})
+
+test('webchat presets become webchat providers with no URL', () => {
+  const provider = providerFromPreset('deepseek-web', { apiKeySecretKey: 'webchat:deepseek-web:auth' })
+  assert.equal(provider.type, 'webchat')
+  assert.equal(provider.transport, 'deepseek-web')
+  assert.equal(provider.preset, undefined)
+  assert.equal(provider.baseUrl, undefined)
+})
+
+test('providerFromPreset returns the slugged provider name that gets stored', () => {
+  const catalog = { 'wafer.ai': { name: 'Wafer', api: 'https://api.wafer.ai/v1', npm: '@ai-sdk/openai-compatible', models: ['m'] } }
+  const provider = providerFromPreset('wafer.ai', { name: 'wafer.ai', catalog })
+  assert.equal(provider.name, 'wafer-ai')
+  assert.equal(normalizeConfig({ providers: [provider] }).providers[0].name, provider.name)
+})
+
+test('a preset usage endpoint follows the hydrated base URL, by preset id only', () => {
+  const usage = resolveUsageFetch({ name: 'or', type: 'preset', preset: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1' })
+  assert.equal(usage.connectors[0].endpoint, 'https://openrouter.ai/api/v1/credits')
+  // A base URL that moved in models.dev moves its usage endpoint too.
+  const moved = resolveUsageFetch({ name: 'or', type: 'preset', preset: 'openrouter', baseUrl: 'https://moved.example.test/v1' })
+  assert.equal(moved.connectors[0].endpoint, 'https://moved.example.test/v1/credits')
+  // No base URL yet (no catalog, no local fallback): nothing to call.
+  assert.equal(resolveUsageFetch({ name: 'or', type: 'preset', preset: 'openrouter', baseUrl: '' }), undefined)
+  // opencode-go keeps its own usage base: the zen path, not the catalog API.
+  const go = resolveUsageFetch({ name: 'go', type: 'preset', preset: 'opencode-go', baseUrl: 'https://opencode.ai/inference/go/openai/v1' })
+  assert.equal(go.connectors[0].endpoint, 'https://opencode.ai/zen/go/v1/usage')
+  // A provider created through the picker carries the same connector.
+  const catalog = { openrouter: { name: 'OpenRouter', api: 'https://openrouter.ai/api/v1', npm: '@openrouter/ai-sdk-provider', models: ['a'] } }
+  const created = providerFromPreset('openrouter', { name: 'or', catalog })
+  assert.equal(created.usageFetch.connectors[0].endpoint, 'https://openrouter.ai/api/v1/credits')
+})
+
+test('compactModelsDevCatalog keeps every provider: name, API, npm, model ids, costs and per-model APIs', () => {
+  const compact = compactModelsDevCatalog({
+    openai: {
+      api: 'https://api.openai.com/v1/', name: 'OpenAI', npm: '@ai-sdk/openai',
+      models: { 'gpt-4o': { cost: { input: 1, output: 2, cache_read: 0.5, tiers: [{ input: 3, output: 4, tier: { size: 1000 } }] } }, o3: {} }
+    },
+    'opencode-go': {
+      api: 'https://opencode.ai/inference/go/openai/v1',
+      name: 'OpenCode Go', npm: '@ai-sdk/openai-compatible',
+      models: {
+        'muse-ember-1.1': {},
+        'claude-haiku-5-5': { provider: { npm: '@ai-sdk/anthropic', api: 'https://opencode.ai/inference/go/anthropic/v1' } }
+      }
+    },
+    anthropic: { name: 'Anthropic', models: { 'claude-sonnet-5-5': {} } },
+    // Every provider is kept: they are all presets now.
+    'nano-gpt': { name: 'Nano GPT', models: { 'deepseek-chat': { cost: { input: 0.29, output: 1.16 } } } },
+    empty: {}
+  })
+  assert.deepEqual(compact, {
+    openai: {
+      name: 'OpenAI',
+      api: 'https://api.openai.com/v1',
+      npm: '@ai-sdk/openai',
+      models: ['gpt-4o', 'o3'],
+      costs: { 'gpt-4o': { input: 1, output: 2, cacheRead: 0.5, tiers: [{ size: 1000, input: 3, output: 4 }] } }
+    },
+    'opencode-go': {
+      name: 'OpenCode Go',
+      api: 'https://opencode.ai/inference/go/openai/v1',
+      npm: '@ai-sdk/openai-compatible',
+      models: ['muse-ember-1.1', 'claude-haiku-5-5'],
+      modelApis: { 'claude-haiku-5-5': { api: 'https://opencode.ai/inference/go/anthropic/v1', protocol: 'anthropic' } }
+    },
+    anthropic: { name: 'Anthropic', models: ['claude-sonnet-5-5'] },
+    'nano-gpt': { name: 'Nano GPT', models: ['deepseek-chat'], costs: { 'deepseek-chat': { input: 0.29, output: 1.16 } } }
+  })
 })
 
 test('convertLegacyConfig imports providers, rules, keys and profiles', () => {
@@ -1358,12 +1708,21 @@ function parseSseFrames(body) {
     .filter(Boolean)
 }
 
-async function withSidecar(config, fetchImpl, fn, secrets = {}) {
+// Costs come from the runtime models.dev catalog; tests inject a tiny one.
+const testPriceCatalog = createPriceCatalog(priceEntriesFromModelsDev({
+  deepseek: { costs: { 'deepseek-chat': { input: 0.29, output: 1.16, cacheRead: 0.29, reasoning: 1.16 } } },
+  anthropic: { costs: { 'claude-sonnet-4-20250514': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } } },
+  openai: { costs: { 'gpt-4o': { input: 2.5, output: 10, cacheRead: 1.25, cacheWrite: 2.5 } } }
+}))
+
+async function withSidecar(config, fetchImpl, fn, secrets = {}, options = {}) {
   const sidecar = createSidecar({
     getConfig: () => config,
     getSecret: (key) => secrets[key] ?? null,
     fetchImpl,
-    onLog: () => {}
+    getPriceCatalog: () => testPriceCatalog,
+    onLog: () => {},
+    ...options
   })
   const addr = await sidecar.start('127.0.0.1', 0)
   const base = `http://127.0.0.1:${addr.port}`
@@ -1644,7 +2003,7 @@ test('proxies chat completions directly to the resolved provider and logs the ro
     })
     assert.equal(res.status, 200)
     assert.equal(seen.length, 1)
-    assert.match(seen[0].url, /api\.deepseek\.com\/v1\/chat\/completions/)
+    assert.match(seen[0].url, /api\.deepseek\.com\/chat\/completions/)
     assert.equal(sidecar.logs.length, 1)
     assert.equal(sidecar.logs[0].resolvedProvider, 'deepseek')
     assert.equal(sidecar.logs[0].route, null)
@@ -1722,6 +2081,7 @@ test('usage buckets tokens and cost by local day and by provider', async () => {
   const sidecar = createSidecar({
     getConfig: () => testConfig(),
     getSecret: () => null,
+    getPriceCatalog: () => testPriceCatalog,
     fetchImpl: async () => new Response(JSON.stringify({
       id: 'chatcmpl-day', object: 'chat.completion', created: 0, model: 'deepseek-chat',
       choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
@@ -1853,6 +2213,40 @@ test('prices a request from the catalog and flags unpriced models', async () => 
   })
 })
 
+test('prices preset providers by preset id and never prices custom providers from models.dev', async () => {
+  const completion = {
+    id: 'chatcmpl-preset', object: 'chat.completion', created: 0, model: 'deepseek-chat',
+    choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 }
+  }
+  const reply = () => new Response(JSON.stringify(completion), { status: 200, headers: { 'content-type': 'application/json' } })
+  const send = (base, model) => fetch(`${base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }] })
+  })
+
+  // A renamed preset provider is still priced by its preset id, not its name.
+  const renamed = { ...deepseekProvider, name: 'my-gateway' }
+  await withSidecar(testConfig({ providers: [renamed] }), reply, async (base, sidecar) => {
+    const res = await send(base, 'my-gateway/deepseek-chat')
+    assert.equal(res.status, 200)
+    assert.equal(sidecar.logs[0].priceSource, 'catalog')
+    assert.ok(sidecar.logs[0].cost > 0)
+  })
+
+  // A custom provider whose name happens to match a models.dev id is not
+  // priced from models.dev: only preset providers are.
+  const custom = { ...deepseekProvider, type: 'custom', preset: undefined, name: 'deepseek' }
+  await withSidecar(testConfig({ providers: [custom] }), reply, async (base, sidecar) => {
+    const res = await send(base, 'deepseek/deepseek-chat')
+    assert.equal(res.status, 200)
+    assert.equal(sidecar.logs[0].priceSource, null)
+    assert.equal(sidecar.logs[0].cost, null)
+    assert.equal(sidecar.usage().unpricedRequests, 1)
+  })
+})
+
 test('records usage from a same-protocol streaming response', async () => {
   const sse = [
     'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":11,"output_tokens":0}}}\n\n',
@@ -1921,7 +2315,7 @@ test('resolves an alias and forwards the provider bare model', async () => {
 
 test('translates Anthropic messages to an OpenAI provider', async () => {
   await withSidecar(testConfig(), async (url, init) => {
-    assert.match(url, /api\.deepseek\.com\/v1\/chat\/completions/)
+    assert.match(url, /api\.deepseek\.com\/chat\/completions/)
     const payload = JSON.parse(init.body)
     assert.equal(payload.model, 'deepseek-chat')
     assert.equal(payload.messages[0].role, 'system')
@@ -1980,7 +2374,7 @@ test('streams a cross-protocol Anthropic response before the upstream ends', asy
   ]
   let forwarded = null
   await withSidecar(testConfig(), async (url, init) => {
-    assert.match(url, /api\.deepseek\.com\/v1\/chat\/completions/)
+    assert.match(url, /api\.deepseek\.com\/chat\/completions/)
     forwarded = JSON.parse(init.body)
     return scriptedSseResponse(frames)
   }, async (base, sidecar) => {
@@ -2569,6 +2963,23 @@ test('probeProviderUsage never invents a quota from an unknown body', async () =
   assert.ok(result.tried.length > 0, 'the attempted endpoints are reported')
 })
 
+test('probeProviderUsage only calls the provider base, never a preset vendor host', async () => {
+  const seen = []
+  await probeProviderUsage({
+    name: 'probe',
+    baseUrl: 'https://api.example.test/v1',
+    keys: [{ secretKey: 'probe-key' }]
+  }, {
+    getSecret: () => 'sk-probe',
+    fetchImpl: async (url) => {
+      seen.push(String(url))
+      return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+    }
+  })
+  assert.ok(seen.length > 0, 'the probe tried the known balance paths')
+  assert.ok(seen.every((url) => url.startsWith('https://api.example.test/')), 'a key must not be sent to another vendor host')
+})
+
 test('probeProviderUsage reports missing keys instead of calling out', async () => {
   const result = await probeProviderUsage({
     name: 'probe',
@@ -2579,9 +2990,9 @@ test('probeProviderUsage reports missing keys instead of calling out', async () 
   assert.equal(result.reason, 'no-keys')
 })
 
-test('resolveUsageFetch falls back to a preset by base URL', () => {
-  const fromPreset = resolveUsageFetch({ baseUrl: 'https://api.deepseek.com', keys: [] })
-  assert.equal(fromPreset.connectors[0].endpoint, 'https://api.deepseek.com/user/balance')
+test('resolveUsageFetch is by preset id only, never by base URL', () => {
+  // A custom provider that happens to use a preset's URL inherits no connector.
+  assert.equal(resolveUsageFetch({ baseUrl: 'https://api.deepseek.com', keys: [] }), undefined)
   const configured = { enabled: true, connectors: [{ endpoint: 'https://custom.example.test/usage' }] }
   assert.equal(resolveUsageFetch({ baseUrl: 'https://custom.example.test', usageFetch: configured }), configured)
   assert.equal(resolveUsageFetch({ baseUrl: 'https://unknown.example.test', keys: [] }), undefined)
@@ -5109,7 +5520,7 @@ test('convertOmniRouteConfig converts nodes, connections, combos, and aliases', 
 
   const anthropic = result.config.providers.find((p) => p.name === 'anthropic')
   assert.ok(anthropic)
-  assert.equal(anthropic.baseUrl, 'https://api.anthropic.com')
+  assert.equal(anthropic.baseUrl, 'https://api.anthropic.com/v1')
   assert.equal(anthropic.keys[0].priority, 1)
   assert.equal(anthropic.keys[0].limits.rpm, 60)
 
@@ -5123,6 +5534,28 @@ test('convertOmniRouteConfig converts nodes, connections, combos, and aliases', 
 
   assert.equal(result.config.clientKeys.length, 1)
   assert.equal(result.secrets.find((s) => s.secretKey === 'imported.clientKeys.client-key-1').value, 'sk-omni-client')
+})
+
+test('convertOmniRouteConfig maps old preset ids to the current models.dev ids', () => {
+  assert.equal(LEGACY_PRESET_IDS.bailian, 'alibaba-cn')
+  const catalog = {
+    'alibaba-cn': { name: 'Alibaba (China)', api: 'https://dashscope.aliyuncs.com/compatible-mode/v1', npm: '@ai-sdk/openai-compatible', models: ['qwen-plus'] },
+    google: { name: 'Google', api: 'https://generativelanguage.googleapis.com', npm: '@ai-sdk/google', models: [] }
+  }
+  const result = convertOmniRouteConfig({
+    providerConnections: [
+      { id: 'c1', provider: 'bailian', apiKey: 'sk-bailian' },
+      { id: 'c2', provider: 'gemini', apiKey: 'sk-gemini' }
+    ],
+    combos: [{ name: 'old', data: JSON.stringify({ steps: [{ model: 'moonshot/kimi-k2.7-code' }] }) }]
+  }, { catalog })
+  const bailian = result.config.providers.find((p) => p.name === 'alibaba-cn')
+  assert.ok(bailian, 'old id bailian imports as the models.dev preset')
+  assert.equal(bailian.baseUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+  // Imported presets carry the catalog's models, not an empty list.
+  assert.deepEqual(bailian.models.map((m) => m.id), ['qwen-plus'])
+  assert.ok(result.config.providers.some((p) => p.name === 'google'), 'old id gemini imports as google')
+  assert.equal(result.config.aliases.old, 'moonshotai-cn/kimi-k2.7-code')
 })
 
 test('mergeRouterConfigs merges CCR and OmniRoute configs cleanly', () => {
@@ -5432,6 +5865,39 @@ test('forwards anthropic-beta header to anthropic upstreams', async () => {
     assert.equal(res.status, 200)
     assert.equal(seenHeaders['anthropic-beta'], 'prompt-caching-2024-07-31,thinking-2024-11-25')
   }, { 'ant-key': 'sk-ant-test' })
+})
+
+test('a preset provider sends the headers its preset names (OpenRouter app title)', async () => {
+  let seenHeaders = null
+  const config = testConfig({
+    providers: [{
+      name: 'openrouter',
+      type: 'preset',
+      preset: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      endpoints: [{ baseUrl: 'https://openrouter.ai/api/v1', protocols: ['openai'] }],
+      protocols: ['openai'],
+      models: [{ id: 'openai/gpt-4o' }],
+      keys: [{ id: 'k1', secretKey: 'or-key', enabled: true }]
+    }]
+  })
+  await withSidecar(config, async (url, init) => {
+    seenHeaders = init.headers
+    return new Response(JSON.stringify({
+      id: 'chatcmpl-or', object: 'chat.completion', created: 0, model: 'openai/gpt-4o',
+      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }, async (base) => {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'openrouter/openai/gpt-4o', messages: [{ role: 'user', content: 'hi' }] })
+    })
+    assert.equal(res.status, 200)
+    assert.equal(seenHeaders['HTTP-Referer'], 'https://github.com/addisflava/orca-llm-router')
+    assert.equal(seenHeaders['X-Title'], 'Orca LLM Router')
+  }, { 'or-key': 'sk-or-test' })
 })
 
 test('safeCaptureBody redacts sensitive values inside SSE data stream lines', () => {
@@ -6341,7 +6807,7 @@ test('modelsDevLimits reads models.dev context and output limits', () => {
 test('modelsDevIndex keys providers by their API URL', () => {
   const catalog = {
     'alibaba-token-plan-cn': {
-      api: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/',
+      api: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/',
       models: {
         'deepseek-v4.1-flash': { limit: { context: 1_000_000, output: 384_000 } },
         'glm-5.3': { limit: { context: 1_000_000, output: 131_072 } },
@@ -6351,14 +6817,55 @@ test('modelsDevIndex keys providers by their API URL', () => {
     'no-api': { models: { x: { limit: { context: 1 } } } }
   }
   const index = modelsDevIndex(catalog)
-  assert.deepEqual([...index.keys()], ['https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'])
-  const provider = index.get('https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1')
+  assert.deepEqual([...index.keys()], ['https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1'])
+  const provider = index.get('https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1')
   assert.deepEqual(provider.get('deepseek-v4.1-flash'), { contextWindow: 1_000_000, maxOutput: 384_000 })
   assert.equal(provider.has('no-window'), false)
 })
 
+test('modelsDevUrlAliases point retired token-plan hosts at their current URLs', () => {
+  assert.deepEqual(MODELS_DEV_URL_ALIASES, {
+    'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1': 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
+    'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1': 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1'
+  })
+})
+
+test('modelsDevWindowsForConfig resolves a retired token-plan URL through the alias', () => {
+  const oldUrl = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+  const newUrl = 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1'
+  const config = normalizeConfig({
+    providers: [{
+      name: 'aliyun',
+      baseUrl: oldUrl,
+      protocols: ['openai_chat_completions'],
+      keys: [],
+      models: [{ id: 'deepseek-v4.1-flash-1017' }]
+    }]
+  })
+  const catalog = {
+    'alibaba-token-plan-cn': {
+      api: newUrl,
+      models: { 'deepseek-v4.1-flash': { limit: { context: 1_000_000, output: 384_000 } } }
+    }
+  }
+  const { windows } = modelsDevWindowsForConfig(config, catalog, 42)
+  // The matched window stays keyed by the URL the provider is configured with.
+  assert.deepEqual(windows[`url:${oldUrl}\u0000deepseek-v4.1-flash-1017`], {
+    contextWindow: 1_000_000,
+    maxOutput: 384_000,
+    source: 'models-dev',
+    at: 42
+  })
+  assert.equal(Object.keys(windows).some((key) => key.includes(newUrl)), false)
+  // An unknown URL still does not match.
+  const unknown = normalizeConfig({
+    providers: [{ name: 'other', baseUrl: 'https://token-plan.example.com/compatible-mode/v1', protocols: ['openai_chat_completions'], keys: [], models: [{ id: 'deepseek-v4.1-flash' }] }]
+  })
+  assert.deepEqual(modelsDevWindowsForConfig(unknown, catalog, 42).windows, {})
+})
+
 test('modelsDevWindowsForConfig matches base URL and dated model ids', () => {
-  const baseUrl = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+  const baseUrl = 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1'
   const config = normalizeConfig({
     version: 3,
     providers: [{
@@ -6505,4 +7012,164 @@ test('a failed gateway start withdraws the Codex block and a stopped gateway doe
     process.env.CODEX_HOME = savedCodexHome
     rmSync(codexHome, { recursive: true, force: true })
   }
+})
+
+test('router.modelsDev.refresh compacts the catalog, hydrates preset URLs and keeps the old catalog on failure', async () => {
+  const store = new Map()
+  const secrets = new Map()
+  const handlers = new Map()
+  const clone = (value) => JSON.parse(JSON.stringify(value))
+  const seed = normalizeConfig({
+    providers: [providerFromPreset('opencode-go', { name: 'opencode-go' })],
+    defaultFallback: { mode: 'retry', models: [], retryCount: 0 },
+    retries: 0,
+    routes: [],
+    aliases: {},
+    clientKeys: [],
+    agentProfiles: DEFAULT_CONFIG.agentProfiles
+  })
+  store.set('router.config', clone(seed))
+  const orca = {
+    storage: {
+      get: async (key) => (store.has(key) ? clone(store.get(key)) : null),
+      set: async (key, value) => {
+        store.set(key, clone(value))
+      }
+    },
+    settings: {
+      get: async () => ({ enabled: false, port: 18080, bindHost: '127.0.0.1', timeoutMs: 600000, retries: 2, baseDelayMs: 0 })
+    },
+    secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
+    host: { call: async () => null },
+    panels: { handle: (name, fn) => handlers.set(name, fn), post: () => {} },
+    commands: { register: () => {} },
+    hooks: { on: () => {} },
+    events: { on: () => {} },
+    log: () => {}
+  }
+  const { default: activate } = await import('../worker/main.mjs')
+  const originalFetch = globalThis.fetch
+  const catalog = {
+    'opencode-go': {
+      api: 'https://opencode.ai/inference/go/openai/v1',
+      models: {
+        'muse-ember-1.1': { cost: { input: 1, output: 2 } },
+        'claude-haiku-5-5': { provider: { npm: '@ai-sdk/anthropic', api: 'https://opencode.ai/inference/go/anthropic/v1' } }
+      }
+    }
+  }
+  let failing = false
+  globalThis.fetch = async () => new Response(
+    failing ? '{}' : JSON.stringify(catalog),
+    { status: 200, headers: { 'content-type': 'application/json' } }
+  )
+  try {
+    await activate(orca)
+    const call = (name, input) => handlers.get(name)(input)
+    // Before any catalog has loaded, a catalog-only preset id is not "unknown":
+    // saving a config that already uses one must still go through.
+    const early = clone(seed)
+    early.providers.push(normalizeProvider({ name: 'minimax', type: 'preset', preset: 'minimax', protocols: ['anthropic'], models: [], keys: [] }))
+    await call('router.config.save', { config: early })
+    // A sync left in flight by an earlier test may answer first; keep asking
+    // until the catalog in this test's own store is the one we expect.
+    let refreshed = await call('router.modelsDev.refresh', {})
+    for (let attempt = 0; attempt < 3 && unpackModelsDevCatalog(store.get('router.modelsDevCatalog'))['opencode-go']?.costs === undefined; attempt += 1) {
+      refreshed = await call('router.modelsDev.refresh', {})
+    }
+    assert.equal(refreshed.ok, true)
+    assert.equal(refreshed.providers, 1, 'only the preset provider is kept in the compact catalog')
+
+    const storedCatalog = unpackModelsDevCatalog(store.get('router.modelsDevCatalog'))
+    assert.ok(storedCatalog['opencode-go'].costs['muse-ember-1.1'])
+    assert.deepEqual(storedCatalog['opencode-go'].modelApis, {
+      'claude-haiku-5-5': { api: 'https://opencode.ai/inference/go/anthropic/v1', protocol: 'anthropic' }
+    })
+
+    const { config: hydrated } = await call('router.config.get', {})
+    const provider = hydrated.providers.find((item) => item.name === 'opencode-go')
+    assert.equal(provider.baseUrl, 'https://opencode.ai/inference/go/openai/v1')
+    assert.deepEqual(provider.endpoints, [
+      { baseUrl: 'https://opencode.ai/inference/go/openai/v1', protocols: ['openai'] },
+      { baseUrl: 'https://opencode.ai/inference/go/anthropic/v1', protocols: ['anthropic'] }
+    ])
+    const stripped = store.get('router.config').providers.find((item) => item.name === 'opencode-go')
+    assert.equal(stripped.baseUrl, '', 'the stored config keeps no preset URL')
+    assert.deepEqual(stripped.endpoints, [])
+
+    // The picker offers only presets that resolve to a URL: the catalog in this
+    // test has just one provider, and the local overrides have no catalog row.
+    const { presets } = await call('router.presets', {})
+    assert.deepEqual(presets.map((preset) => preset.id), ['opencode-go'])
+
+    const at = store.get('router.modelsDevSynced').at
+    failing = true
+    await assert.rejects(() => call('router.modelsDev.refresh', {}))
+    assert.deepEqual(Object.keys(unpackModelsDevCatalog(store.get('router.modelsDevCatalog'))), ['opencode-go'], 'the old catalog is kept')
+    assert.equal(store.get('router.modelsDevSynced').at, at, 'a failure does not look like a fresh sync')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+
+test('custom provider templates prefill custom providers, not presets', () => {
+  const ids = CUSTOM_PROVIDER_TEMPLATES.map((item) => item.id)
+  assert.deepEqual(ids, ['fenno', 'infistar-ai', 'runapi', 'oceantoken', 'unity2', 'code0', 'claudeapi', 'y-api'])
+  const presetIds = new Set(allPresets({}).map((preset) => preset.id))
+  for (const id of ids) assert.ok(!presetIds.has(id), `${id} is a template, not a preset`)
+  const ocean = CUSTOM_PROVIDER_TEMPLATES.find((item) => item.id === 'oceantoken')
+  assert.deepEqual(ocean.protocols, ['openai', 'responses', 'anthropic'])
+  assert.equal(ocean.usage.endpoint, 'https://api.oceantoken.ai/oceantoken/billing/summary')
+})
+
+test('convertOmniRouteConfig builds a custom provider from a gateway template', () => {
+  const result = convertOmniRouteConfig({
+    providerConnections: [{ id: 'c1', provider: 'oceantoken', apiKey: 'sk-ocean' }]
+  })
+  const provider = result.config.providers.find((item) => item.name === 'oceantoken')
+  assert.ok(provider, 'the gateway template gave the connection a provider')
+  assert.equal(provider.baseUrl, 'https://api.oceantoken.ai/v1')
+  assert.deepEqual(provider.protocols, ['openai', 'responses', 'anthropic'])
+  assert.equal(provider.usageFetch?.connectors[0].endpoint, 'https://api.oceantoken.ai/oceantoken/billing/summary')
+})
+
+test('without a catalog a preset has no protocols to route with', () => {
+  const preset = presetFor('opencode-go', {})
+  assert.deepEqual(preset.capabilities, [], 'protocols come from the catalog (npm + modelApis)')
+  assert.deepEqual(resolvePresetEndpoints(preset, {}), [])
+})
+
+test('convertOmniRouteConfig matches gateway templates by display name too', () => {
+  const result = convertOmniRouteConfig({
+    providerConnections: [
+      { id: 'c1', provider: 'Fenno.ai', apiKey: 'k1' },
+      { id: 'c2', provider: 'Unity2.Ai', apiKey: 'k2' }
+    ]
+  })
+  const fenno = result.config.providers.find((item) => item.name === 'fenno')
+  assert.ok(fenno, 'Fenno.ai matched the fenno template')
+  assert.equal(fenno.baseUrl, 'https://api.fenno.ai')
+  assert.ok(result.config.providers.some((item) => item.name === 'unity2'), 'Unity2.Ai matched the unity2 template')
+})
+
+test('convertOmniRouteConfig splits opencode-go endpoints by protocol', () => {
+  const catalog = {
+    'opencode-go': {
+      name: 'OpenCode Go',
+      api: 'https://opencode.ai/inference/go/openai/v1',
+      npm: '@ai-sdk/openai-compatible',
+      models: ['claude-haiku-5-5'],
+      modelApis: { 'claude-haiku-5-5': { api: 'https://opencode.ai/inference/go/anthropic/v1', protocol: 'anthropic' } }
+    }
+  }
+  const result = convertOmniRouteConfig({
+    providerConnections: [{ id: 'c1', provider: 'opencode-go', apiKey: 'k1' }]
+  }, { catalog })
+  const provider = result.config.providers.find((item) => item.name === 'opencode-go')
+  assert.ok(provider)
+  assert.deepEqual(provider.endpoints, [
+    { baseUrl: 'https://opencode.ai/inference/go/openai/v1', protocols: ['openai'] },
+    { baseUrl: 'https://opencode.ai/inference/go/anthropic/v1', protocols: ['anthropic'] }
+  ])
 })

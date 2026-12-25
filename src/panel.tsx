@@ -44,7 +44,7 @@ import {
   type Tone,
   type WithChildren
 } from 'orca'
-import type { AgentRoute, DetectedRouterInfo, FallbackPolicy, KeyProviderUsage, LogEntry, ModelRoute, ModelTarget, ProviderConfig, ProviderHealthView, ProviderKeyUsage, ProviderKeyUsageReport, ProviderPreset, ProviderUsageMeter, ProviderView, RouterConfig, UsageConnector, UsageMeterMapping, PolicyCondition, PolicyRewrite, RequestPolicy, VpnServerConfig } from './protocol'
+import type { AgentRoute, CustomProviderTemplate, DetectedRouterInfo, FallbackPolicy, KeyProviderUsage, LogEntry, ModelRoute, ModelTarget, ProviderConfig, ProviderHealthView, ProviderKeyUsage, ProviderKeyUsageReport, ProviderPreset, ProviderUsageMeter, ProviderView, RouterConfig, UsageConnector, UsageMeterMapping, PolicyCondition, PolicyRewrite, RequestPolicy, VpnServerConfig } from './protocol'
 
 // ---------------------------------------------------------------------------
 // State
@@ -69,6 +69,7 @@ const aliases = atom<Record<string, string>>({})
 const clientKeys = atom<{ id: string; name: string; expiresAt?: string; limits?: Record<string, unknown>; enabled: boolean }[]>([])
 const agentList = atom<AgentRoute[]>([])
 const presetList = atom<ProviderPreset[]>([])
+const templateList = atom<CustomProviderTemplate[]>([])
 const logs = atom<LogEntry[]>([])
 const pendingLogs = atom<LogEntry[]>([])
 const logLive = atom('logLive', true)
@@ -168,6 +169,7 @@ const customEndpoints = atom<{ baseUrl: string; protocols: string[] }[]>([{ base
 const customModels = atom('')
 const customKeys = atom<KeyDraft[]>([blankKeyDraft()])
 const customUsageDraft = atom<{ endpoint: string; method: string; auth: string; meters: string }>({ endpoint: '', method: 'GET', auth: 'provider-api-key', meters: '' })
+const customTemplate = atom('')
 
 // Naming fields stay quiet: the effective provider name is shown inline and
 // only becomes an input when its edit icon is pressed. `fetchingModels`
@@ -492,15 +494,21 @@ async function refreshUsage(targetWindow?: UsageWindow) {
   }
 }
 
-async function refresh({ clearError = true }: { clearError?: boolean } = {}) {
+async function refresh({ clearError = true, presets = false }: { clearError?: boolean; presets?: boolean } = {}) {
   if (clearError) set(error, '')
   try {
     const activeWindow = currentUsageWindow()
-    const [status, loadedConfig, metrics, presets] = await Promise.all([
+    // The preset list is the whole models.dev catalog (~300 providers): fetch
+    // it on the first load and after an explicit catalog refresh, not on
+    // every 5-second status poll.
+    const loadPresets = presets || read(presetList).length === 0
+    const [status, loadedConfig, metrics, presetsResult] = await Promise.all([
       plugin.request('router.status', {}),
       plugin.request('router.config.get', {}),
       plugin.request('router.usage', { window: activeWindow }).catch(() => null),
-      plugin.request('router.presets', {}).catch(() => ({ presets: [] as ProviderPreset[] }))
+      loadPresets
+        ? plugin.request('router.presets', {}).catch(() => ({ presets: [] as ProviderPreset[], templates: [] as CustomProviderTemplate[] }))
+        : Promise.resolve(null)
     ])
     set(running, status.running)
     set(host, status.host)
@@ -516,7 +524,10 @@ async function refresh({ clearError = true }: { clearError?: boolean } = {}) {
     if (read(logLive)) set(logs, status.logs)
     set(config, loadedConfig.config)
     set(usage, metrics)
-    set(presetList, presets.presets)
+    if (presetsResult) {
+      set(presetList, presetsResult.presets)
+      set(templateList, presetsResult.templates ?? [])
+    }
   } catch (cause) {
     set(error, `Status failed: ${(cause as Error).message}`)
   } finally {
@@ -692,6 +703,34 @@ function resetAddProviderDraft() {
   set(customModels, '')
   set(customKeys, [blankKeyDraft()])
   set(customUsageDraft, { endpoint: '', auth: 'provider-api-key', meters: '' })
+  set(customTemplate, '')
+}
+
+// Prefill the Custom provider form from one of the third-party gateway
+// templates. It is still a custom provider: everything stays editable.
+function applyCustomTemplate(id: string) {
+  set(customTemplate, id)
+  const template = read(templateList).find((item) => item.id === id)
+  if (!template) {
+    if (!id) {
+      set(customName, '')
+      set(customEndpoints, [{ baseUrl: '', protocols: ['openai'] }])
+      set(customModels, '')
+      set(customUsageDraft, { endpoint: '', method: 'GET', auth: 'provider-api-key', meters: '' })
+    }
+    return
+  }
+  set(customName, template.id)
+  set(customEndpoints, [{ baseUrl: template.baseUrl, protocols: [...template.protocols] }])
+  set(customModels, (template.defaultModels ?? []).join('\n'))
+  set(customUsageDraft, template.usage
+    ? {
+        endpoint: template.usage.endpoint,
+        method: template.usage.method === 'POST' ? 'POST' : 'GET',
+        auth: template.usage.auth === 'none' ? 'none' : 'provider-api-key',
+        meters: JSON.stringify(template.usage.mapping?.meters ?? [])
+      }
+    : { endpoint: '', method: 'GET', auth: 'provider-api-key', meters: '' })
 }
 
 function openAddProvider() {
@@ -770,7 +809,7 @@ async function addCustomProvider() {
   set(error, '')
   flash('')
   const saved = await saveConfig((next) => {
-    next.providers.push({ name, baseUrl: endpoints[0].baseUrl, endpoints, protocols, models, keys: [], enabled: read(customEnabled) })
+    next.providers.push({ name, type: 'custom', baseUrl: endpoints[0].baseUrl, endpoints, protocols, models, keys: [], enabled: read(customEnabled) })
   })
   if (!saved) return
   let added = 0
@@ -813,6 +852,7 @@ async function addCustomProvider() {
   set(customModels, '')
   set(customKeys, [blankKeyDraft()])
   set(customUsageDraft, { endpoint: '', method: 'GET', auth: 'provider-api-key', meters: '' })
+  set(customTemplate, '')
   set(addProviderOpen, false)
   closeModelPicker()
   await refresh()
@@ -2338,6 +2378,18 @@ async function exportConfig() {
     flash(`Config exported to ${result.file} (${result.json.length} bytes).`)
   } catch (cause) {
     set(error, `Export failed: ${(cause as Error).message}`)
+  }
+}
+
+async function refreshModelsDevCatalog() {
+  set(error, '')
+  flash('')
+  try {
+    const result = await plugin.request('router.modelsDev.refresh', {})
+    flash(`models.dev catalog refreshed (${result.providers} provider${result.providers === 1 ? '' : 's'}).`)
+    await refresh({ presets: true })
+  } catch (cause) {
+    set(error, `models.dev refresh failed: ${(cause as Error).message}`)
   }
 }
 
@@ -4011,6 +4063,9 @@ function KeyUsageBar({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyPr
 function ProviderEditPage({ name }: { name: string }) {
   const provider = read(providers).find((item) => item.name === name)
   const cfg = configProvider(name)
+  // A preset provider's base URL comes from models.dev (or the preset's local
+  // fallback) and cannot be edited here; only custom providers own their URL.
+  const presetOwned = cfg?.type === 'preset' && Boolean(cfg?.preset)
   const usageNoteFor = read(usageNote)
   const note = usageNoteFor?.provider === name ? usageNoteFor : null
   if (!provider) {
@@ -4064,7 +4119,9 @@ function ProviderEditPage({ name }: { name: string }) {
             </Row>
             <FormGroup
               title={read(providerEditEndpoints).length > 1 ? 'Endpoints' : 'Endpoint'}
-              description="Base URLs and the protocols each one serves."
+              description={presetOwned
+                ? 'Base URL comes from models.dev for this preset and cannot be changed.'
+                : 'Base URLs and the protocols each one serves.'}
             >
                 {read(providerEditEndpoints).map((endpoint, index) => (
               <Stack key={index} gap="xs">
@@ -4078,10 +4135,11 @@ function ProviderEditPage({ name }: { name: string }) {
                       labelHidden
                       placeholder="https://api.example.com/v1"
                       value={endpoint.baseUrl}
+                      disabled={presetOwned}
                       onChange={(value) => updateEditEndpoint(index, { baseUrl: value })}
                     />
                   </Box>
-                  {read(providerEditEndpoints).length > 1 ? (
+                  {read(providerEditEndpoints).length > 1 && !presetOwned ? (
                     <IconButton
                       size="xs"
                       icon="delete"
@@ -4105,21 +4163,23 @@ function ProviderEditPage({ name }: { name: string }) {
                 />
                 </Stack>
               ))}
-                <Row gap="xs" wrap align="center">
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    icon="add"
-                    onPress={() =>
-                      set(providerEditEndpoints, [
-                        ...read(providerEditEndpoints),
-                        { baseUrl: '', protocols: [] }
-                      ])
-                    }
-                  >
-                    Add endpoint
-                  </Button>
-                </Row>
+                {presetOwned ? null : (
+                  <Row gap="xs" wrap align="center">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      icon="add"
+                      onPress={() =>
+                        set(providerEditEndpoints, [
+                          ...read(providerEditEndpoints),
+                          { baseUrl: '', protocols: [] }
+                        ])
+                      }
+                    >
+                      Add endpoint
+                    </Button>
+                  </Row>
+                )}
               </FormGroup>
               <FormGroup title="Models" description="Model IDs, optionally `id | contextWindow | maxOutput`.">
                 <Textarea
@@ -5491,7 +5551,8 @@ function AddProviderPage() {
               </Text>
               {preset?.defaultModels.length ? (
                 <Text muted size="xs">
-                  Suggested models: {preset.defaultModels.join(', ')}
+                  Suggested models: {preset.defaultModels.slice(0, 8).join(', ')}
+                  {preset.defaultModels.length > 8 ? ` +${preset.defaultModels.length - 8} more` : ''}
                 </Text>
               ) : null}
               <InlineNameField
@@ -5522,6 +5583,21 @@ function AddProviderPage() {
             <WebChat />
           ) : (
             <Stack gap="sm">
+              <Select
+                label="Template"
+                value={read(customTemplate) || 'blank'}
+                placeholder="Blank"
+                options={[
+                  { value: 'blank', label: 'Blank' },
+                  ...read(templateList).map((item) => ({ value: item.id, label: item.name }))
+                ]}
+                onChange={(value) => applyCustomTemplate(value === 'blank' ? '' : value)}
+              />
+              {read(customTemplate) ? (
+                <Text muted size="xs">
+                  Third-party relay gateway · unofficial. The URL may go stale — you own it, and it has no models.dev pricing.
+                </Text>
+              ) : null}
               <Row gap="xs" align="center">
                 <Text size="xs" muted>
                   Provider name
@@ -6579,7 +6655,7 @@ function Settings() {
       </Card>
       <Card
         title="Configuration"
-        description="Import a Claude Code Router or OmniRoute config, export this one, or detect local router data."
+        description="Import a Claude Code Router or OmniRoute config, export this one, detect local router data, or refresh the models.dev catalog."
       >
         <Import />
       </Card>
@@ -7118,6 +7194,9 @@ function Import() {
         </Button>
         <Button variant="outline" icon="refresh" onPress={() => void checkLocalRouters()} disabled={isDetecting}>
           {isDetecting ? 'Detecting…' : 'Detect local routers'}
+        </Button>
+        <Button variant="outline" icon="refresh" onPress={() => void refreshModelsDevCatalog()}>
+          Refresh models.dev
         </Button>
       </Row>
 
