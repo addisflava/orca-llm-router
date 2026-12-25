@@ -83,7 +83,7 @@ export const PROVIDER_PRESETS = [
   { id: 'nvidia', name: 'NVIDIA', baseUrl: 'https://integrate.api.nvidia.com/v1', capabilities: ['openai_chat_completions'], defaultModels: ['nvidia/nemotron-3-super-120b-a12b', 'nvidia/nemotron-3-ultra-550b-a55b'], websiteUrl: 'https://build.nvidia.com/models' },
   // models.dev lists /inference/go/openai/v1; the usage meter still answers on
   // the zen path, so its endpoint is kept as a full URL of its own.
-  { id: 'opencode-go', name: 'OpenCode Go', baseUrl: 'https://opencode.ai/inference/go/openai/v1', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://opencode.ai/docs/go/', usage: { endpoint: 'https://opencode.ai/zen/go/v1/usage', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'opencode-go', name: 'OpenCode Go', baseUrl: 'https://opencode.ai/inference/go/openai/v1', protocolBaseUrls: { anthropic: 'https://opencode.ai/inference/go/anthropic/v1' }, capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://opencode.ai/docs/go/', usage: { endpoint: 'https://opencode.ai/zen/go/v1/usage', auth: 'provider-api-key', mapping: { meters: [
     { id: 'opencode_go_5h', kind: 'quota', label: '5h limit', limit: 100, remaining: '100 - $.usage.rolling.percent', used: '$.usage.rolling.percent', unit: '%', window: '5h' },
     { id: 'opencode_go_weekly', kind: 'quota', label: 'Weekly limit', limit: 100, remaining: '100 - $.usage.weekly.percent', used: '$.usage.weekly.percent', unit: '%', window: 'weekly' },
     { id: 'opencode_go_monthly', kind: 'quota', label: 'Monthly limit', limit: 100, remaining: '100 - $.usage.monthly.percent', used: '$.usage.monthly.percent', unit: '%', window: 'monthly' }
@@ -219,6 +219,13 @@ export function resolvePresetEndpoints(preset, catalog) {
   for (const info of Object.values(catalogEntryForPreset(preset, catalog)?.modelApis ?? {})) {
     if (!info?.api || !info?.protocol || !protocols.includes(info.protocol)) continue
     if (!byProtocol.has(info.protocol)) byProtocol.set(info.protocol, info.api)
+  }
+  // Without a catalog (fresh install, offline) a preset can still name its
+  // per-protocol base URLs (opencode-go's Anthropic models live on their own
+  // host), so the fallback does not send them to the provider-level URL.
+  for (const [protocol, api] of Object.entries(preset?.protocolBaseUrls ?? {})) {
+    if (!api || !protocols.includes(protocol) || byProtocol.has(protocol)) continue
+    byProtocol.set(protocol, api)
   }
   const endpoints = []
   const plain = protocols.filter((protocol) => !byProtocol.has(protocol))
@@ -1192,12 +1199,16 @@ export function convertOmniRouteConfig(omni, options = {}) {
         (p) => p.id === presetSlug || slug(p.name) === providerSlug
       )
       if (preset) {
-        const protocols = [...new Set((preset.capabilities ?? []).map(mapLegacyProtocol))]
+        // Imported providers are custom (no models.dev re-hydration later), so
+        // resolve the endpoints now – including a preset's own per-protocol
+        // base URLs (opencode-go's Anthropic host).
+        const endpoints = resolvePresetEndpoints(preset)
+        const protocols = [...new Set(endpoints.flatMap((endpoint) => endpoint.protocols))]
         provider = {
           name: preset.id,
           displayName: preset.name,
-          baseUrl: preset.baseUrl,
-          endpoints: [{ baseUrl: preset.baseUrl, protocols }],
+          baseUrl: endpoints[0]?.baseUrl ?? preset.baseUrl,
+          endpoints,
           protocols,
           models: (preset.defaultModels ?? []).map((id) => ({ id })),
           keys: [],
@@ -1210,7 +1221,9 @@ export function convertOmniRouteConfig(omni, options = {}) {
       } else {
         // Gateways models.dev does not list: build the custom provider from
         // the template so the old OmniRoute connection keeps a base URL.
-        const template = CUSTOM_PROVIDER_TEMPLATES.find((item) => item.id === presetSlug)
+        const template = CUSTOM_PROVIDER_TEMPLATES.find(
+          (item) => item.id === presetSlug || slug(item.name) === providerSlug
+        )
         if (template) {
           provider = {
             name: slug(template.id),

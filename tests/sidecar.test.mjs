@@ -134,7 +134,9 @@ const originalGlobalFetch = globalThis.fetch
 globalThis.fetch = (input, init) => {
   const url = typeof input === 'string' ? input : input?.url ?? String(input)
   if (url.includes('models.dev')) {
-    return Promise.resolve(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    return Promise.resolve(new Response(JSON.stringify({
+      openai: { api: 'https://api.openai.com/v1', models: { 'gpt-4o': {} } }
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
   }
   return originalGlobalFetch(input, init)
 }
@@ -6940,4 +6942,37 @@ test('convertOmniRouteConfig builds a custom provider from a gateway template', 
   assert.equal(provider.baseUrl, 'https://api.oceantoken.ai/v1')
   assert.deepEqual(provider.protocols, ['openai', 'responses', 'anthropic'])
   assert.equal(provider.usageFetch?.connectors[0].endpoint, 'https://api.oceantoken.ai/oceantoken/billing/summary')
+})
+
+test('opencode-go keeps its per-protocol host without a catalog', () => {
+  const preset = PROVIDER_PRESETS.find((item) => item.id === 'opencode-go')
+  assert.deepEqual(resolvePresetEndpoints(preset, {}), [
+    { baseUrl: 'https://opencode.ai/inference/go/openai/v1', protocols: ['openai', 'responses'] },
+    { baseUrl: 'https://opencode.ai/inference/go/anthropic/v1', protocols: ['anthropic'] }
+  ])
+})
+
+test('convertOmniRouteConfig matches gateway templates by display name too', () => {
+  const result = convertOmniRouteConfig({
+    providerConnections: [
+      { id: 'c1', provider: 'Fenno.ai', apiKey: 'k1' },
+      { id: 'c2', provider: 'Unity2.Ai', apiKey: 'k2' }
+    ]
+  })
+  const fenno = result.config.providers.find((item) => item.name === 'fenno')
+  assert.ok(fenno, 'Fenno.ai matched the fenno template')
+  assert.equal(fenno.baseUrl, 'https://api.fenno.ai')
+  assert.ok(result.config.providers.some((item) => item.name === 'unity2'), 'Unity2.Ai matched the unity2 template')
+})
+
+test('convertOmniRouteConfig splits opencode-go endpoints by protocol', () => {
+  const result = convertOmniRouteConfig({
+    providerConnections: [{ id: 'c1', provider: 'opencode-go', apiKey: 'k1' }]
+  })
+  const provider = result.config.providers.find((item) => item.name === 'opencode-go')
+  assert.ok(provider)
+  assert.deepEqual(provider.endpoints, [
+    { baseUrl: 'https://opencode.ai/inference/go/openai/v1', protocols: ['openai', 'responses'] },
+    { baseUrl: 'https://opencode.ai/inference/go/anthropic/v1', protocols: ['anthropic'] }
+  ])
 })

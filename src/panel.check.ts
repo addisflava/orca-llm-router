@@ -390,7 +390,8 @@ const presets = {
       capabilities: ['openai_chat_completions', 'openai_responses'],
       defaultModels: ['gpt-5', 'gpt-5-mini']
     }
-  ]
+  ],
+  templates: []
 }
 
 const populated = {

@@ -137,7 +137,7 @@ test('runtime models.dev costs flatten into price entries with tiers', () => {
   const entries = priceEntriesFromModelsDev(providers)
   assert.deepEqual(entries.map((entry) => `${entry.provider}/${entry.id}`), ['openai/gpt4', 'anthropic/claude'])
   const runtime = createPriceCatalog(entries)
-  close(estimateCostUsd({ provider: 'openai', model: 'gpt4', input: 1000, output: 10 }, runtime), (1000 * 3 + 10 * 4) / 1e6)
+  close(estimateCostUsd({ provider: 'openai', model: 'gpt4', input: 1001, output: 10 }, runtime), (1001 * 3 + 10 * 4) / 1e6)
   assert.equal(estimateCostUsd({ provider: 'openai', model: 'missing', input: 10 }, runtime), null)
   // No catalog yet (before the first models.dev fetch): unpriced, never invented.
   assert.deepEqual(quoteCost({ provider: 'openai', model: 'gpt4', tokens: { input: 10 } }, null), { usd: null, source: null })
@@ -155,7 +155,7 @@ test('compactModelCost normalizes models.dev costs and skips unpriced models', (
   assert.deepEqual(compactModelCost({
     input: 1, output: 2, context_over_200k: { input: 3, output: 4, cache_read: 1 }
   }), {
-    input: 1, output: 2, tiers: [{ size: 200_000, input: 3, output: 4, cacheRead: 1 }]
+    input: 1, output: 2, tiers: [{ size: 200_000, input: 3, output: 4, cacheRead: 1, cacheWrite: 0 }]
   })
   assert.equal(compactModelCost({ input: 1 }), null, 'input without output is not a usable cost')
   assert.equal(compactModelCost(undefined), null)
@@ -168,4 +168,25 @@ test('an undated model id wins the normalized key over its dated variants', () =
   ])
   assert.equal(resolvePriceEntry('openrouter', 'deepseek-v4.1-flash', runtime).id, 'deepseek/deepseek-v4.1-flash')
   assert.equal(resolvePriceEntry('openrouter', 'deepseek/deepseek-v4.1-flash-1017', runtime).id, 'deepseek/deepseek-v4.1-flash-1017')
+})
+
+test('a tier applies only once the context is above its size', () => {
+  const entry = { provider: 'openai', id: 'm', input: 1, output: 2, tiers: [{ size: 200_000, input: 10, output: 20 }] }
+  close(entryCostUsd(entry, { input: 200_000, output: 0 }), (200_000 * 1) / 1e6)
+  close(entryCostUsd(entry, { input: 200_001, output: 0 }), (200_001 * 10) / 1e6)
+})
+
+test('context_over_200k defaults missing cache rates to zero and does not duplicate a 200k tier', () => {
+  const withTier = compactModelCost({
+    input: 1, output: 2, cache_read: 0.1, cache_write: 0.2,
+    tiers: [{ input: 2, output: 4, tier: { size: 200_000 } }],
+    context_over_200k: { input: 2, output: 4 }
+  })
+  assert.equal(withTier.tiers.length, 1, 'the existing 200k tier is kept once')
+  const withOver = compactModelCost({ input: 1, output: 2, cache_read: 0.1, cache_write: 0.2, context_over_200k: { input: 2, output: 4 } })
+  assert.deepEqual(withOver.tiers, [{ size: 200_000, input: 2, output: 4, cacheRead: 0, cacheWrite: 0 }])
+  const runtime = createPriceCatalog([{ provider: 'x', id: 'm', ...withOver }])
+  const quote = quoteCost({ provider: 'x', model: 'm', tokens: { input: 250_000, output: 10, cacheRead: 100 } }, runtime)
+  assert.equal(quote.source, 'catalog', 'a cached request over 200k stays priced')
+  close(quote.usd, (250_000 * 2 + 10 * 4) / 1e6)
 })

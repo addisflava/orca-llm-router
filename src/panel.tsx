@@ -6647,7 +6647,7 @@ function Settings() {
       </Card>
       <Card
         title="Configuration"
-        description="Import a Claude Code Router or OmniRoute config, export this one, or detect local router data."
+        description="Import a Claude Code Router or OmniRoute config, export this one, detect local router data, or refresh the models.dev catalog."
       >
         <Import />
       </Card>

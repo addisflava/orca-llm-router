@@ -174,6 +174,8 @@ Orca LLM Router includes **native web-chat transports** for **DeepSeek Web** (`c
 | **Qiniu AI** | `openai`, `anthropic` | API Key |
 | **Local Models (Ollama, LM Studio, vLLM)** | `openai`, `anthropic`, `gemini` | Self-Hosted / Localhost |
 
+Third-party relay gateways that models.dev does not list (Fenno, Infistar, RunAPI, OceanToken, Unity2, code0, claudeapi, Y-API) are not presets: **Add provider → Custom provider** offers a **Template** select that prefills a custom provider, and you own its URL.
+
 ---
 
 ## Supported Coding Agents

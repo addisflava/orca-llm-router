@@ -1548,6 +1548,8 @@ function clearSavedLogs() {
 /** @type {import('orca/worker').Activate} */
 export default async function activate(orca) {
   activeOrca = orca
+  // A sync left over from a previous activation must not answer this one.
+  modelsDevSync = null
   const stored = await storageGet(orca, CONFIG_KEY)
   const storedRuntime = await storageGet(orca, RUNTIME_KEY)
   const storedCatalog = await storageGet(orca, MODELS_DEV_CATALOG_KEY)
@@ -2722,9 +2724,15 @@ async function fetchModelsDevData() {
       if (!response.ok) throw new Error(`models.dev returned ${response.status}`)
       const data = await response.json()
       // A 200 with an empty or malformed body must not wipe the stored catalog.
-      if (!data || typeof data !== 'object' || Array.isArray(data) || !Object.keys(data).length) {
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
         throw new Error('models.dev returned an empty catalog')
       }
+      // {"message": "rate limited"} is a non-empty object too: require at
+      // least one provider-shaped entry.
+      const usable = Object.values(data).some(
+        (provider) => provider && typeof provider === 'object' && provider.models && typeof provider.models === 'object'
+      )
+      if (!usable) throw new Error('models.dev returned no usable providers')
       return data
     } catch (cause) {
       lastError = cause
@@ -2772,18 +2780,19 @@ async function syncModelsDevWindowsNow(orca, { force = false } = {}) {
   const hydrated = applyPresetUrls(normalizeConfig(config), modelsDevCatalog)
   const urlsChanged = JSON.stringify(hydrated.providers) !== JSON.stringify(config?.providers)
   const { windows, providerCount } = modelsDevWindowsForConfig(hydrated, data, at)
-  const next = structuredClone(hydrated)
-  next.modelWindows = { ...(next.modelWindows ?? {}) }
-  let changed = false
+  const updates = {}
   for (const [key, entry] of Object.entries(windows)) {
-    if (JSON.stringify(next.modelWindows[key]) === JSON.stringify(entry)) continue
-    next.modelWindows[key] = entry
-    changed = true
+    if (JSON.stringify(hydrated.modelWindows?.[key]) === JSON.stringify(entry)) continue
+    updates[key] = entry
   }
   await orca.storage.set(MODELS_DEV_SYNC_KEY, { at, providers: providerCount }).catch(() => {})
-  config = jsonSafe(normalizeConfig(next))
+  // A panel save may have landed while we awaited: apply the window cache to
+  // the config as it is now instead of overwriting it with the snapshot above.
+  const latest = normalizeConfig(applyPresetUrls(normalizeConfig(config), modelsDevCatalog))
+  latest.modelWindows = { ...(latest.modelWindows ?? {}), ...updates }
+  config = jsonSafe(normalizeConfig(latest))
   await orca.storage.set(CONFIG_KEY, jsonSafe(stripPresetUrls(config))).catch(() => {})
-  return { ok: true, changed: changed || urlsChanged }
+  return { ok: true, changed: Object.keys(updates).length > 0 || urlsChanged }
 }
 
 // Refresh in the background: startup and Fetch models must not wait on a
@@ -2887,6 +2896,9 @@ export async function deactivate() {
     clearInterval(modelsDevTimer)
     modelsDevTimer = null
   }
+  modelsDevSync = null
+  modelsDevCatalog = {}
+  priceCatalog = createPriceCatalog([])
   await sidecar?.stop?.().catch(() => {})
   boundAddress = null
   activeOrca = null

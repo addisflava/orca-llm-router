@@ -83,7 +83,13 @@ export function compactModelCost(cost) {
   if (over && typeof over === 'object') {
     const overRates = ratesFromModelsDev(over)
     if (isRate(overRates.input) && isRate(overRates.output)) {
-      compact.tiers = [...(compact.tiers ?? []), { size: 200_000, ...overRates }].sort((a, b) => a.size - b.size)
+      const tiers = compact.tiers ?? []
+      // A model may already list a 200k tier; one 200k tier is enough.
+      if (!tiers.some((tier) => tier.size === 200_000)) {
+        // Missing cache rates in the over-200k block count as 0 (as OpenCode
+        // does), so a cached request stays priced instead of going unpriced.
+        compact.tiers = [...tiers, { size: 200_000, cacheRead: 0, cacheWrite: 0, ...overRates }].sort((a, b) => a.size - b.size)
+      }
     }
   }
   return compact
@@ -128,7 +134,8 @@ export function resolvePriceEntry(provider, model, catalog) {
 function ratesFor(entry, promptTokens) {
   let rates = entry
   for (const tier of entry.tiers ?? []) {
-    if (tier.size <= promptTokens && (!rates.size || tier.size > rates.size)) rates = tier
+    // OpenCode picks a tier only when the context is strictly above its size.
+    if (tier.size < promptTokens && (!rates.size || tier.size > rates.size)) rates = tier
   }
   return rates
 }
