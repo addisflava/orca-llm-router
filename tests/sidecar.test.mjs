@@ -32,6 +32,7 @@ const {
   modelsDevCandidates,
   modelsDevIndex,
   modelsDevLimits,
+  modelsDevLimitsById,
   modelsDevWindowsForConfig,
   restoreCodexGlobal,
   usageMayClearMark,
@@ -6902,6 +6903,50 @@ test('modelsDevWindowsForConfig matches base URL and dated model ids', () => {
   assert.equal(windows[`url:${baseUrl}\u0000kimi-k3`], undefined)
   // Discovery already learned glm-5.3 and must not be overwritten.
   assert.equal(windows[`url:${baseUrl}\u0000glm-5.3`], undefined)
+})
+
+test('modelsDevLimitsById indexes by provider id, including providers with no api', () => {
+  const catalog = {
+    openai: { models: { 'gpt-4.1': { limit: { context: 1_047_576, output: 32_768 } } } },
+    anthropic: { api: 'https://api.anthropic.com/v1', models: { 'claude-haiku-4-5': { limit: { context: 200_000, output: 64_000 } } } },
+    'no-window': { models: { x: { limit: {} } } }
+  }
+  const byId = modelsDevLimitsById(catalog)
+  assert.deepEqual([...byId.keys()], ['openai', 'anthropic'])
+  assert.deepEqual(byId.get('openai').get('gpt-4.1'), { contextWindow: 1_047_576, maxOutput: 32_768 })
+  // The URL index still skips a row with no api (it only serves custom providers).
+  assert.equal(modelsDevIndex(catalog).has('https://api.openai.com/v1'), false)
+})
+
+test('modelsDevWindowsForConfig reads a preset limits by preset id (no api in the catalog)', () => {
+  const baseUrl = 'https://api.openai.com/v1'
+  const config = normalizeConfig({
+    providers: [{
+      name: 'openai',
+      type: 'preset',
+      preset: 'openai',
+      baseUrl,
+      protocols: ['openai'],
+      keys: [],
+      models: [{ id: 'gpt-4.1' }]
+    }]
+  })
+  const catalog = {
+    openai: { name: 'OpenAI', models: { 'gpt-4.1': { limit: { context: 1_047_576, output: 32_768 } } } }
+  }
+  const { windows } = modelsDevWindowsForConfig(config, catalog, 42)
+  assert.deepEqual(windows[`url:${baseUrl}\u0000gpt-4.1`], {
+    contextWindow: 1_047_576,
+    maxOutput: 32_768,
+    source: 'models-dev',
+    at: 42
+  })
+  // A custom provider has no preset id; the catalog row has no api, so the
+  // URL index does not match it either.
+  const custom = normalizeConfig({
+    providers: [{ name: 'custom', baseUrl, protocols: ['openai'], keys: [], models: [{ id: 'gpt-4.1' }] }]
+  })
+  assert.deepEqual(modelsDevWindowsForConfig(custom, catalog, 42).windows, {})
 })
 
 
