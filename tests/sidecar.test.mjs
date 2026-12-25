@@ -36,6 +36,8 @@ const {
   restoreCodexGlobal,
   usageMayClearMark,
   usageShowsHeadroom,
+  webchatSecretKey,
+  deactivate,
   default: activate
 } = await import('../worker/main.mjs')
 import {
@@ -5037,6 +5039,211 @@ test('router.usageProbe panel handler returns JSON-safe output when no connector
     assert.notEqual(value, undefined, `${key} must not be undefined`)
   }
   assert.doesNotThrow(() => JSON.parse(JSON.stringify(result)))
+})
+
+test('webchatSecretKey derives the key from the resolved transport, not deepseek-web', () => {
+  assert.equal(
+    webchatSecretKey(undefined, 'qwen-web'),
+    'webchat:qwen-web:auth',
+    'a provider that does not exist yet keeps its own transport'
+  )
+  assert.equal(
+    webchatSecretKey({ transport: 'qwen-web', keys: [] }, 'qwen-web'),
+    'webchat:qwen-web:auth',
+    'an existing provider with no keys derives from its transport'
+  )
+  assert.equal(
+    webchatSecretKey({ transport: 'qwen-web', keys: [{ id: 'disabled', secretKey: 'OLD', enabled: false }, { id: 'auth', secretKey: 'CUSTOM_QWEN', enabled: true }] }, 'qwen-web'),
+    'CUSTOM_QWEN',
+    'an existing provider keeps its enabled key name'
+  )
+  assert.equal(
+    webchatSecretKey({ transport: 'deepseek-web', keys: [{ id: 'auth', secretKey: 'webchat:deepseek-web:auth', enabled: false }] }, 'deepseek-web'),
+    'webchat:deepseek-web:auth',
+    'a disabled key is still the fallback when nothing else is enabled'
+  )
+  assert.equal(
+    webchatSecretKey(undefined, null),
+    'webchat:deepseek-web:auth',
+    'the legacy default only applies when no transport is known'
+  )
+})
+
+// Activates the worker with an in-memory store/vault, like the panel handler
+// tests above, and returns the registered handler caller plus both maps.
+// `fetch` is installed before activation so nothing in the worker can reach
+// the network; `restore()` puts the real one back.
+async function activateWebChatHarness({ providers, secrets: seedSecrets = {}, fetch: fetchMock = null } = {}) {
+  const store = new Map()
+  const secrets = new Map(Object.entries(seedSecrets))
+  const handlers = new Map()
+  const clone = (value) => JSON.parse(JSON.stringify(value))
+  // Skip the background models.dev sync so activation never tries to download.
+  // The catalog carries preset URLs, so a fresh sync stamp alone does not skip
+  // the first fetch — the cached catalog has to be non-empty too.
+  store.set('router.modelsDevSynced', { at: Date.now() })
+  store.set('router.modelsDevCatalog', {
+    at: Date.now(),
+    providers: { 'opencode-go': { api: 'https://opencode.ai/inference/go/openai/v1' } }
+  })
+  store.set('router.config', clone(normalizeConfig({
+    providers,
+    routes: [],
+    aliases: {},
+    clientKeys: [],
+    agentProfiles: DEFAULT_CONFIG.agentProfiles
+  })))
+  const orca = {
+    storage: {
+      get: async (key) => (store.has(key) ? clone(store.get(key)) : null),
+      set: async (key, value) => store.set(key, clone(value))
+    },
+    settings: {
+      get: async () => ({ enabled: false, port: 18080, bindHost: '127.0.0.1', timeoutMs: 600000, retries: 2, baseDelayMs: 0 })
+    },
+    secrets: {
+      get: async (key) => (secrets.has(key) ? secrets.get(key) : null),
+      set: async (key, value) => secrets.set(key, value),
+      delete: async (key) => secrets.delete(key)
+    },
+    host: { call: async () => null },
+    panels: { handle: (name, fn) => handlers.set(name, fn), post: () => {} },
+    commands: { register: () => {} },
+    hooks: { on: () => {} },
+    events: { on: () => {} },
+    log: () => {}
+  }
+  const originalFetch = globalThis.fetch
+  if (fetchMock) globalThis.fetch = fetchMock
+  try {
+    await activate(orca)
+  } catch (error) {
+    globalThis.fetch = originalFetch
+    throw error
+  }
+  return {
+    store,
+    secrets,
+    call: (name, input) => handlers.get(name)(input),
+    restore: async () => {
+      globalThis.fetch = originalFetch
+      await deactivate()
+    }
+  }
+}
+
+const qwenProbeFetch = async (url) => {
+  if (String(url).includes('chat.qwen.ai/api/v2/chats/new')) {
+    return new Response(JSON.stringify({ data: { id: 'qwen-chat-1' } }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  throw new Error(`unexpected fetch: ${url}`)
+}
+
+test('router.webchat.auth.paste stores a not-yet-added qwen-web provider under its own secret key', async () => {
+  const deepseek = providerFromPreset('deepseek-web', { apiKeySecretKey: 'webchat:deepseek-web:auth' })
+  const deepseekSession = JSON.stringify({ token: 'DS-TOKEN', cookie: 'ds-cookie' })
+  const harness = await activateWebChatHarness({
+    providers: [deepseek],
+    secrets: { 'webchat:deepseek-web:auth': deepseekSession },
+    fetch: qwenProbeFetch
+  })
+  try {
+    // A qwen-web provider the config does not have yet must still name its own
+    // secret instead of returning '' or falling back to deepseek-web.
+    const before = await harness.call('router.webchat.auth.status', { provider: 'qwen-web' })
+    assert.equal(before.configured, false)
+    assert.equal(before.secretKey, 'webchat:qwen-web:auth')
+
+    const pasted = await harness.call('router.webchat.auth.paste', { provider: 'qwen-web', json: { token: 'QWEN-TOKEN' } })
+    assert.equal(pasted.secretKey, 'webchat:qwen-web:auth')
+    assert.equal(harness.secrets.get('webchat:deepseek-web:auth'), deepseekSession, 'the existing deepseek-web session is untouched')
+    assert.match(harness.secrets.get('webchat:qwen-web:auth'), /QWEN-TOKEN/)
+
+    const saved = harness.store.get('router.config')
+    const qwen = saved.providers.find((item) => item.transport === 'qwen-web')
+    assert.ok(qwen, 'the qwen-web provider is created')
+    assert.deepEqual(qwen.keys.map((key) => key.secretKey), ['webchat:qwen-web:auth'], 'the new provider points at its own secret')
+    assert.equal(saved.providers.find((item) => item.transport === 'deepseek-web').keys[0].secretKey, 'webchat:deepseek-web:auth')
+
+    const after = await harness.call('router.webchat.auth.status', { provider: 'qwen-web' })
+    const deepseekAfter = await harness.call('router.webchat.auth.status', { provider: 'deepseek-web' })
+    assert.equal(after.configured, true)
+    assert.equal(after.secretKey, 'webchat:qwen-web:auth')
+    assert.equal(deepseekAfter.configured, true, 'deepseek-web still reads its own session')
+  } finally {
+    await harness.restore()
+  }
+})
+
+test('router.webchat.auth.paste keeps an existing web-chat provider key name', async () => {
+  const qwen = providerFromPreset('qwen-web', { apiKeySecretKey: 'CUSTOM_QWEN_KEY' })
+  const harness = await activateWebChatHarness({
+    providers: [qwen],
+    secrets: { CUSTOM_QWEN_KEY: JSON.stringify({ token: 'OLD-QWEN' }) },
+    fetch: qwenProbeFetch
+  })
+  try {
+    const pasted = await harness.call('router.webchat.auth.paste', { provider: 'qwen-web', json: { token: 'NEW-QWEN' } })
+    assert.equal(pasted.secretKey, 'CUSTOM_QWEN_KEY')
+    assert.match(harness.secrets.get('CUSTOM_QWEN_KEY'), /NEW-QWEN/)
+    assert.equal(harness.secrets.has('webchat:qwen-web:auth'), false, 'no second secret is created for an existing provider')
+  } finally {
+    await harness.restore()
+  }
+})
+
+test('router.webchat.auth handlers find a renamed provider by its transport', async () => {
+  const qwen = { ...providerFromPreset('qwen-web', { apiKeySecretKey: 'CUSTOM_QWEN_KEY' }), name: 'my-qwen' }
+  const harness = await activateWebChatHarness({
+    providers: [qwen],
+    secrets: { CUSTOM_QWEN_KEY: JSON.stringify({ token: 'OLD-QWEN' }) },
+    fetch: qwenProbeFetch
+  })
+  try {
+    // The panel always sends the transport id, never the renamed provider name.
+    const before = await harness.call('router.webchat.auth.status', { provider: 'qwen-web' })
+    assert.equal(before.configured, true, 'status resolves the renamed provider')
+    assert.equal(before.secretKey, 'CUSTOM_QWEN_KEY')
+
+    const pasted = await harness.call('router.webchat.auth.paste', { provider: 'qwen-web', json: { token: 'NEW-QWEN' } })
+    assert.equal(pasted.secretKey, 'CUSTOM_QWEN_KEY')
+    assert.match(harness.secrets.get('CUSTOM_QWEN_KEY'), /NEW-QWEN/)
+    assert.equal(harness.secrets.has('webchat:qwen-web:auth'), false, 'no orphan secret is written for a renamed provider')
+    const saved = harness.store.get('router.config')
+    assert.deepEqual(saved.providers.map((item) => [item.name, item.keys[0].secretKey]), [['my-qwen', 'CUSTOM_QWEN_KEY']], 'the renamed provider is not duplicated or re-keyed')
+  } finally {
+    await harness.restore()
+  }
+})
+
+test('router.webchat.resetSession resolves the transport from the provider or its transport name', async () => {
+  const deepseek = providerFromPreset('deepseek-web', { apiKeySecretKey: 'webchat:deepseek-web:auth' })
+  const customNamed = { ...providerFromPreset('qwen-web', { apiKeySecretKey: 'webchat:qwen-web:auth' }), name: 'my-qwen' }
+  // Activate drops web-chat providers whose secrets are missing/unreadable, so
+  // seed a valid session for each one to keep them in the config.
+  let unexpectedNetwork = 0
+  const harness = await activateWebChatHarness({
+    providers: [deepseek, customNamed],
+    secrets: {
+      'webchat:deepseek-web:auth': JSON.stringify({ token: 'DS-TOKEN', cookie: 'ds-cookie' }),
+      'webchat:qwen-web:auth': JSON.stringify({ token: 'QWEN-TOKEN' })
+    },
+    fetch: async (url) => {
+      unexpectedNetwork++
+      throw new Error(`unexpected fetch: ${url}`)
+    }
+  })
+  try {
+    const byTransportName = await harness.call('router.webchat.resetSession', { provider: 'qwen-web', all: true })
+    assert.equal(byTransportName.key, 'webchat:qwen-web:*', 'a transport name does not fall back to deepseek-web')
+    const byProviderName = await harness.call('router.webchat.resetSession', { provider: 'my-qwen', all: true })
+    assert.equal(byProviderName.key, 'webchat:qwen-web:*', 'a renamed provider uses its own transport')
+    const unknown = await harness.call('router.webchat.resetSession', { provider: 'not-a-provider', all: true })
+    assert.deepEqual(unknown, { ok: true, removed: 0, key: '' }, 'an unknown name is a no-op instead of clearing deepseek-web')
+    assert.equal(unexpectedNetwork, 0, 'resetSession makes no upstream calls')
+  } finally {
+    await harness.restore()
+  }
 })
 
 test('router.keyUsage does not let a cached reading clear a mark written after it', async () => {
