@@ -494,15 +494,21 @@ async function refreshUsage(targetWindow?: UsageWindow) {
   }
 }
 
-async function refresh({ clearError = true }: { clearError?: boolean } = {}) {
+async function refresh({ clearError = true, presets = false }: { clearError?: boolean; presets?: boolean } = {}) {
   if (clearError) set(error, '')
   try {
     const activeWindow = currentUsageWindow()
-    const [status, loadedConfig, metrics, presets] = await Promise.all([
+    // The preset list is the whole models.dev catalog (~300 providers): fetch
+    // it on the first load and after an explicit catalog refresh, not on
+    // every 5-second status poll.
+    const loadPresets = presets || read(presetList).length === 0
+    const [status, loadedConfig, metrics, presetsResult] = await Promise.all([
       plugin.request('router.status', {}),
       plugin.request('router.config.get', {}),
       plugin.request('router.usage', { window: activeWindow }).catch(() => null),
-      plugin.request('router.presets', {}).catch(() => ({ presets: [] as ProviderPreset[], templates: [] as CustomProviderTemplate[] }))
+      loadPresets
+        ? plugin.request('router.presets', {}).catch(() => ({ presets: [] as ProviderPreset[], templates: [] as CustomProviderTemplate[] }))
+        : Promise.resolve(null)
     ])
     set(running, status.running)
     set(host, status.host)
@@ -518,8 +524,10 @@ async function refresh({ clearError = true }: { clearError?: boolean } = {}) {
     if (read(logLive)) set(logs, status.logs)
     set(config, loadedConfig.config)
     set(usage, metrics)
-    set(presetList, presets.presets)
-    set(templateList, presets.templates ?? [])
+    if (presetsResult) {
+      set(presetList, presetsResult.presets)
+      set(templateList, presetsResult.templates ?? [])
+    }
   } catch (cause) {
     set(error, `Status failed: ${(cause as Error).message}`)
   } finally {
@@ -2379,7 +2387,7 @@ async function refreshModelsDevCatalog() {
   try {
     const result = await plugin.request('router.modelsDev.refresh', {})
     flash(`models.dev catalog refreshed (${result.providers} provider${result.providers === 1 ? '' : 's'}).`)
-    await refresh()
+    await refresh({ presets: true })
   } catch (cause) {
     set(error, `models.dev refresh failed: ${(cause as Error).message}`)
   }

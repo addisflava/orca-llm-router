@@ -1438,9 +1438,12 @@ async function stopSidecar(orca) {
 
 function validateConfig(next) {
   if (!Array.isArray(next?.providers)) return 'providers must be an array'
+  // Without a synced catalog every catalog-only preset id looks unknown, so
+  // only a loaded catalog can tell a removed preset from a valid one.
+  const catalogLoaded = Object.keys(modelsDevCatalog).length > 0
   for (const provider of next.providers) {
     if (!provider?.name) return 'each provider needs a name'
-    if (provider.preset && !presetFor(provider.preset, modelsDevCatalog)) {
+    if (provider.preset && catalogLoaded && !presetFor(provider.preset, modelsDevCatalog)) {
       return `provider ${provider.name} names unknown preset ${provider.preset}`
     }
     // Preset providers resolve their URL from models.dev and web-chat
@@ -2238,7 +2241,7 @@ export default async function activate(orca) {
     } else if (!key && secretKey) {
       key = secretsCache.get(secretKey) ?? undefined
     }
-    const { models, limits } = await fetchModels({ baseUrl: resolvedBaseUrl, protocols: resolvedProtocols, key })
+    const { models, limits } = await fetchModels({ baseUrl: resolvedBaseUrl, protocols: resolvedProtocols, key, preset: target?.type === 'preset' })
     await rememberModelLimits(orca, { provider: name, baseUrl: resolvedBaseUrl, limits })
     refreshModelsDev(orca)
     return { ok: true, models, limits, provider: name ?? null }
@@ -2260,7 +2263,8 @@ export default async function activate(orca) {
           const { models, limits } = await fetchModels({
             baseUrl,
             protocols: provider.protocols ?? provider.capabilities ?? [],
-            key
+            key,
+            preset: provider.type === 'preset'
           })
           return { provider: provider.name, baseUrl, models, limits }
         } catch (cause) {
@@ -2519,15 +2523,18 @@ export default async function activate(orca) {
 function providerProbe(provider, key) {
   const baseUrl = normalizeBaseUrlInput(provider.baseUrl ?? provider.endpoints?.[0]?.baseUrl ?? '')
   const protocols = (provider.protocols ?? provider.capabilities ?? []).map(String)
+  // A preset base is the models.dev SDK base: its version is part of the URL,
+  // so the models path is version-less.
+  const preset = Boolean(provider.preset)
   const onlyGemini = protocols.includes('gemini') && !['openai', 'anthropic', 'responses', 'passthrough'].some((p) => protocols.includes(p))
   if (onlyGemini) {
-    return { url: joinUpstreamUrl(baseUrl, '/v1beta/models'), headers: key ? { 'x-goog-api-key': key } : {}, protocol: 'gemini' }
+    return { url: joinUpstreamUrl(baseUrl, preset ? '/models' : '/v1beta/models'), headers: key ? { 'x-goog-api-key': key } : {}, protocol: 'gemini' }
   }
   const onlyAnthropic = protocols.includes('anthropic') && !['openai', 'responses', 'passthrough'].some((p) => protocols.includes(p))
   if (onlyAnthropic) {
-    return { url: joinUpstreamUrl(baseUrl, '/v1/models'), headers: { ...(key ? { 'x-api-key': key } : {}), 'anthropic-version': '2023-06-01' }, protocol: 'anthropic' }
+    return { url: joinUpstreamUrl(baseUrl, preset ? '/models' : '/v1/models'), headers: { ...(key ? { 'x-api-key': key } : {}), 'anthropic-version': '2023-06-01' }, protocol: 'anthropic' }
   }
-  return { url: joinUpstreamUrl(baseUrl, '/v1/models'), headers: key ? { authorization: `Bearer ${key}` } : {}, protocol: 'openai' }
+  return { url: joinUpstreamUrl(baseUrl, preset ? '/models' : '/v1/models'), headers: key ? { authorization: `Bearer ${key}` } : {}, protocol: 'openai' }
 }
 
 // Ask an endpoint for its model list, using the probe that matches its
@@ -2536,8 +2543,8 @@ function providerProbe(provider, key) {
 // context/output windows the provider happens to expose; OpenAI does not
 // define them, but OpenRouter, Gemini, vLLM and most gateways do under one of
 // the aliases handled by extractModelLimits().
-async function fetchModels({ baseUrl, protocols, key } = {}) {
-  const probe = providerProbe({ baseUrl, protocols: protocols ?? [] }, key)
+async function fetchModels({ baseUrl, protocols, key, preset } = {}) {
+  const probe = providerProbe({ baseUrl, protocols: protocols ?? [], preset }, key)
   const res = await fetch(probe.url, { method: 'GET', headers: probe.headers, signal: AbortSignal.timeout(12000) })
   if (res.status === 401 || res.status === 403) {
     throw new Error(

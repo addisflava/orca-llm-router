@@ -73,6 +73,7 @@ import {
   joinUpstreamUrl,
   normalizeBaseUrlInput,
   normalizeProvider,
+  presetPath,
   matchRoute,
   normalizeConfig,
   normalizeResponsesCustomTools,
@@ -151,7 +152,7 @@ const anthropicProvider = {
   name: 'anthropic',
   type: 'preset',
   preset: 'anthropic',
-  baseUrl: 'https://api.anthropic.com',
+  baseUrl: 'https://api.anthropic.com/v1',
   protocols: ['anthropic'],
   models: [{ id: 'claude-sonnet-4-20250514', description: 'Strong coding model' }],
   keys: []
@@ -194,6 +195,63 @@ function testConfig(overrides = {}) {
 test('joinUpstreamUrl strips a duplicate /v1', () => {
   assert.equal(joinUpstreamUrl('https://api.openai.com/v1/', '/v1/chat/completions'), 'https://api.openai.com/v1/chat/completions')
   assert.equal(joinUpstreamUrl('https://api.anthropic.com', '/v1/messages'), 'https://api.anthropic.com/v1/messages')
+})
+
+test('presetPath drops the version a models.dev base URL already carries', () => {
+  assert.equal(presetPath('/v1/chat/completions'), '/chat/completions')
+  assert.equal(presetPath('/v1/messages'), '/messages')
+  assert.equal(presetPath('/v1beta/models/gemini:generateContent'), '/models/gemini:generateContent')
+  assert.equal(presetPath('/health'), '/health')
+})
+
+test('a preset base URL is an SDK base: the endpoint path is version-less', async () => {
+  const seen = []
+  const presetProvider = (name, preset, baseUrl) => ({
+    name,
+    type: 'preset',
+    preset,
+    baseUrl,
+    endpoints: [{ baseUrl, protocols: ['openai'] }],
+    protocols: ['openai'],
+    models: [{ id: 'm' }],
+    keys: [{ id: 'k1', secretKey: `${name}-key`, enabled: true }]
+  })
+  const config = testConfig({
+    providers: [
+      presetProvider('zhipuai', 'zhipuai', 'https://open.bigmodel.cn/api/paas/v4'),
+      presetProvider('copilot', 'github-copilot', 'https://api.githubcopilot.com'),
+      {
+        name: 'custom',
+        type: 'custom',
+        baseUrl: 'https://api.custom.test',
+        protocols: ['openai'],
+        models: [{ id: 'm' }],
+        keys: [{ id: 'k1', secretKey: 'custom-key', enabled: true }]
+      }
+    ]
+  })
+  const reply = () => new Response(JSON.stringify({
+    id: 'r', choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 1, completion_tokens: 1 }
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  await withSidecar(config, async (url) => {
+    seen.push(url)
+    return reply()
+  }, async (base) => {
+    for (const model of ['zhipuai/m', 'copilot/m', 'custom/m']) {
+      const res = await fetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }] })
+      })
+      assert.equal(res.status, 200)
+    }
+    assert.deepEqual(seen, [
+      'https://open.bigmodel.cn/api/paas/v4/chat/completions',
+      'https://api.githubcopilot.com/chat/completions',
+      // A custom provider keeps the old join rule: an unversioned base gets /v1.
+      'https://api.custom.test/v1/chat/completions'
+    ])
+  }, { 'zhipuai-key': 'sk-z', 'copilot-key': 'sk-c', 'custom-key': 'sk-x' })
 })
 
 test('normalizeBaseUrlInput recovers a base URL from a pasted chat endpoint', () => {
@@ -594,10 +652,16 @@ test('a preset with no address is not routable and stays out of the picker', () 
   const catalog = {
     groq: { name: 'Groq', npm: '@ai-sdk/groq', models: ['llama-3.3-70b'] },
     deepseek: { name: 'DeepSeek', api: 'https://api.deepseek.com', npm: '@ai-sdk/openai-compatible', models: [] },
-    openai: { name: 'OpenAI', npm: '@ai-sdk/openai', models: ['gpt-5'] }
+    openai: { name: 'OpenAI', npm: '@ai-sdk/openai', models: ['gpt-5'] },
+    cloudflare: {
+      name: 'Cloudflare', api: 'https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1',
+      npm: '@ai-sdk/openai-compatible', models: []
+    }
   }
   // models.dev carries no `api` for groq and there is no local fallback.
   assert.equal(presetRoutable(presetFor('groq', catalog), catalog), false)
+  // A `${VAR}` placeholder from the catalog is not a usable base URL either.
+  assert.equal(presetRoutable(presetFor('cloudflare', catalog), catalog), false)
   // A catalog `api` resolves; so does the local fallback when the catalog lacks one.
   assert.equal(presetRoutable(presetFor('deepseek', catalog), catalog), true)
   assert.equal(presetRoutable(presetFor('openai', catalog), catalog), true)
@@ -631,7 +695,7 @@ test('preset base URLs follow the models.dev catalog entry of the same id', () =
   assert.equal(resolvePresetBaseUrl(preset('google'), catalog), 'https://catalog.example.test/v1beta')
   assert.equal(resolvePresetBaseUrl(preset('opencode-go'), catalog), 'https://opencode.example.test/go/v1')
   // Without a catalog only override-backed presets exist, with their fallback URL.
-  assert.equal(resolvePresetBaseUrl(presetFor('google', {}), {}), 'https://generativelanguage.googleapis.com')
+  assert.equal(resolvePresetBaseUrl(presetFor('google', {}), {}), 'https://generativelanguage.googleapis.com/v1beta')
   assert.equal(presetFor('alibaba-cn', {}), null, 'a catalog-only provider has no preset without a catalog')
 })
 
@@ -775,6 +839,13 @@ test('webchat presets become webchat providers with no URL', () => {
   assert.equal(provider.transport, 'deepseek-web')
   assert.equal(provider.preset, undefined)
   assert.equal(provider.baseUrl, undefined)
+})
+
+test('providerFromPreset returns the slugged provider name that gets stored', () => {
+  const catalog = { 'wafer.ai': { name: 'Wafer', api: 'https://api.wafer.ai/v1', npm: '@ai-sdk/openai-compatible', models: ['m'] } }
+  const provider = providerFromPreset('wafer.ai', { name: 'wafer.ai', catalog })
+  assert.equal(provider.name, 'wafer-ai')
+  assert.equal(normalizeConfig({ providers: [provider] }).providers[0].name, provider.name)
 })
 
 test('a preset usage endpoint follows the hydrated base URL, by preset id only', () => {
@@ -1932,7 +2003,7 @@ test('proxies chat completions directly to the resolved provider and logs the ro
     })
     assert.equal(res.status, 200)
     assert.equal(seen.length, 1)
-    assert.match(seen[0].url, /api\.deepseek\.com\/v1\/chat\/completions/)
+    assert.match(seen[0].url, /api\.deepseek\.com\/chat\/completions/)
     assert.equal(sidecar.logs.length, 1)
     assert.equal(sidecar.logs[0].resolvedProvider, 'deepseek')
     assert.equal(sidecar.logs[0].route, null)
@@ -2244,7 +2315,7 @@ test('resolves an alias and forwards the provider bare model', async () => {
 
 test('translates Anthropic messages to an OpenAI provider', async () => {
   await withSidecar(testConfig(), async (url, init) => {
-    assert.match(url, /api\.deepseek\.com\/v1\/chat\/completions/)
+    assert.match(url, /api\.deepseek\.com\/chat\/completions/)
     const payload = JSON.parse(init.body)
     assert.equal(payload.model, 'deepseek-chat')
     assert.equal(payload.messages[0].role, 'system')
@@ -2303,7 +2374,7 @@ test('streams a cross-protocol Anthropic response before the upstream ends', asy
   ]
   let forwarded = null
   await withSidecar(testConfig(), async (url, init) => {
-    assert.match(url, /api\.deepseek\.com\/v1\/chat\/completions/)
+    assert.match(url, /api\.deepseek\.com\/chat\/completions/)
     forwarded = JSON.parse(init.body)
     return scriptedSseResponse(frames)
   }, async (base, sidecar) => {
@@ -5449,7 +5520,7 @@ test('convertOmniRouteConfig converts nodes, connections, combos, and aliases', 
 
   const anthropic = result.config.providers.find((p) => p.name === 'anthropic')
   assert.ok(anthropic)
-  assert.equal(anthropic.baseUrl, 'https://api.anthropic.com')
+  assert.equal(anthropic.baseUrl, 'https://api.anthropic.com/v1')
   assert.equal(anthropic.keys[0].priority, 1)
   assert.equal(anthropic.keys[0].limits.rpm, 60)
 
@@ -5468,7 +5539,7 @@ test('convertOmniRouteConfig converts nodes, connections, combos, and aliases', 
 test('convertOmniRouteConfig maps old preset ids to the current models.dev ids', () => {
   assert.equal(LEGACY_PRESET_IDS.bailian, 'alibaba-cn')
   const catalog = {
-    'alibaba-cn': { name: 'Alibaba (China)', api: 'https://dashscope.aliyuncs.com/compatible-mode/v1', npm: '@ai-sdk/openai-compatible', models: [] },
+    'alibaba-cn': { name: 'Alibaba (China)', api: 'https://dashscope.aliyuncs.com/compatible-mode/v1', npm: '@ai-sdk/openai-compatible', models: ['qwen-plus'] },
     google: { name: 'Google', api: 'https://generativelanguage.googleapis.com', npm: '@ai-sdk/google', models: [] }
   }
   const result = convertOmniRouteConfig({
@@ -5481,6 +5552,8 @@ test('convertOmniRouteConfig maps old preset ids to the current models.dev ids',
   const bailian = result.config.providers.find((p) => p.name === 'alibaba-cn')
   assert.ok(bailian, 'old id bailian imports as the models.dev preset')
   assert.equal(bailian.baseUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+  // Imported presets carry the catalog's models, not an empty list.
+  assert.deepEqual(bailian.models.map((m) => m.id), ['qwen-plus'])
   assert.ok(result.config.providers.some((p) => p.name === 'google'), 'old id gemini imports as google')
   assert.equal(result.config.aliases.old, 'moonshotai-cn/kimi-k2.7-code')
 })
@@ -6993,6 +7066,11 @@ test('router.modelsDev.refresh compacts the catalog, hydrates preset URLs and ke
   try {
     await activate(orca)
     const call = (name, input) => handlers.get(name)(input)
+    // Before any catalog has loaded, a catalog-only preset id is not "unknown":
+    // saving a config that already uses one must still go through.
+    const early = clone(seed)
+    early.providers.push(normalizeProvider({ name: 'minimax', type: 'preset', preset: 'minimax', protocols: ['anthropic'], models: [], keys: [] }))
+    await call('router.config.save', { config: early })
     // A sync left in flight by an earlier test may answer first; keep asking
     // until the catalog in this test's own store is the one we expect.
     let refreshed = await call('router.modelsDev.refresh', {})

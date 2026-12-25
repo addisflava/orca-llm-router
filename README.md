@@ -158,20 +158,20 @@ Orca LLM Router includes **native web-chat transports** for **DeepSeek Web** (`c
 | **OpenAI** | `openai`, `responses` | API Key / Subscription |
 | **Anthropic** | `anthropic` | API Key / Subscription |
 | **Google Gemini (AI Studio)** | `gemini` | API Key |
-| **OpenRouter** | `openai`, `responses` | Aggregator |
+| **OpenRouter** | `openai` | Aggregator |
 | **NVIDIA NIM** | `openai` | API Key |
-| **OpenCode Go** | `openai`, `responses`, `anthropic` | Coding Plan |
+| **OpenCode Go** | `openai`, `anthropic`, `gemini` | Coding Plan |
 | **DeepSeek** | `openai` | API Key |
 | <img src="assets/deepseek-web.png" width="16" height="16" alt="DeepSeek" /> **DeepSeek Web** ⚡ | `openai` | **Free Web Subscription** |
 | <img src="assets/qwen-web.png" width="16" height="16" alt="Qwen" /> **Qwen Web** ⚡ | `openai` | **Free Web Subscription** |
-| **Xiaomi MiMo & Regional Plans** | `openai`, `responses` | China, Singapore, Europe Plans |
+| **Xiaomi MiMo & Regional Plans** | `openai` | China, Singapore, Europe Plans |
 | **Kimi Code (Moonshot)** | `openai` | Coding Plan / API Key |
 | **Zhipu AI & Z.AI** | `openai` | General & Coding Plans |
 | **MiniMax** | `anthropic` | Global & China Endpoints |
 | **Mistral AI** | `openai` | API Key |
 | **SiliconFlow** | `openai` | Aggregator |
 | **Alibaba (Bailian, Token Plan, Coding Plan)** | `openai` | DashScope Compatible & Plans |
-| **Qiniu AI** | `openai`, `anthropic` | API Key |
+| **Qiniu AI** | `openai` | API Key |
 | **Local Models (Ollama, LM Studio, vLLM)** | `openai`, `anthropic`, `gemini` | Self-Hosted / Localhost |
 
 Third-party relay gateways that models.dev does not list (Fenno, Infistar, RunAPI, OceanToken, Unity2, code0, claudeapi, Y-API) are not presets: **Add provider → Custom provider** offers a **Template** select that prefills a custom provider, and you own its URL.

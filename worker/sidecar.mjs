@@ -81,10 +81,11 @@ export const PRESET_OVERRIDES = [
   { id: 'deepseek-web', name: 'DeepSeek Web', transport: 'deepseek-web', capabilities: ['openai_chat_completions'] },
   { id: 'qwen-web', name: 'Qwen Web', transport: 'qwen-web', capabilities: ['openai_chat_completions'] },
   // models.dev carries no `api` for these four; the fallback URL still works
-  // before the catalog has been fetched (or without one).
+  // before the catalog has been fetched (or without one). Like a models.dev
+  // `api`, each is an SDK base that includes the version.
   { id: 'openai', baseUrl: 'https://api.openai.com/v1' },
-  { id: 'anthropic', baseUrl: 'https://api.anthropic.com' },
-  { id: 'google', baseUrl: 'https://generativelanguage.googleapis.com' },
+  { id: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' },
+  { id: 'google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' },
   { id: 'openrouter', headers: { 'HTTP-Referer': 'https://github.com/addisflava/orca-llm-router', 'X-Title': 'Orca LLM Router' }, usage: { path: '/credits', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', limit: '$.data.total_credits', used: '$.data.total_usage', unit: 'USD' }
   ] } } },
@@ -297,11 +298,26 @@ export function resolvePresetEndpoints(preset, catalog) {
   return endpoints
 }
 
-// The panel offers only presets that resolve to an endpoint. models.dev omits
-// `api` for some providers (groq, xai, ...); adding one of those would create
-// a provider with no URL to call.
+// A base URL is usable only when it is a real address: models.dev writes
+// `${VAR}` placeholders for providers that need an account-specific host
+// (Azure, Databricks, Cloudflare, ...), which would fail every request.
+function usableBaseUrl(value) {
+  const text = String(value ?? '')
+  if (!text || text.includes('${')) return false
+  try {
+    const url = new URL(text)
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+// The panel offers only presets that resolve to a usable endpoint. models.dev
+// omits `api` for some providers (groq, xai, ...) and uses placeholders for
+// others; adding one of those would create a provider with no URL to call.
 export function presetRoutable(preset, catalog) {
-  return resolvePresetEndpoints(preset, catalog).length > 0
+  const endpoints = resolvePresetEndpoints(preset, catalog)
+  return endpoints.length > 0 && endpoints.every((endpoint) => usableBaseUrl(endpoint.baseUrl))
 }
 
 // Suggested models follow the catalog: curated ids that still exist are kept;
@@ -374,7 +390,9 @@ export function providerFromPreset(presetId, { name, apiKeySecretKey, catalog } 
   const protocols = [...new Set((preset.capabilities ?? []).map(mapLegacyProtocol))]
   const keys = apiKeySecretKey ? [{ id: 'key-1', secretKey: apiKeySecretKey, enabled: true, priority: 0, weight: 1 }] : []
   return {
-    name: name || preset.id,
+    // The name is slugged on save anyway; return the same value so a caller
+    // that keys on it (add-preset → add-key) names the stored provider.
+    name: slug(name || preset.id),
     displayName: preset.name,
     // A preset provider is referenced by its preset id; the base URL comes from
     // models.dev (or the preset's local fallback) at runtime and is not stored.
@@ -1277,7 +1295,7 @@ export function convertOmniRouteConfig(omni, options = {}) {
           baseUrl: endpoints[0]?.baseUrl ?? preset.baseUrl,
           endpoints,
           protocols,
-          models: (preset.defaultModels ?? []).map((id) => ({ id })),
+          models: resolvePresetDefaultModels(preset, options.catalog).map((id) => ({ id })),
           keys: [],
           enabled: true
         }
@@ -1795,6 +1813,15 @@ export function joinUpstreamUrl(baseUrl, pathname) {
   const pathStartsV1 = pathname.toLowerCase().startsWith('/v1')
   const bare = withV1 && pathStartsV1 ? base.slice(0, -3) : base
   return `${bare}${pathname}`
+}
+
+// A models.dev `api` is the base URL an SDK appends its endpoint path to: the
+// version is part of that base (`/v1`, `/v1beta`, `/api/paas/v4`, ...) and the
+// endpoint path is version-less (`/chat/completions`, `/messages`,
+// `/models/...`). Agent-facing paths carry the version, so a preset drops it
+// before joining; a custom provider keeps its own URL's conventions.
+export function presetPath(pathname) {
+  return String(pathname ?? '').replace(/^\/v[0-9]+(?:[a-z]+[0-9]*)?(?=\/|$|\?)/i, '')
 }
 
 export function contentText(content) {
@@ -4392,6 +4419,9 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     if (responseProtocol === 'gemini' && chat) targetPath = geminiPath(target.model, geminiStreamUpstream)
     else if (responseProtocol !== clientProtocol && chat) targetPath = canonicalPath(responseProtocol, path)
     else if (responseProtocol !== clientProtocol && !chat) targetPath = path
+    // A preset's base URL is the models.dev SDK base: the endpoint path is
+    // version-less there (and catalog bases include /v4, /v3, /v1beta, ...).
+    if (provider?.type === 'preset') targetPath = presetPath(targetPath)
     const url = joinUpstreamUrl(baseUrl, targetPath)
     let upstreamBody = body ? structuredClone(body) : null
     // Codex sends apply_patch/code-mode as grammar-constrained custom tools.
