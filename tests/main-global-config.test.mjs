@@ -9,9 +9,11 @@ import { join } from 'node:path'
 const home = mkdtempSync(join(tmpdir(), 'orca-global-config-'))
 const previousCodexHome = process.env.CODEX_HOME
 const previousXdgHome = process.env.XDG_CONFIG_HOME
+const previousXdgState = process.env.XDG_STATE_HOME
 const previousTmp = process.env.TMPDIR
 process.env.CODEX_HOME = join(home, 'codex')
 process.env.XDG_CONFIG_HOME = join(home, 'xdg')
+process.env.XDG_STATE_HOME = join(home, 'state')
 // worker/main.mjs derives OPENCODE_CONFIG_DIR from os.tmpdir() at import time.
 // Redirect TMPDIR too, or these tests clobber the real per-launch catalogs.
 process.env.TMPDIR = join(home, 'tmp')
@@ -48,6 +50,8 @@ test.after(() => {
   else process.env.CODEX_HOME = previousCodexHome
   if (previousXdgHome === undefined) delete process.env.XDG_CONFIG_HOME
   else process.env.XDG_CONFIG_HOME = previousXdgHome
+  if (previousXdgState === undefined) delete process.env.XDG_STATE_HOME
+  else process.env.XDG_STATE_HOME = previousXdgState
   if (previousTmp === undefined) delete process.env.TMPDIR
   else process.env.TMPDIR = previousTmp
   rmSync(home, { recursive: true, force: true })

@@ -336,7 +336,7 @@ function transformFile(path, transform) {
 // value the router itself published after that model disappears. It never
 // re-pins the first router model on every sync.
 const MODEL_STATE_FILE = join(BACKUP_DIR, 'agent-model-state.json')
-const MODEL_STATE_CORRUPT = Symbol('agent-model-state-corrupt')
+const MODEL_STATE_CORRUPT = '__corrupt__'
 
 function readModelState() {
   if (!existsSync(MODEL_STATE_FILE)) return {}
@@ -496,9 +496,14 @@ function yamlSectionScalar(text, section, child) {
       if (!trimmed || trimmed.startsWith('#') || /^\s/.test(line) || /^-\s/.test(line) || /^(---|\.\.\.)\s*$/.test(line)) { end++; continue }
       break
     }
+    let directIndent = Infinity
     for (let i = start + 1; i < end; i++) {
       const mm = YAML_MAP_LINE.exec(lines[i])
-      if (mm && mm[2] === child) value = yamlScalarValue(mm[3])
+      if (mm) directIndent = Math.min(directIndent, mm[1].length)
+    }
+    for (let i = start + 1; i < end; i++) {
+      const mm = YAML_MAP_LINE.exec(lines[i])
+      if (mm && mm[1].length === directIndent && mm[2] === child) value = yamlScalarValue(mm[3])
     }
     start = end - 1
   }
@@ -506,9 +511,15 @@ function yamlSectionScalar(text, section, child) {
 }
 
 function yamlListChunkHasValue(chunk, key, value) {
+  let fieldIndent = -1
+  for (const line of chunk) {
+    const m = YAML_MAP_LINE.exec(line)
+    if (m) { fieldIndent = m[1].length; break }
+  }
+  if (fieldIndent === -1) return false
   return chunk.some((line) => {
     const m = YAML_MAP_LINE.exec(line)
-    return Boolean(m) && m[2] === key && yamlScalarValue(m[3]) === value
+    return Boolean(m) && m[1].length === fieldIndent && m[2] === key && yamlScalarValue(m[3]) === value
   })
 }
 
@@ -701,6 +712,7 @@ function upsertYamlSectionMapEntry(text, section, child, entryLines) {
 
 // --- Minimal TOML helpers (JCode) ------------------------------------------
 const TOML_TABLE = /^\s*\[([^\]]+)\]\s*(#.*)?$/
+const TOML_ANY_TABLE = /^\s*\[\[?[^\]]+\]\]?\s*(#.*)?$/
 const TOML_KEY = /^\s*([A-Za-z0-9_.-]+)\s*=\s*(.*)$/
 
 function tomlTableRange(lines, table) {
@@ -710,7 +722,7 @@ function tomlTableRange(lines, table) {
   })
   if (start === -1) return null
   let end = start + 1
-  while (end < lines.length && !TOML_TABLE.test(lines[end])) end++
+  while (end < lines.length && !TOML_ANY_TABLE.test(lines[end])) end++
   return { start, end }
 }
 
@@ -777,8 +789,8 @@ function upsertTomlTableKey(text, table, key, rawValue) {
 // that point at orca-router and name a model the router no longer lists.
 const OPENCODE_MODEL_STATE = join(stateHome, 'opencode', 'model.json')
 
-function pruneOpenCodeModelState(modelIds = []) {
-  if (!modelIds.length || !isFile(OPENCODE_MODEL_STATE)) return
+export function pruneOpenCodeModelState(modelIds = []) {
+  if (!isFile(OPENCODE_MODEL_STATE)) return
   let state
   try { state = JSON.parse(readFileSync(OPENCODE_MODEL_STATE, 'utf8')) } catch { return }
   if (!state || typeof state !== 'object' || Array.isArray(state)) return
@@ -1508,6 +1520,7 @@ export function writeAgentConfigs(config, { base, token, modelIds = [], agents =
       const clean = stripManaged(text)
       const context = modelContext(modelState, 'jcode', modelIds)
       const currentModel = tomlTableValue(clean, 'provider', 'default_model') || tomlTableValue(text, 'provider', 'default_model')
+      const currentProvider = tomlTableValue(clean, 'provider', 'default_provider') || tomlTableValue(text, 'provider', 'default_provider')
       const plan = planAgentModel({ current: currentModel, rawModelIds: modelIds, fallback: first, context })
       let next = upsertTomlTable(clean, 'providers.orca-router', [
         'type = "openai-compatible"',
@@ -1515,9 +1528,12 @@ export function writeAgentConfigs(config, { base, token, modelIds = [], agents =
         `api_key = ${tomlString(token)}`,
         'requires_api_key = false'
       ])
-      if (plan.write && plan.value) {
+      const appliedProvider = context.applied.provider
+      const providerOurs = !currentProvider || currentProvider === appliedProvider || appliedProvider === undefined
+      if (plan.write && plan.value && providerOurs) {
         next = upsertTomlTableKey(next, 'provider', 'default_provider', tomlString('orca-router'))
         next = upsertTomlTableKey(next, 'provider', 'default_model', tomlString(plan.value))
+        rememberApplied(context, 'provider', 'orca-router')
         rememberApplied(context, 'model', plan.value)
       } else if (currentModel) {
         const provider = tomlTableValue(next, 'provider', 'default_provider')
@@ -1530,9 +1546,17 @@ export function writeAgentConfigs(config, { base, token, modelIds = [], agents =
     written.push('jcode')
   }
 
-  if (modelIds.length) pruneOpenCodeModelState(modelIds)
   for (const id of Object.keys(modelState)) {
-    if (!on(id)) delete modelState[id]
+    if (id !== MODEL_STATE_CORRUPT && !on(id)) delete modelState[id]
+  }
+  if (modelState[MODEL_STATE_CORRUPT]) {
+    // Keep the fail-safe durable for every active agent, including one whose
+    // config could not be read this run, then drop the marker once every
+    // active agent has its own entry.
+    for (const id of AGENT_CONFIG_AGENT_IDS) {
+      if (on(id) && !modelState[id]) modelState[id] = { published: [], applied: {} }
+    }
+    if (AGENT_CONFIG_AGENT_IDS.some((id) => on(id) && modelState[id])) delete modelState[MODEL_STATE_CORRUPT]
   }
   saveModelState(modelState)
   return written

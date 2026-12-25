@@ -1414,9 +1414,10 @@ test('applyCodexGlobal leaves the model Codex picks and only repairs a removed r
 
     // A model the router never published is the person's own: left alone.
     writeFileSync(harness.path, readFileSync(harness.path, 'utf8')
-      .replace('model = "pgs/deepseek-v4.1-flash"', 'model = "my-own-model"'))
+      .replace('model = "pgs/deepseek-v4.1-flash"', 'model = "my-own-model" # mine'))
     await applyCodexGlobal(harness.orca, without)
-    assert.match(readFileSync(harness.path, 'utf8'), /^model = "my-own-model"$/m)
+    await applyCodexGlobal(harness.orca, without)
+    assert.match(readFileSync(harness.path, 'utf8'), /^model = "my-own-model" # mine$/m)
     assert.doesNotMatch(readFileSync(harness.path, 'utf8'), /^model = "pgs\//m)
   } finally {
     harness.cleanup()
@@ -1474,6 +1475,24 @@ test('restoreCodexGlobal puts the person model back only while it is still what 
     assert.doesNotMatch(restored, /orca-router/)
   } finally {
     second.cleanup()
+  }
+})
+
+test('restoreCodexGlobal keeps a router model Codex picked after the seed', async () => {
+  const harness = codexGlobalHarness()
+  try {
+    const options = { ...harness.options, model: '', config: codexModelConfig(['deepseek-v4.1-flash', 'deepseek-v4.1-pro']) }
+    writeFileSync(harness.path, 'model = "gpt-5.5"\n')
+    await applyCodexGlobal(harness.orca, options)
+    writeFileSync(harness.path, readFileSync(harness.path, 'utf8')
+      .replace('model = "pgs/deepseek-v4.1-flash"', 'model = "pgs/deepseek-v4.1-pro"'))
+    await applyCodexGlobal(harness.orca, options)
+    await restoreCodexGlobal(harness.orca)
+    const restored = readFileSync(harness.path, 'utf8')
+    assert.match(restored, /^model = "pgs\/deepseek-v4\.1-pro"$/m)
+    assert.doesNotMatch(restored, /model_provider = "orca-router"/)
+  } finally {
+    harness.cleanup()
   }
 })
 

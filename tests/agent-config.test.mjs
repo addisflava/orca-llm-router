@@ -18,7 +18,7 @@ process.env.XDG_CONFIG_HOME = join(sandbox, 'xdg')
 process.env.TMPDIR = join(sandbox, 'tmp')
 mkdirSync(process.env.TMPDIR, { recursive: true })
 
-const { AGENT_CONFIG_TARGETS, AGENT_CONFIG_BACKUP_DIR, PI_AGENT_DIR, KILO_CONFIG_FILE, restoreAgentConfigs, writeAgentConfigs, writePiLaunchConfig, writeKiloLaunchConfig } = await import('../worker/agent-config.mjs')
+const { AGENT_CONFIG_TARGETS, AGENT_CONFIG_BACKUP_DIR, PI_AGENT_DIR, KILO_CONFIG_FILE, pruneOpenCodeModelState, restoreAgentConfigs, writeAgentConfigs, writePiLaunchConfig, writeKiloLaunchConfig } = await import('../worker/agent-config.mjs')
 const { syntheticModelId } = await import('../worker/agent-catalog.mjs')
 
 const ALL_AGENTS = ['codebuddy', 'gemini', 'qwen-code', 'aider', 'goose', 'continue', 'kimi', 'jcode', 'crush', 'droid', 'openclaw', 'omp', 'hermes', 'kilo', 'cline']
@@ -697,6 +697,9 @@ test('Continue and Droid keep user entries while the OpenCode state drops dead r
 
   const droid = JSON.parse(readFileSync(AGENT_CONFIG_TARGETS.droid.json, 'utf8'))
   assert.deepEqual(droid.customModels.map((item) => item.model), ['mine', 'demo/one'])
+  const untouched = JSON.parse(readFileSync(statePath, 'utf8'))
+  assert.equal(untouched.recent.length, 3, 'writeAgentConfigs alone does not touch OpenCode state')
+  pruneOpenCodeModelState(['demo/one'])
   const state = JSON.parse(readFileSync(statePath, 'utf8'))
   assert.deepEqual(state.recent.map((item) => `${item.providerID}/${item.modelID}`), ['orca-router/demo/one', 'other/x'])
   assert.deepEqual(state.favorite, [])
@@ -706,6 +709,11 @@ test('Continue and Droid keep user entries while the OpenCode state drops dead r
   assert.equal('orca-router/demo/old' in state.speed, false)
   assert.equal('orca-router/demo/one' in state.speed, true)
   assert.equal('other/x' in state.speed, true)
+  pruneOpenCodeModelState([])
+  const pruned = JSON.parse(readFileSync(statePath, 'utf8'))
+  assert.equal(pruned.recent.some((item) => item.providerID === 'orca-router'), false)
+  assert.equal('orca-router/demo/one' in pruned.variant, false)
+  assert.equal(pruned.recent.some((item) => item.providerID === 'other'), true)
   restoreAgentConfigs()
 })
 
@@ -725,12 +733,22 @@ test('JCode writes its default under [provider] and keeps unrelated provider tab
   assert.match(text, /\[providers\.magpie\]/)
   assert.match(text, /\[providers\.orca-router\]/)
   assert.doesNotMatch(text, /\[providers\.orca-router\][^[]*default_model/)
+  writeFileSync(path, `${text}\n[[items]]\nname = "keep"\n`)
+  sync(['demo/one', 'demo/two'])
+  assert.match(readFileSync(path, 'utf8'), /\[\[items\]\]\nname = "keep"/)
 
   writeFileSync(path, text.replace('default_model = "demo/one"', 'default_model = "demo/two"'))
   sync(['demo/one', 'demo/two'])
   assert.match(readFileSync(path, 'utf8'), /default_model = "demo\/two"/)
   sync(['demo/three'])
   assert.match(readFileSync(path, 'utf8'), /default_model = "demo\/three"/)
+
+  // A provider the person switched away from is not forced back during repair.
+  writeFileSync(path, readFileSync(path, 'utf8').replace('default_provider = "orca-router"', 'default_provider = "magpie"'))
+  sync(['demo/four'])
+  text = readFileSync(path, 'utf8')
+  assert.match(text, /default_provider = "magpie"/)
+  assert.match(text, /default_model = "demo\/three"/)
   restoreAgentConfigs()
 })
 
@@ -762,6 +780,15 @@ test('OMP updates modelRoles.default without touching a nested default key', () 
   const text = readFileSync(AGENT_CONFIG_TARGETS.ompConfig.yaml, 'utf8')
   assert.match(text, /default: orca-router\/demo\/one/)
   assert.match(text, /group:\n    default: nested-value/)
+  writeAgentConfigs(null, {
+    base: 'http://127.0.0.1:18080',
+    token: 't',
+    modelIds: ['demo/two'],
+    agents: ['omp']
+  })
+  const moved = readFileSync(AGENT_CONFIG_TARGETS.ompConfig.yaml, 'utf8')
+  assert.match(moved, /default: orca-router\/demo\/two/)
+  assert.match(moved, /group:\n    default: nested-value/)
   restoreAgentConfigs()
 })
 
@@ -825,6 +852,31 @@ test('a corrupt model state file fails safe instead of taking over a foreign mod
   mkdirSync(AGENT_CONFIG_BACKUP_DIR, { recursive: true })
   writeFileSync(join(AGENT_CONFIG_BACKUP_DIR, 'agent-model-state.json'), '{broken')
   const clinePath = AGENT_CONFIG_TARGETS.cline.state
+  writeFileSync(clinePath, JSON.stringify({ openAiModelId: 'gpt-4o', planModeOpenAiModelId: 'gpt-4o' }, null, 2))
+  writeAgentConfigs(null, {
+    base: 'http://127.0.0.1:18080',
+    token: 't',
+    modelIds: ['demo/one'],
+    agents: ['cline']
+  })
+  const cline = JSON.parse(readFileSync(clinePath, 'utf8'))
+  assert.equal(cline.openAiModelId, 'gpt-4o')
+  assert.equal(cline.planModeOpenAiModelId, 'gpt-4o')
+  restoreAgentConfigs()
+})
+
+test('the corrupt-state guard survives a sync that cannot read an agent config', () => {
+  installedDirs()
+  mkdirSync(AGENT_CONFIG_BACKUP_DIR, { recursive: true })
+  writeFileSync(join(AGENT_CONFIG_BACKUP_DIR, 'agent-model-state.json'), '{broken')
+  const clinePath = AGENT_CONFIG_TARGETS.cline.state
+  writeFileSync(clinePath, '{broken')
+  writeAgentConfigs(null, {
+    base: 'http://127.0.0.1:18080',
+    token: 't',
+    modelIds: ['demo/one'],
+    agents: ['cline']
+  })
   writeFileSync(clinePath, JSON.stringify({ openAiModelId: 'gpt-4o', planModeOpenAiModelId: 'gpt-4o' }, null, 2))
   writeAgentConfigs(null, {
     base: 'http://127.0.0.1:18080',

@@ -88,7 +88,7 @@ import {
 import { DeepSeekWebTransport, normalizeCredential as normalizeDeepSeekCred } from './webchat/deepseek.mjs'
 import { QwenWebTransport, normalizeCredential as normalizeQwenCred } from './webchat/qwen.mjs'
 import { ORCA_AGENTS } from './orca-agents.mjs'
-import { AGENT_CONFIG_AGENT_IDS, agentConfigInstalled, restoreAgentConfigs, writeAgentConfigs, writeKiloLaunchConfig, writePiLaunchConfig, piLaunchInfo, KILO_CONFIG_FILE } from './agent-config.mjs'
+import { AGENT_CONFIG_AGENT_IDS, agentConfigInstalled, pruneOpenCodeModelState, restoreAgentConfigs, writeAgentConfigs, writeKiloLaunchConfig, writePiLaunchConfig, piLaunchInfo, KILO_CONFIG_FILE } from './agent-config.mjs'
 
 const CONFIG_KEY = 'router.config'
 // Compact models.dev provider catalog (id -> { name, api?, npm?, models, costs?,
@@ -407,6 +407,7 @@ function writeOpenCodeConfig(config, { base, token, agentId }) {
     const temporary = `${OPENCODE_CONFIG_FILE}.${process.pid}.tmp`
     writeFileSync(temporary, JSON.stringify(document))
     renameSync(temporary, OPENCODE_CONFIG_FILE)
+    try { pruneOpenCodeModelState(routerModelIds(config)) } catch { /* best-effort */ }
     return OPENCODE_CONFIG_FILE
   } catch {
     return null
@@ -786,16 +787,22 @@ export async function applyCodexGlobal(orca, options) {
     published: [...offered],
     managed
   })
-  const published = [...new Set([...offered, ...(plan.value ? [plan.value] : [])])]
+  const published = [...new Set([...offered, ...(plan.write && plan.value ? [plan.value] : [])])]
   // The person's own effort stays; a profile effort is seeded only while we
   // set the model (fresh install, takeover, repair) and none is set yet.
-  const effort = existing.model_reasoning_effort?.value || (plan.write ? codexEffort(options.reasoningEffort) : '')
+  const seededEffort = plan.write && !existing.model_reasoning_effort?.value
+    ? codexEffort(options.reasoningEffort)
+    : ''
   // What the router leaves in the file as its own, so restore puts the
   // person's value back only where the file still carries what was applied.
+  // A model Codex picked after the router seed is the person's, not ours.
+  const previousApplied = backup?.applied ?? {}
   const applied = {}
-  if (plan.state !== 'foreign') {
-    if (plan.value) applied.model = plan.value
-    if (effort) applied.model_reasoning_effort = effort
+  if (plan.write && plan.value) applied.model = plan.value
+  else if (existing.model?.value && existing.model.value === previousApplied.model) applied.model = existing.model.value
+  if (seededEffort) applied.model_reasoning_effort = seededEffort
+  else if (existing.model_reasoning_effort?.value && existing.model_reasoning_effort.value === previousApplied.model_reasoning_effort) {
+    applied.model_reasoning_effort = existing.model_reasoning_effort.value
   }
 
   if (!managed) {
@@ -878,8 +885,8 @@ export async function applyCodexGlobal(orca, options) {
     base: options.base,
     token: options.token,
     catalogPath: options.catalogPath,
-    model: plan.value,
-    reasoningEffort: effort
+    model: plan.write ? plan.value : '',
+    reasoningEffort: seededEffort
   })
   if (next === current) return path
   writeCodexConfigFile(path, next)
@@ -998,6 +1005,7 @@ export async function applyGlobalAgentConfig(orca, current, { codex = true, open
     }
   }
   if (opencode) {
+    try { pruneOpenCodeModelState(routerModelIds(current)) } catch { /* best-effort */ }
     syncOpenCodeUserConfig(current, {
       base: gatewayAddress(),
       token: current.token || 'orca-router'
@@ -1345,11 +1353,13 @@ export function restoreOpenCodeUserConfig() {
       return true
     }
     if (!existsSync(OPENCODE_USER_FILE)) return false
+    let raw
+    try { raw = readFileSync(OPENCODE_USER_FILE, 'utf8') } catch { return false }
     let document
     try {
-      document = JSON.parse(readFileSync(OPENCODE_USER_FILE, 'utf8'))
+      document = JSON.parse(raw)
     } catch {
-      const jsonc = parseOpenCodeJsonc(readFileSync(OPENCODE_USER_FILE, 'utf8'))
+      const jsonc = parseOpenCodeJsonc(raw)
       if (!jsonc.ok || jsonc.hasComments) {
         console.warn(`[llm-router] OpenCode config ${OPENCODE_USER_FILE} could not be parsed during restore; leaving it untouched.`)
         return false
