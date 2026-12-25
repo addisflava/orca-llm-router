@@ -297,6 +297,13 @@ export function resolvePresetEndpoints(preset, catalog) {
   return endpoints
 }
 
+// The panel offers only presets that resolve to an endpoint. models.dev omits
+// `api` for some providers (groq, xai, ...); adding one of those would create
+// a provider with no URL to call.
+export function presetRoutable(preset, catalog) {
+  return resolvePresetEndpoints(preset, catalog).length > 0
+}
+
 // Suggested models follow the catalog: curated ids that still exist are kept;
 // when every curated id has left the catalog, the catalog's current models are
 // suggested instead. A preset with no curated list stays on its empty list.

@@ -85,6 +85,7 @@ import {
   LEGACY_PRESET_IDS,
   resolvePresetBaseUrl,
   resolvePresetEndpoints,
+  presetRoutable,
   resolvePresetDefaultModels,
   resolvedPreset,
   resolveAgentProfile,
@@ -587,6 +588,21 @@ test('the preset list is the models.dev catalog plus the local overrides', () =>
   for (const id of ['gemini', 'bailian', 'siliconflow', 'moonshot']) assert.equal(presetFor(id, catalog), null)
   // Without a catalog only the local overrides remain (web-chat, fallback URLs).
   assert.deepEqual(allPresets({}).map((preset) => preset.id).sort(), PRESET_OVERRIDES.map((preset) => preset.id).sort())
+})
+
+test('a preset with no address is not routable and stays out of the picker', () => {
+  const catalog = {
+    groq: { name: 'Groq', npm: '@ai-sdk/groq', models: ['llama-3.3-70b'] },
+    deepseek: { name: 'DeepSeek', api: 'https://api.deepseek.com', npm: '@ai-sdk/openai-compatible', models: [] },
+    openai: { name: 'OpenAI', npm: '@ai-sdk/openai', models: ['gpt-5'] }
+  }
+  // models.dev carries no `api` for groq and there is no local fallback.
+  assert.equal(presetRoutable(presetFor('groq', catalog), catalog), false)
+  // A catalog `api` resolves; so does the local fallback when the catalog lacks one.
+  assert.equal(presetRoutable(presetFor('deepseek', catalog), catalog), true)
+  assert.equal(presetRoutable(presetFor('openai', catalog), catalog), true)
+  // Without a catalog no preset has protocols, so none is offered.
+  assert.equal(presetRoutable(presetFor('openai', {}), {}), false)
 })
 
 test('protocols come from the SDK package the catalog names', () => {
@@ -7002,6 +7018,11 @@ test('router.modelsDev.refresh compacts the catalog, hydrates preset URLs and ke
     const stripped = store.get('router.config').providers.find((item) => item.name === 'opencode-go')
     assert.equal(stripped.baseUrl, '', 'the stored config keeps no preset URL')
     assert.deepEqual(stripped.endpoints, [])
+
+    // The picker offers only presets that resolve to a URL: the catalog in this
+    // test has just one provider, and the local overrides have no catalog row.
+    const { presets } = await call('router.presets', {})
+    assert.deepEqual(presets.map((preset) => preset.id), ['opencode-go'])
 
     const at = store.get('router.modelsDevSynced').at
     failing = true

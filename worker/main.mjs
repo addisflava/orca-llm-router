@@ -36,6 +36,7 @@ import {
   MODELS_DEV_URL_ALIASES,
   allPresets,
   presetFor,
+  presetRoutable,
   protocolFromNpm,
   applyPresetUrls,
   createSidecar,
@@ -1922,7 +1923,7 @@ export default async function activate(orca) {
     // baseUrl and defaultModels come from the synced models.dev catalog where
     // the preset follows it, else from the local preset.
     presets: allPresets(modelsDevCatalog)
-      .filter((preset) => !preset.transport)
+      .filter((preset) => !preset.transport && presetRoutable(preset, modelsDevCatalog))
       .map((preset) => resolvedPreset(preset, modelsDevCatalog)),
     // Custom provider templates prefill the Custom provider form; they are
     // not presets and never touch models.dev.
