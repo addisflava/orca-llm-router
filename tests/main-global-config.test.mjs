@@ -7,10 +7,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const home = mkdtempSync(join(tmpdir(), 'orca-global-config-'))
+const previousHome = process.env.HOME
 const previousCodexHome = process.env.CODEX_HOME
 const previousXdgHome = process.env.XDG_CONFIG_HOME
 const previousXdgState = process.env.XDG_STATE_HOME
 const previousTmp = process.env.TMPDIR
+// worker/agent-config.mjs resolves agent config targets from HOME at call
+// time; without this, an automatic restore in these tests would touch the
+// developer's real agent configs.
+process.env.HOME = home
 process.env.CODEX_HOME = join(home, 'codex')
 process.env.XDG_CONFIG_HOME = join(home, 'xdg')
 process.env.XDG_STATE_HOME = join(home, 'state')
@@ -19,7 +24,7 @@ process.env.XDG_STATE_HOME = join(home, 'state')
 process.env.TMPDIR = join(home, 'tmp')
 mkdirSync(process.env.TMPDIR, { recursive: true })
 
-const { applyGlobalAgentConfig, restoreGlobalAgentConfig, openCodeProfileRouted, codexProfileRouted, globalPublishFlags, normalizeUsageFetchInput } = await import('../worker/main.mjs')
+const { applyGlobalAgentConfig, restoreGlobalAgentConfig, restoreOpenCodeUserConfig, openCodeProfileRouted, codexProfileRouted, globalPublishFlags, normalizeUsageFetchInput, buildCodexManagedConfig, default: activate, deactivate } = await import('../worker/main.mjs')
 const { DEFAULT_CONFIG, normalizeConfig } = await import('../worker/sidecar.mjs')
 
 const codexFile = join(process.env.CODEX_HOME, 'config.toml')
@@ -46,6 +51,8 @@ function storageHarness() {
 }
 
 test.after(() => {
+  if (previousHome === undefined) delete process.env.HOME
+  else process.env.HOME = previousHome
   if (previousCodexHome === undefined) delete process.env.CODEX_HOME
   else process.env.CODEX_HOME = previousCodexHome
   if (previousXdgHome === undefined) delete process.env.XDG_CONFIG_HOME
@@ -151,6 +158,178 @@ test('restoreGlobalAgentConfig is a no-op when nothing was installed', async () 
   const before = readFileSync(codexFile, 'utf8')
   await restoreGlobalAgentConfig(orca)
   assert.equal(readFileSync(codexFile, 'utf8'), before)
+})
+
+function hostHarness(settings = { enabled: false }) {
+  const store = new Map()
+  const secrets = new Map()
+  const handlers = new Map()
+  const calls = []
+  return {
+    store,
+    calls,
+    orca: {
+      storage: {
+        get: async (key) => (store.has(key) ? store.get(key) : null),
+        set: async (key, value) => { store.set(key, value) },
+        delete: async (key) => { store.delete(key) }
+      },
+      settings: { get: async () => settings },
+      secrets: {
+        get: async (key) => (secrets.has(key) ? secrets.get(key) : null),
+        set: async (key, value) => { secrets.set(key, value) },
+        delete: async (key) => { secrets.delete(key) }
+      },
+      host: { call: async (method, params) => { calls.push({ method, params }); return null } },
+      panels: { handle: (name, fn) => handlers.set(name, fn), post: () => {} },
+      commands: { register: () => {} },
+      hooks: { on: () => {} },
+      events: { on: () => {} },
+      log: () => {}
+    }
+  }
+}
+
+async function waitFor(check, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs
+  while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5))
+}
+
+const managedCodex = () => buildCodexManagedConfig('', {
+  base: 'http://127.0.0.1:18080',
+  token: 'orca-router',
+  catalogPath: '/tmp/orca-llm-router/codex-models.json',
+  model: 'demo/model',
+  reasoningEffort: 'low'
+})
+
+// The models.dev refresh activate() kicks off must not reach the network; a
+// usable provider entry keeps it to one fetch and no retry backoff.
+const modelsDevFetch = async () => new Response(
+  JSON.stringify({ demo: { name: 'Demo', api: 'https://api.example.com', models: { 'demo/model': {} } } }),
+  { status: 200, headers: { 'content-type': 'application/json' } }
+)
+
+// `orca plugin check` mounts the worker from a child process whose host has an
+// empty store and settings with the gateway off. The real worker's
+// ~/.codex/config.toml.orca-backup is on disk, so a restore that trusts the
+// sidecar alone stripped the block the real worker had installed. A host that
+// never published the block must leave both files alone.
+test('activation with an empty store leaves a Codex block it did not publish alone', async () => {
+  mkdirSync(process.env.CODEX_HOME, { recursive: true })
+  rmSync(`${codexFile}.orca-backup`, { force: true })
+  const managed = managedCodex()
+  writeFileSync(codexFile, managed)
+  writeFileSync(`${codexFile}.orca-backup`, 'model = "gpt-5.5"\nmodel_provider = "openai"\n')
+  const { orca, store } = hostHarness({ enabled: false })
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = modelsDevFetch
+  try {
+    await activate(orca)
+    assert.equal(readFileSync(codexFile, 'utf8'), managed)
+    assert.equal(readFileSync(`${codexFile}.orca-backup`, 'utf8'), 'model = "gpt-5.5"\nmodel_provider = "openai"\n')
+    assert.equal(store.has('router.codexConfigBackup'), false)
+    await deactivate()
+    assert.equal(readFileSync(codexFile, 'utf8'), managed)
+    assert.equal(existsSync(`${codexFile}.orca-backup`), true)
+    assert.equal(store.has('router.codexConfigBackup'), false)
+    // Let the background refresh settle before the real fetch is restored.
+    await waitFor(() => store.has('router.modelsDevSynced'))
+    assert.equal(store.has('router.modelsDevSynced'), true)
+  } finally {
+    await deactivate().catch(() => {})
+    globalThis.fetch = originalFetch
+  }
+})
+
+// The same host must not publish either: a check fixture that turns the
+// outside-Orca switch on would otherwise rewrite the real ~/.codex/config.toml
+// with the router's default config, and the real worker would never know it
+// had been replaced.
+test('activation with an empty store does not publish the default config to the real Codex file', async () => {
+  mkdirSync(process.env.CODEX_HOME, { recursive: true })
+  rmSync(`${codexFile}.orca-backup`, { force: true })
+  const original = 'model = "gpt-5.5"\n'
+  writeFileSync(codexFile, original)
+  const { orca, store, calls } = hostHarness({ enabled: true, routeOutsideOrca: true, port: 0, bindHost: '127.0.0.1' })
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = modelsDevFetch
+  try {
+    await activate(orca)
+    // Precondition: the gateway came up with the publish switch on, so a host
+    // that skipped the store guard would have published here.
+    assert.ok(
+      calls.some(({ method, params }) => method === 'statusBar.update' && String(params?.text ?? '').startsWith('router:') && params.text !== 'router:off'),
+      'the sidecar started with the publish switch on'
+    )
+    assert.equal(readFileSync(codexFile, 'utf8'), original)
+    assert.equal(existsSync(`${codexFile}.orca-backup`), false)
+    assert.equal(store.has('router.codexConfigBackup'), false)
+    // The background models.dev refresh lands after activate() resolves; it
+    // must not publish either.
+    await waitFor(() => store.has('router.modelsDevSynced'))
+    assert.equal(store.has('router.modelsDevSynced'), true)
+    assert.equal(readFileSync(codexFile, 'utf8'), original)
+    assert.equal(existsSync(`${codexFile}.orca-backup`), false)
+    assert.equal(store.has('router.codexConfigBackup'), false)
+  } finally {
+    await deactivate().catch(() => {})
+    globalThis.fetch = originalFetch
+  }
+})
+
+// restoreAgentConfigs() writes other agents' configs back from the backup store;
+// an empty-store host never owned those backups and must leave them alone.
+test('activation with an empty store leaves the agent-config backups alone', async () => {
+  const backupDir = join(process.env.XDG_STATE_HOME, 'orca-llm-router', 'agent-config-backups')
+  rmSync(backupDir, { recursive: true, force: true })
+  mkdirSync(backupDir, { recursive: true })
+  const target = join(home, '.gemini', '.env')
+  const manifest = JSON.stringify([{ path: target, hash: 'deadbeef' }])
+  writeFileSync(join(backupDir, 'created.json'), manifest)
+  const hexBackup = join(backupDir, Buffer.from(target).toString('hex'))
+  writeFileSync(hexBackup, 'USER=keep\n')
+  const { orca, store } = hostHarness({ enabled: false })
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = modelsDevFetch
+  try {
+    await activate(orca)
+    await deactivate()
+    assert.equal(readFileSync(join(backupDir, 'created.json'), 'utf8'), manifest)
+    assert.equal(readFileSync(hexBackup, 'utf8'), 'USER=keep\n')
+    assert.equal(existsSync(hexBackup), true)
+    await waitFor(() => store.has('router.modelsDevSynced'))
+    assert.equal(existsSync(hexBackup), true)
+  } finally {
+    await deactivate().catch(() => {})
+    globalThis.fetch = originalFetch
+    rmSync(backupDir, { recursive: true, force: true })
+  }
+})
+
+// A fresh process must not withdraw a Codex or OpenCode config it did not
+// publish, even when the backups another worker left are on disk.
+test('restoreGlobalAgentConfig leaves agent configs this process did not publish', async () => {
+  rmSync(`${codexFile}.orca-backup`, { force: true })
+  rmSync(`${opencodeFile}.orca-backup`, { force: true })
+  const managed = managedCodex()
+  writeFileSync(codexFile, managed)
+  writeFileSync(`${codexFile}.orca-backup`, 'model = "gpt-5.5"\n')
+  mkdirSync(opencodeDir, { recursive: true })
+  const opencodeOriginal = `${JSON.stringify({ $schema: 'https://opencode.ai/config.json', provider: {} }, null, 2)}\n`
+  const opencodePublished = `${JSON.stringify({ $schema: 'https://opencode.ai/config.json', provider: { 'orca-router': { npm: '@ai-sdk/openai-compatible', name: 'LLM Router for Orca', options: { baseURL: 'http://127.0.0.1:18080/v1' }, models: {} } } }, null, 2)}\n`
+  writeFileSync(opencodeFile, opencodePublished)
+  writeFileSync(`${opencodeFile}.orca-backup`, opencodeOriginal)
+  const { orca, store } = storageHarness()
+  const removed = await restoreGlobalAgentConfig(orca)
+  assert.deepEqual(removed, { codex: false, opencode: false })
+  assert.equal(readFileSync(codexFile, 'utf8'), managed)
+  assert.equal(existsSync(`${codexFile}.orca-backup`), true)
+  assert.equal(readFileSync(opencodeFile, 'utf8'), opencodePublished)
+  assert.equal(readFileSync(`${opencodeFile}.orca-backup`, 'utf8'), opencodeOriginal)
+  assert.equal(store.size, 0)
+  rmSync(`${codexFile}.orca-backup`, { force: true })
+  rmSync(`${opencodeFile}.orca-backup`, { force: true })
 })
 
 test('the OpenCode Agents tab toggle opts in without the outside-Orca setting', () => {
@@ -404,8 +583,9 @@ test('an OpenCode config with trailing commas is parsed, merged, and restored by
 test('OpenCode restore can remove the router from a trailing-comma JSONC file without a backup', async () => {
   mkdirSync(opencodeDir, { recursive: true })
   writeFileSync(opencodeFile, '{\n  "theme": "dark",\n  "provider": { "orca-router": { "models": {} } },\n}\n')
-  const { orca } = storageHarness()
-  await restoreGlobalAgentConfig(orca, { codex: false, opencode: true })
+  // The automatic restore path only withdraws what this process published, so
+  // the low-level restore is the explicit entry point for a leftover block.
+  assert.equal(restoreOpenCodeUserConfig(), true)
   const written = JSON.parse(readFileSync(opencodeFile, 'utf8'))
   assert.equal(written.theme, 'dark')
   assert.equal(written.provider['orca-router'], undefined)
