@@ -6989,6 +6989,61 @@ test('a models.dev window is found when the provider base URL has upper-case let
   assert.deepEqual(resolveModelLimits(legacy, 'custom', 'm'), { contextWindow: 5 })
 })
 
+test('the lower-case window key wins over a legacy cased one when both exist', () => {
+  const config = {
+    providers: [{
+      name: 'custom',
+      type: 'custom',
+      baseUrl: 'https://API.Example.test/v1',
+      protocols: ['openai'],
+      keys: [],
+      models: [{ id: 'm' }]
+    }],
+    modelWindows: {
+      'url:https://API.Example.test/v1\u0000m': { contextWindow: 5, source: 'discovery', at: 1 },
+      'url:https://api.example.test/v1\u0000m': { contextWindow: 1000, maxOutput: 100, source: 'models-dev', at: 2 }
+    }
+  }
+  // The old cased entry must not shadow the canonical reading.
+  assert.deepEqual(resolveModelLimits(config, 'custom', 'm'), { contextWindow: 1000, maxOutput: 100 })
+})
+
+test('normalizeConfig folds a legacy cased window key into the canonical lower-case key', () => {
+  const folded = normalizeConfig({
+    providers: [{ name: 'custom', type: 'custom', baseUrl: 'https://API.Example.test/v1', protocols: ['openai'], keys: [], models: [{ id: 'm' }] }],
+    modelWindows: {
+      'url:https://API.Example.test/v1\u0000m': { contextWindow: 5, source: 'discovery', at: 1 },
+      'url:https://api.example.test/v1\u0000m': { contextWindow: 1000, maxOutput: 100, source: 'models-dev', at: 2 }
+    }
+  })
+  assert.deepEqual(Object.keys(folded.modelWindows), ['url:https://api.example.test/v1\u0000m'])
+  assert.deepEqual(folded.modelWindows['url:https://api.example.test/v1\u0000m'], {
+    contextWindow: 1000,
+    maxOutput: 100,
+    source: 'models-dev',
+    at: 2
+  })
+  assert.deepEqual(resolveModelLimits(folded, 'custom', 'm'), { contextWindow: 1000, maxOutput: 100 })
+  // A tie keeps the lower-case key, and the model id keeps its own case.
+  const tie = normalizeConfig({
+    modelWindows: {
+      'url:https://API.Example.test/v1\u0000DeepSeek-V4': { contextWindow: 5, source: 'discovery', at: 3 },
+      'url:https://api.example.test/v1\u0000DeepSeek-V4': { contextWindow: 1000, source: 'discovery', at: 3 }
+    }
+  })
+  assert.deepEqual(Object.keys(tie.modelWindows), ['url:https://api.example.test/v1\u0000DeepSeek-V4'])
+  assert.equal(tie.modelWindows['url:https://api.example.test/v1\u0000DeepSeek-V4'].contextWindow, 1000)
+})
+
+test('a hand-written preset id is lower-cased so every catalog lookup matches', () => {
+  const catalog = { openai: { name: 'OpenAI', npm: '@ai-sdk/openai', models: { 'gpt-4o': {} } } }
+  const normalized = normalizeConfig({
+    providers: [{ name: 'p', type: 'preset', preset: ' OpenAI ', protocols: ['openai'], models: [{ id: 'gpt-4o' }], keys: [] }]
+  })
+  assert.equal(normalized.providers[0].preset, 'openai')
+  assert.equal(applyPresetUrls(normalized, catalog).providers[0].baseUrl, 'https://api.openai.com/v1')
+})
+
 
 
 test('the upstream fetch runs inside the request context', async () => {

@@ -760,18 +760,39 @@ export function normalizeModelLimits(value) {
   }
 }
 
+// `url:<baseUrl>\u0000<modelId>` keys the base URL in lower case
+// (normalizeBaseUrl). Discovery entries written before that rule kept the
+// configured case: fold them into the canonical key, keeping the newer reading
+// (a tie keeps the lower-case key) so an old entry cannot shadow a new one.
+function canonicalModelWindowKey(key) {
+  if (!key.startsWith('url:')) return key
+  const sep = key.indexOf('\u0000')
+  if (sep < 0) return key
+  return `url:${key.slice(4, sep).toLowerCase()}${key.slice(sep)}`
+}
+
 function normalizeModelWindows(input) {
   const result = {}
   if (!input || typeof input !== 'object') return result
   for (const [key, value] of Object.entries(input)) {
     const limits = normalizeModelLimits(value)
     if (!limits || !key) continue
+    const text = String(key)
+    const canonical = canonicalModelWindowKey(text)
     const at = Number(value?.at)
-    result[String(key)] = {
+    const entry = {
       ...limits,
       ...(value?.source ? { source: String(value.source) } : {}),
       ...(Number.isFinite(at) && at > 0 ? { at } : {})
     }
+    const previous = result[canonical]
+    if (previous) {
+      const previousAt = Number(previous.at) || 0
+      const entryAt = Number(entry.at) || 0
+      if (previousAt > entryAt) continue
+      if (previousAt === entryAt && text !== canonical) continue
+    }
+    result[canonical] = entry
   }
   return result
 }
@@ -826,7 +847,11 @@ export function normalizeProvider(provider) {
   // A preset id that is no longer in the catalog (a removed preset) is kept:
   // applyPresetUrls skips it and validateConfig names it, instead of silently
   // degrading it to a URL-less custom provider.
-  const preset = type === 'preset' && typeof provider.preset === 'string' && provider.preset ? provider.preset : null
+  // models.dev ids are lower-case slugs; trimming and lower-casing here keeps
+  // a hand-written id matching every exact catalog lookup downstream.
+  const preset = type === 'preset' && typeof provider.preset === 'string' && provider.preset
+    ? provider.preset.trim().toLowerCase()
+    : null
   if (type === 'preset' && !preset) type = 'custom'
   const keys = (provider.keys ?? []).map((key, index) => ({
     id: key.id ?? `key-${index + 1}`,
@@ -1020,10 +1045,12 @@ export function resolveModelLimits(config, providerName, modelId) {
   if (providerName) keys.push(`${providerName}\u0000${modelId}`)
   const baseUrl = String(provider?.baseUrl ?? provider?.endpoints?.[0]?.baseUrl ?? '').replace(/\/+$/, '')
   if (baseUrl) {
-    // models.dev windows key the URL in lower case (normalizeBaseUrl); older
-    // discovery entries kept the configured case, so try that too.
-    keys.push(`url:${baseUrl.toLowerCase()}\u0000${modelId}`)
-    if (baseUrl !== baseUrl.toLowerCase()) keys.push(`url:${baseUrl}\u0000${modelId}`)
+    // The window cache keys the URL in lower case (normalizeBaseUrl). An older
+    // discovery entry may still carry the configured case; it is only a
+    // fallback for when the canonical key is absent.
+    const lower = baseUrl.toLowerCase()
+    if (baseUrl !== lower) keys.push(`url:${baseUrl}\u0000${modelId}`)
+    keys.push(`url:${lower}\u0000${modelId}`)
   }
   for (const key of keys) {
     const hit = normalizeModelLimits(cache[key])
