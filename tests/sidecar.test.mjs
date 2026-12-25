@@ -6918,7 +6918,7 @@ test('modelsDevLimitsById indexes by provider id, including providers with no ap
   assert.equal(modelsDevIndex(catalog).has('https://api.openai.com/v1'), false)
 })
 
-test('modelsDevWindowsForConfig reads a preset limits by preset id (no api in the catalog)', () => {
+test("modelsDevWindowsForConfig reads a preset's limits by preset id (no api in the catalog)", () => {
   const baseUrl = 'https://api.openai.com/v1'
   const config = normalizeConfig({
     providers: [{
@@ -6941,10 +6941,28 @@ test('modelsDevWindowsForConfig reads a preset limits by preset id (no api in th
     source: 'models-dev',
     at: 42
   })
+  // The preset id is matched without regard to case.
+  const cased = normalizeConfig({
+    providers: [{
+      name: 'openai-2',
+      type: 'preset',
+      preset: 'OpenAI',
+      baseUrl,
+      protocols: ['openai'],
+      keys: [],
+      models: [{ id: 'gpt-4.1' }]
+    }]
+  })
+  assert.deepEqual(modelsDevWindowsForConfig(cased, catalog, 42).windows[`url:${baseUrl}\u0000gpt-4.1`], {
+    contextWindow: 1_047_576,
+    maxOutput: 32_768,
+    source: 'models-dev',
+    at: 42
+  })
   // A custom provider has no preset id; the catalog row has no api, so the
   // URL index does not match it either.
   const custom = normalizeConfig({
-    providers: [{ name: 'custom', baseUrl, protocols: ['openai'], keys: [], models: [{ id: 'gpt-4.1' }] }]
+    providers: [{ name: 'custom', type: 'custom', baseUrl, protocols: ['openai'], keys: [], models: [{ id: 'gpt-4.1' }] }]
   })
   assert.deepEqual(modelsDevWindowsForConfig(custom, catalog, 42).windows, {})
 })
