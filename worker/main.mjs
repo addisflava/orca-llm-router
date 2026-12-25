@@ -2599,7 +2599,8 @@ async function rememberModelLimits(orca, input) {
   for (const { provider, baseUrl, limits } of sources) {
     const ids = Object.keys(limits ?? {})
     if (!ids.length) continue
-    const url = String(baseUrl ?? '').replace(/\/+$/, '')
+    // Match the lower-cased URL key models.dev windows use (normalizeBaseUrl).
+    const url = String(baseUrl ?? '').replace(/\/+$/, '').toLowerCase()
     for (const id of ids) {
       const normalized = normalizeModelLimits(limits[id])
       if (!normalized) continue
@@ -2660,37 +2661,61 @@ export function modelsDevLimits(model) {
   }
 }
 
-// Index models.dev by the provider's API URL. The same public catalog backs
-// OpenCode and other agents; matching the URL avoids provider-name aliases.
+function modelLimitsIndex(provider) {
+  const index = new Map()
+  for (const [id, model] of Object.entries(provider?.models ?? {})) {
+    const limits = modelsDevLimits(model)
+    if (!limits.contextWindow && !limits.maxOutput) continue
+    index.set(String(id).trim().toLowerCase(), limits)
+    const canonical = String(model?.canonical_model_id ?? '').trim().toLowerCase()
+    if (canonical && !index.has(canonical)) index.set(canonical, limits)
+  }
+  return index
+}
+
+// Index models.dev by the provider's API URL. A custom provider has no
+// models.dev id, so its configured URL is what matches the catalog.
 export function modelsDevIndex(catalog) {
   const byApi = new Map()
   for (const provider of Object.values(catalog ?? {})) {
     const api = normalizeBaseUrl(provider?.api)
     if (!api) continue
-    const index = new Map()
-    for (const [id, model] of Object.entries(provider?.models ?? {})) {
-      const limits = modelsDevLimits(model)
-      if (!limits.contextWindow && !limits.maxOutput) continue
-      index.set(String(id).trim().toLowerCase(), limits)
-      const canonical = String(model?.canonical_model_id ?? '').trim().toLowerCase()
-      if (canonical && !index.has(canonical)) index.set(canonical, limits)
-    }
+    const index = modelLimitsIndex(provider)
     if (index.size) byApi.set(api, index)
   }
   return byApi
+}
+
+// Index models.dev limits by provider id — the way OpenCode reads them
+// (`fromModelsDevModel` copies `model.limit` from the catalog): the catalog
+// entry is keyed by the provider id, so a provider whose row has no `api`
+// (openai, anthropic, google, mistral) still has its context window.
+export function modelsDevLimitsById(catalog) {
+  const byId = new Map()
+  for (const [id, provider] of Object.entries(catalog ?? {})) {
+    const index = modelLimitsIndex(provider)
+    if (index.size) byId.set(String(id).trim().toLowerCase(), index)
+  }
+  return byId
 }
 
 // Build the cache updates for the configured providers without touching the
 // clock or storage, so the matching rules can be tested in isolation.
 export function modelsDevWindowsForConfig(config, catalog, at = Date.now()) {
   const byApi = modelsDevIndex(catalog)
+  const byId = modelsDevLimitsById(catalog)
   const windows = {}
   for (const provider of config?.providers ?? []) {
     if (isWebChatTransport(provider)) continue
     const baseUrl = normalizeBaseUrl(provider.baseUrl ?? provider.endpoints?.[0]?.baseUrl)
-    // A provider still on a host models.dev renamed (and kept as a custom
-    // provider) matches through the alias table.
-    const index = baseUrl ? byApi.get(baseUrl) ?? byApi.get(MODELS_DEV_URL_ALIASES[baseUrl]) : null
+    if (!baseUrl) continue
+    // A preset follows the catalog's provider id (as OpenCode does), which
+    // also covers rows without an `api`. A custom provider matches by URL;
+    // a host models.dev renamed matches through the alias table.
+    const presetId = typeof provider.preset === 'string' ? provider.preset.trim().toLowerCase() : ''
+    const index = (presetId ? byId.get(presetId) : null)
+      ?? byApi.get(baseUrl)
+      ?? byApi.get(MODELS_DEV_URL_ALIASES[baseUrl])
     if (!index) continue
     for (const model of provider.models ?? []) {
       const key = `url:${baseUrl}\u0000${model.id}`
