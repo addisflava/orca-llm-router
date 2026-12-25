@@ -69,72 +69,108 @@ const KEY_LIMIT_WINDOWS = [
 const DOWNSTREAM_FALLBACK_STATUSES = (s) => s >= 400 && s < 600
 
 // ---------------------------------------------------------------------------
-// Provider presets. Endpoints, protocols and default models are ported from
-// common gateway defaults and mapped to the sidecar's own protocol names when
-// a provider is created.
+// Provider presets. The preset list is the models.dev catalog itself: every
+// provider there is a preset, with `name`, `api` as the base URL and its
+// protocols from the SDK package it names (`npm`). This table only holds what
+// the catalog cannot give us: the web-chat transports (not models.dev
+// providers), fallback base URLs for providers whose catalog entry has no
+// `api`, usage scrapers, curated model suggestions, per-protocol hosts and the
+// protocols we know beyond `npm`.
 // ---------------------------------------------------------------------------
-export const PROVIDER_PRESETS = [
-  { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['gpt-4o'], websiteUrl: 'https://openai.com/' },
-  { id: 'anthropic', name: 'Anthropic', baseUrl: 'https://api.anthropic.com', capabilities: ['anthropic_messages'], defaultModels: ['claude-sonnet-4-20250514'], websiteUrl: 'https://www.anthropic.com/' },
-  { id: 'google', name: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com', capabilities: ['gemini_generate_content', 'gemini_interactions'], defaultModels: [], websiteUrl: 'https://gemini.google.com/' },
-  { id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: [], websiteUrl: 'https://openrouter.ai/', usage: { endpoint: 'https://openrouter.ai/api/v1/credits', auth: 'provider-api-key', mapping: { meters: [
+export const PRESET_OVERRIDES = [
+  { id: 'deepseek-web', name: 'DeepSeek Web', transport: 'deepseek-web', capabilities: ['openai_chat_completions'], defaultModels: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-reasoner-search', 'deepseek-v4-pro'] },
+  { id: 'qwen-web', name: 'Qwen Web', transport: 'qwen-web', capabilities: ['openai_chat_completions'], defaultModels: ['qwen3-max', 'qwen3-max-thinking', 'qwen3-plus', 'qwen3-plus-thinking'] },
+  // models.dev carries no `api` for these four; the fallback URL still works
+  // before the catalog has been fetched (or without one).
+  { id: 'openai', baseUrl: 'https://api.openai.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['gpt-4o'] },
+  { id: 'anthropic', baseUrl: 'https://api.anthropic.com', capabilities: ['anthropic_messages'], defaultModels: ['claude-sonnet-4-20250514'] },
+  { id: 'google', baseUrl: 'https://generativelanguage.googleapis.com', capabilities: ['gemini_generate_content', 'gemini_interactions'] },
+  { id: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', capabilities: ['openai_chat_completions', 'openai_responses'], usage: { endpoint: 'https://openrouter.ai/api/v1/credits', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', limit: '$.data.total_credits', used: '$.data.total_usage', unit: 'USD' }
   ] } } },
-  { id: 'nvidia', name: 'NVIDIA', baseUrl: 'https://integrate.api.nvidia.com/v1', capabilities: ['openai_chat_completions'], defaultModels: ['nvidia/nemotron-3-super-120b-a12b', 'nvidia/nemotron-3-ultra-550b-a55b'], websiteUrl: 'https://build.nvidia.com/models' },
+  { id: 'nvidia', defaultModels: ['nvidia/nemotron-3-super-120b-a12b', 'nvidia/nemotron-3-ultra-550b-a55b'] },
   // models.dev lists /inference/go/openai/v1; the usage meter still answers on
-  // the zen path, so its endpoint is kept as a full URL of its own.
-  { id: 'opencode-go', name: 'OpenCode Go', baseUrl: 'https://opencode.ai/inference/go/openai/v1', protocolBaseUrls: { anthropic: 'https://opencode.ai/inference/go/anthropic/v1' }, capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://opencode.ai/docs/go/', usage: { endpoint: 'https://opencode.ai/zen/go/v1/usage', auth: 'provider-api-key', mapping: { meters: [
+  // the zen path, so its endpoint is kept as a full URL of its own. The
+  // Anthropic models live on their own host, also used when there is no catalog.
+  { id: 'opencode-go', baseUrl: 'https://opencode.ai/inference/go/openai/v1', protocolBaseUrls: { anthropic: 'https://opencode.ai/inference/go/anthropic/v1' }, capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], usage: { endpoint: 'https://opencode.ai/zen/go/v1/usage', auth: 'provider-api-key', mapping: { meters: [
     { id: 'opencode_go_5h', kind: 'quota', label: '5h limit', limit: 100, remaining: '100 - $.usage.rolling.percent', used: '$.usage.rolling.percent', unit: '%', window: '5h' },
     { id: 'opencode_go_weekly', kind: 'quota', label: 'Weekly limit', limit: 100, remaining: '100 - $.usage.weekly.percent', used: '$.usage.weekly.percent', unit: '%', window: 'weekly' },
     { id: 'opencode_go_monthly', kind: 'quota', label: 'Monthly limit', limit: 100, remaining: '100 - $.usage.monthly.percent', used: '$.usage.monthly.percent', unit: '%', window: 'monthly' }
   ] } } },
-  { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', capabilities: ['openai_chat_completions'], defaultModels: ['deepseek-chat'], websiteUrl: 'https://www.deepseek.com/', usage: { endpoint: 'https://api.deepseek.com/user/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'deepseek', baseUrl: 'https://api.deepseek.com', defaultModels: ['deepseek-chat'], usage: { endpoint: 'https://api.deepseek.com/user/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.balance_infos[0].total_balance', unit: '$.balance_infos[0].currency' }
   ] } } },
-  { id: 'xiaomi', name: 'Xiaomi MiMo', baseUrl: 'https://api.xiaomimimo.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'], websiteUrl: 'https://platform.xiaomimimo.com/' },
-  { id: 'xiaomi-token-plan-cn', name: 'Xiaomi Token Plan (China)', baseUrl: 'https://token-plan-cn.xiaomimimo.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'], websiteUrl: 'https://platform.xiaomimimo.com/' },
-  { id: 'xiaomi-token-plan-sgp', name: 'Xiaomi Token Plan (Singapore)', baseUrl: 'https://token-plan-sgp.xiaomimimo.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'], websiteUrl: 'https://platform.xiaomimimo.com/' },
-  { id: 'xiaomi-token-plan-ams', name: 'Xiaomi Token Plan (Europe)', baseUrl: 'https://token-plan-ams.xiaomimimo.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'], websiteUrl: 'https://platform.xiaomimimo.com/' },
-  { id: 'kimi-code-plan-cn', name: 'Kimi Code - Coding Plan', baseUrl: 'https://api.kimi.com/coding/v1', capabilities: ['openai_chat_completions'], defaultModels: ['kimi-for-coding'], websiteUrl: 'https://www.kimi.com/code?aff=ccr' },
-  { id: 'zhipuai-coding-plan', name: 'Zhipu AI (China) - Coding Plan', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-5.2', 'glm-5.1', 'glm-4.7', 'glm-4.5-air'], websiteUrl: 'https://www.bigmodel.cn/' },
-  { id: 'zhipuai', name: 'Zhipu AI (China) - General', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-4.5', 'glm-4.5-air'], websiteUrl: 'https://www.bigmodel.cn/' },
-  { id: 'zai-coding-plan', name: 'Z.AI (Global) - Coding Plan', baseUrl: 'https://api.z.ai/api/coding/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-5.2', 'glm-5.1'], websiteUrl: 'https://z.ai/' },
-  { id: 'zai', name: 'Z.AI (Global) - General', baseUrl: 'https://api.z.ai/api/paas/v4', capabilities: ['openai_chat_completions'], defaultModels: ['glm-4.5', 'glm-4.5-air'], websiteUrl: 'https://z.ai/' },
-  // MiniMax serves both an OpenAI-compatible and an Anthropic-compatible path;
-  // models.dev (and OpenCode) register the Anthropic one, so these presets
-  // speak `anthropic`; the preset id is the models.dev provider id.
-  { id: 'minimax', name: 'MiniMax (Global)', baseUrl: 'https://api.minimax.io/anthropic/v1', capabilities: ['anthropic_messages'], defaultModels: ['MiniMax-M3'], websiteUrl: 'https://platform.minimax.io/docs' },
-  { id: 'minimax-cn', name: 'MiniMax (China)', baseUrl: 'https://api.minimax.cn/anthropic/v1', capabilities: ['anthropic_messages'], defaultModels: ['MiniMax-M3'], websiteUrl: 'https://platform.minimax.cn/docs' },
-  { id: 'mistral', name: 'Mistral', baseUrl: 'https://api.mistral.ai/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://mistral.ai/', usage: { endpoint: 'https://api.mistral.ai/v1/billing/subscription', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'xiaomi', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'] },
+  { id: 'xiaomi-token-plan-cn', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'] },
+  { id: 'xiaomi-token-plan-sgp', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'] },
+  { id: 'xiaomi-token-plan-ams', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'] },
+  { id: 'kimi-code-plan-cn', defaultModels: ['kimi-for-coding'] },
+  { id: 'zhipuai-coding-plan', defaultModels: ['glm-5.2', 'glm-5.1', 'glm-4.7', 'glm-4.5-air'] },
+  { id: 'zhipuai', defaultModels: ['glm-4.5', 'glm-4.5-air'] },
+  { id: 'zai-coding-plan', defaultModels: ['glm-5.2', 'glm-5.1'] },
+  { id: 'zai', defaultModels: ['glm-4.5', 'glm-4.5-air'] },
+  { id: 'minimax', defaultModels: ['MiniMax-M3'] },
+  { id: 'minimax-cn', defaultModels: ['MiniMax-M3'] },
+  { id: 'mistral', baseUrl: 'https://api.mistral.ai/v1', usage: { endpoint: 'https://api.mistral.ai/v1/billing/subscription', auth: 'provider-api-key', mapping: { meters: [
     { id: 'credit_balance', kind: 'balance', label: 'Credit balance', remaining: '$.credit_balance', unit: 'EUR' },
     { id: 'monthly_budget', kind: 'quota', label: 'Monthly budget', limit: '$.monthly_budget', unit: 'EUR', window: 'monthly' }
   ] } } },
-  { id: 'moonshotai-cn', name: 'Kimi API (China)', baseUrl: 'https://api.moonshot.cn/v1', capabilities: ['openai_chat_completions'], defaultModels: ['kimi-k2.7-code'], websiteUrl: 'https://platform.kimi.com/', usage: { endpoint: 'https://api.moonshot.cn/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'moonshotai-cn', baseUrl: 'https://api.moonshot.cn/v1', defaultModels: ['kimi-k2.7-code'], usage: { endpoint: 'https://api.moonshot.cn/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.available_balance', unit: 'CNY' }
   ] } } },
-  { id: 'moonshotai', name: 'Kimi API (Global)', baseUrl: 'https://api.moonshot.ai/v1', capabilities: ['openai_chat_completions'], defaultModels: ['kimi-k2.7-code'], websiteUrl: 'https://platform.kimi.ai/', usage: { endpoint: 'https://api.moonshot.ai/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'moonshotai', baseUrl: 'https://api.moonshot.ai/v1', defaultModels: ['kimi-k2.7-code'], usage: { endpoint: 'https://api.moonshot.ai/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.available_balance', unit: 'CNY' }
   ] } } },
-  { id: 'alibaba-cn', name: 'Alibaba Bailian', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://bailian.console.aliyun.com/' },
-  // Alibaba's other endpoints, one preset per API URL. models.dev lists the
-  // same set (OpenCode reads it directly), and each id is the models.dev
-  // provider id, so base URLs and prices come straight from the catalog.
-  { id: 'alibaba', name: 'Alibaba (International)', baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://www.alibabacloud.com/help/en/model-studio/models' },
-  { id: 'alibaba-token-plan', name: 'Alibaba Token Plan', baseUrl: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://www.alibabacloud.com/help/en/model-studio/token-plan-overview' },
-  { id: 'alibaba-token-plan-cn', name: 'Alibaba Token Plan (China)', baseUrl: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://www.alibabacloud.com/help/zh/model-studio/token-plan-overview' },
-  { id: 'alibaba-coding-plan', name: 'Alibaba Coding Plan', baseUrl: 'https://coding-intl.dashscope.aliyuncs.com/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://www.alibabacloud.com/help/en/model-studio/coding-plan' },
-  { id: 'alibaba-coding-plan-cn', name: 'Alibaba Coding Plan (China)', baseUrl: 'https://coding.dashscope.aliyuncs.com/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://help.aliyun.com/zh/model-studio/coding-plan' },
-  { id: 'siliconflow-cn', name: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', capabilities: ['openai_chat_completions'], defaultModels: [], websiteUrl: 'https://siliconflow.cn/', usage: { endpoint: 'https://api.siliconflow.cn/v1/user/info', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'siliconflow-cn', baseUrl: 'https://api.siliconflow.cn/v1', usage: { endpoint: 'https://api.siliconflow.cn/v1/user/info', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.totalBalance', unit: 'CNY' }
   ] } } },
-  { id: 'qiniu-ai', name: '七牛云 AI', baseUrl: 'https://api.qnaigc.com/v1', capabilities: ['openai_chat_completions', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://s.qiniu.com/AVjMVf' },
-  { id: 'teamorouter', name: 'TeamoRouter', baseUrl: 'https://api.teamorouter.com/v1', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], defaultModels: [], websiteUrl: 'https://teamorouter.com/' },
-  // Native web-chat transports. These drive the free web subscriptions directly
-  // (no HTTP gateway to reach); the router supplies the auth credential via a
-  // `secrets:own` secret. baseUrl is unused and kept empty.
-  { id: 'deepseek-web', name: 'DeepSeek Web', baseUrl: '', transport: 'deepseek-web', capabilities: ['openai_chat_completions'], defaultModels: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-reasoner-search', 'deepseek-v4-pro'], websiteUrl: 'https://chat.deepseek.com/' },
-  { id: 'qwen-web', name: 'Qwen Web', baseUrl: '', transport: 'qwen-web', capabilities: ['openai_chat_completions'], defaultModels: ['qwen3-max', 'qwen3-max-thinking', 'qwen3-plus', 'qwen3-plus-thinking'], websiteUrl: 'https://chat.qwen.ai/' }
+  { id: 'qiniu-ai', capabilities: ['openai_chat_completions', 'anthropic_messages'] },
+  { id: 'teamorouter', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'] }
 ]
+
+// The protocol a models.dev provider speaks, from the SDK package it names
+// (OpenCode picks its client package the same way).
+export function capabilitiesFromNpm(npm) {
+  const value = String(npm ?? '')
+  if (value.includes('anthropic')) return ['anthropic_messages']
+  if (value.includes('google')) return ['gemini_generate_content']
+  if (value === '@ai-sdk/openai') return ['openai_chat_completions', 'openai_responses']
+  return ['openai_chat_completions']
+}
+
+const PRESET_OVERRIDE_BY_ID = new Map(PRESET_OVERRIDES.map((preset) => [preset.id, preset]))
+
+function presetOverride(presetId) {
+  return PRESET_OVERRIDE_BY_ID.get(presetId) ?? null
+}
+
+// A preset as the router uses it: the catalog row for the models.dev provider
+// merged with our local overrides. `catalog` is the compact catalog map.
+export function presetFor(presetId, catalog) {
+  const entry = catalog?.[presetId]
+  const override = presetOverride(presetId)
+  if (!entry && !override) return null
+  return {
+    id: presetId,
+    name: override?.name ?? entry?.name ?? presetId,
+    baseUrl: override?.baseUrl ?? entry?.api ?? '',
+    capabilities: override?.capabilities ?? (entry ? capabilitiesFromNpm(entry.npm) : []),
+    defaultModels: override?.defaultModels ?? [],
+    ...(override?.usage ? { usage: override.usage } : {}),
+    ...(override?.protocolBaseUrls ? { protocolBaseUrls: override.protocolBaseUrls } : {}),
+    ...(override?.transport ? { transport: override.transport } : {})
+  }
+}
+
+// Every preset: all models.dev providers plus the local-only ones (the web-chat
+// transports). Sorted by name so the picker reads predictably.
+export function allPresets(catalog) {
+  const ids = new Set([...Object.keys(catalog ?? {}), ...PRESET_OVERRIDES.map((preset) => preset.id)])
+  return [...ids]
+    .map((id) => presetFor(id, catalog))
+    .filter(Boolean)
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
 
 export const PROVIDER_TYPES = Object.freeze(['preset', 'custom', 'webchat'])
 
@@ -188,10 +224,6 @@ export const MODELS_DEV_URL_ALIASES = Object.freeze({
   'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1': 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
   'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1': 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1'
 })
-
-function presetEntry(presetId) {
-  return PROVIDER_PRESETS.find((preset) => preset.id === presetId) ?? null
-}
 
 function catalogEntryForPreset(preset, catalog) {
   if (!preset?.id) return null
@@ -265,7 +297,7 @@ export function applyPresetUrls(config, catalog) {
   const next = structuredClone(config)
   for (const provider of next.providers ?? []) {
     if (provider?.type !== 'preset' || !provider.preset) continue
-    const preset = presetEntry(provider.preset)
+    const preset = presetFor(provider.preset, catalog)
     if (!preset) continue
     const endpoints = resolvePresetEndpoints(preset, catalog)
     if (!endpoints.length) continue
@@ -297,7 +329,7 @@ function mapLegacyProtocol(proto) {
 }
 
 export function providerFromPreset(presetId, { name, apiKeySecretKey, catalog } = {}) {
-  const preset = presetEntry(presetId)
+  const preset = presetFor(presetId, catalog)
   if (!preset) return null
   const protocols = [...new Set((preset.capabilities ?? []).map(mapLegacyProtocol))]
   const keys = apiKeySecretKey ? [{ id: 'key-1', secretKey: apiKeySecretKey, enabled: true, priority: 0, weight: 1 }] : []
@@ -323,12 +355,12 @@ export function providerFromPreset(presetId, { name, apiKeySecretKey, catalog } 
 // custom proxy could share a preset's label and must not receive its key.
 export function resolveUsageFetch(provider) {
   if (provider?.usageFetch) return provider.usageFetch
-  const byPreset = provider?.preset ? presetEntry(provider.preset) : null
+  const byPreset = provider?.preset ? presetOverride(provider.preset) : null
   const baseUrl = String(provider?.baseUrl ?? provider?.endpoints?.[0]?.baseUrl ?? '').replace(/\/+$/, '')
   const preset = byPreset?.usage
     ? byPreset
     : baseUrl
-      ? PROVIDER_PRESETS.find((item) => item.usage && String(item.baseUrl ?? '').replace(/\/+$/, '') === baseUrl)
+      ? PRESET_OVERRIDES.find((item) => item.usage && String(item.baseUrl ?? '').replace(/\/+$/, '') === baseUrl)
       : null
   if (!preset) return undefined
   return { enabled: true, connectors: [{ id: preset.id, type: 'http-json', ...preset.usage }] }
@@ -1153,6 +1185,9 @@ export const convertLegacyConfig = convertClaudeCodeRouterConfig
 export function convertOmniRouteConfig(omni, options = {}) {
   const secrets = []
   const encryptionKey = options.encryptionKey ?? process.env.STORAGE_ENCRYPTION_KEY
+  // Presets come from the catalog when the caller has it (all models.dev
+  // providers); without one only the local overrides exist.
+  const presets = allPresets(options.catalog)
 
   const rawConnections = omni?.providerConnections ?? omni?.provider_connections ?? []
   const rawNodes = omni?.providerNodes ?? omni?.provider_nodes ?? []
@@ -1195,7 +1230,7 @@ export function convertOmniRouteConfig(omni, options = {}) {
     let provider = providerMap.get(providerSlug) ?? providerMap.get(presetSlug)
 
     if (!provider) {
-      const preset = PROVIDER_PRESETS.find(
+      const preset = presets.find(
         (p) => p.id === presetSlug || slug(p.name) === providerSlug
       )
       if (preset) {
@@ -1568,7 +1603,7 @@ export function readSqliteConfig(sqlitePath, options = {}) {
         modelAliases,
         customModels
       }
-      return { type: 'omniroute', ...convertOmniRouteConfig(raw, { encryptionKey }) }
+      return { type: 'omniroute', ...convertOmniRouteConfig(raw, { encryptionKey, catalog: options.catalog }) }
     }
 
     throw new Error(`Unrecognized SQLite database format. Tables found: ${tables.join(', ')}`)

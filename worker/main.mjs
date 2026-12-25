@@ -29,11 +29,14 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import {
   DEFAULT_CONFIG,
   CUSTOM_PROVIDER_TEMPLATES,
   MODELS_DEV_URL_ALIASES,
-  PROVIDER_PRESETS,
+  PRESET_OVERRIDES,
+  allPresets,
+  presetFor,
   applyPresetUrls,
   createSidecar,
   convertLegacyConfig,
@@ -86,10 +89,29 @@ import { ORCA_AGENTS } from './orca-agents.mjs'
 import { AGENT_CONFIG_AGENT_IDS, agentConfigInstalled, restoreAgentConfigs, writeAgentConfigs, writeKiloLaunchConfig, writePiLaunchConfig, piLaunchInfo, KILO_CONFIG_FILE } from './agent-config.mjs'
 
 const CONFIG_KEY = 'router.config'
-// Compact models.dev provider catalog (id -> { api?, models, costs? }) behind
-// preset base URLs, suggested models and pricing; refreshed with the window
-// cache.
+// Compact models.dev provider catalog (id -> { name, api?, npm?, models, costs?,
+// modelApis? }) behind the preset list, base URLs, suggested models and pricing.
 const MODELS_DEV_CATALOG_KEY = 'router.modelsDevCatalog'
+
+// Orca storage caps one value at 256 KiB and the whole catalog is ~1 MB of
+// JSON, so it is stored gzip+base64. A plain `{ providers }` value from an
+// earlier build still loads.
+export function unpackModelsDevCatalog(value) {
+  if (!value || typeof value !== 'object') return {}
+  if (value.providers && typeof value.providers === 'object') return value.providers
+  if (typeof value.packed === 'string') {
+    try {
+      return JSON.parse(gunzipSync(Buffer.from(value.packed, 'base64')).toString('utf8'))
+    } catch {
+      return {}
+    }
+  }
+  return {}
+}
+
+function packModelsDevCatalog(providers) {
+  return gzipSync(Buffer.from(JSON.stringify(providers), 'utf8')).toString('base64')
+}
 // Usage counters and provider health are runtime state, not settings. They are
 // snapshotted separately so a plugin restart keeps the 24h windows and badges.
 const RUNTIME_KEY = 'router.runtime'
@@ -1417,7 +1439,7 @@ function validateConfig(next) {
   if (!Array.isArray(next?.providers)) return 'providers must be an array'
   for (const provider of next.providers) {
     if (!provider?.name) return 'each provider needs a name'
-    if (provider.preset && !PROVIDER_PRESETS.some((preset) => preset.id === provider.preset)) {
+    if (provider.preset && !presetFor(provider.preset, modelsDevCatalog)) {
       return `provider ${provider.name} names unknown preset ${provider.preset}`
     }
     // Preset providers resolve their URL from models.dev and web-chat
@@ -1553,9 +1575,7 @@ export default async function activate(orca) {
   const stored = await storageGet(orca, CONFIG_KEY)
   const storedRuntime = await storageGet(orca, RUNTIME_KEY)
   const storedCatalog = await storageGet(orca, MODELS_DEV_CATALOG_KEY)
-  modelsDevCatalog = storedCatalog.ok && storedCatalog.value?.providers && typeof storedCatalog.value.providers === 'object'
-    ? storedCatalog.value.providers
-    : {}
+  modelsDevCatalog = storedCatalog.ok ? unpackModelsDevCatalog(storedCatalog.value) : {}
   priceCatalog = createPriceCatalog(priceEntriesFromModelsDev(modelsDevCatalog))
   // Never replace what the store holds just because a read failed: a transient
   // error at activation used to overwrite an imported config with the default.
@@ -1901,7 +1921,9 @@ export default async function activate(orca) {
     // generic preset picker (they have no base URL and need browser login).
     // baseUrl and defaultModels come from the synced models.dev catalog where
     // the preset follows it, else from the local preset.
-    presets: PROVIDER_PRESETS.filter((preset) => !preset.transport).map((preset) => resolvedPreset(preset, modelsDevCatalog)),
+    presets: allPresets(modelsDevCatalog)
+      .filter((preset) => !preset.transport)
+      .map((preset) => resolvedPreset(preset, modelsDevCatalog)),
     // Custom provider templates prefill the Custom provider form; they are
     // not presets and never touch models.dev.
     templates: CUSTOM_PROVIDER_TEMPLATES
@@ -1964,8 +1986,8 @@ export default async function activate(orca) {
         }
         const ccrTarget = detected.ccr?.path
         const omniTarget = detected.omniroute?.path
-        const ccrResult = ccrTarget ? detectAndConvertConfig(ccrTarget) : null
-        const omniResult = omniTarget ? detectAndConvertConfig(omniTarget, { encryptionKey }) : null
+        const ccrResult = ccrTarget ? detectAndConvertConfig(ccrTarget, { catalog: modelsDevCatalog }) : null
+        const omniResult = omniTarget ? detectAndConvertConfig(omniTarget, { encryptionKey, catalog: modelsDevCatalog }) : null
         if (ccrResult && omniResult) {
           const merged = mergeRouterConfigs(ccrResult.config, omniResult.config, ccrResult.secrets, omniResult.secrets)
           converted = { type: 'both', config: merged.config, secrets: merged.secrets }
@@ -1976,12 +1998,12 @@ export default async function activate(orca) {
         const detected = detectLocalRouterConfigs()
         const target = path || detected.ccr?.path
         if (!target) throw new Error('Claude Code Router installation not found')
-        converted = detectAndConvertConfig(target)
+        converted = detectAndConvertConfig(target, { catalog: modelsDevCatalog })
       } else if (source === 'omni') {
         const detected = detectLocalRouterConfigs()
         const target = path || detected.omniroute?.path
         if (!target) throw new Error('OmniRoute installation not found')
-        converted = detectAndConvertConfig(target, { encryptionKey })
+        converted = detectAndConvertConfig(target, { encryptionKey, catalog: modelsDevCatalog })
       } else {
         throw new Error(`Unknown source: ${source}`)
       }
@@ -2022,9 +2044,9 @@ export default async function activate(orca) {
     let converted
     try {
       if (path) {
-        converted = detectAndConvertConfig(path, { encryptionKey })
+        converted = detectAndConvertConfig(path, { encryptionKey, catalog: modelsDevCatalog })
       } else if (json) {
-        converted = detectAndConvertConfig(json, { encryptionKey })
+        converted = detectAndConvertConfig(json, { encryptionKey, catalog: modelsDevCatalog })
       } else {
         const failure = new Error('No JSON content or file path provided')
         failure.code = 'invalid_params'
@@ -2663,14 +2685,9 @@ export function modelsDevWindowsForConfig(config, catalog, at = Date.now()) {
   return { windows, providerCount: byApi.size }
 }
 
-// Keep only what the router reads from models.dev: each provider's API URL, its
-// model ids, and (for the providers we quote) the per-model costs. The full
-// api.json is several megabytes; this compact catalog is what
-// router.modelsDevCatalog stores.
-// Costs ride along only for the preset providers we quote (their ids are the
-// models.dev provider ids); every provider's cost would grow the stored
-// catalog about tenfold for nothing.
-const PRICE_PROVIDERS = new Set(PROVIDER_PRESETS.filter((preset) => !preset.transport).map((preset) => preset.id))
+// Keep only what the router reads from models.dev: each provider's name, API
+// URL, SDK package, model ids and per-model costs. The full api.json is several
+// megabytes; this compact catalog is what router.modelsDevCatalog stores.
 
 // models.dev can give a model its own API and SDK package; OpenCode reads
 // `model.provider?.api ?? provider.api`. The package names the protocol.
@@ -2682,18 +2699,27 @@ function modelProtocolFromNpm(npm) {
   return null
 }
 
+// Presets with a curated default-model list: their catalog entry keeps the
+// model ids (resolvePresetDefaultModels intersects with them).
+const CURATED_PRESETS = new Set(
+  PRESET_OVERRIDES.filter((preset) => (preset.defaultModels ?? []).length > 0).map((preset) => preset.id)
+)
+
 export function compactModelsDevCatalog(catalog) {
   const providers = {}
   for (const [id, provider] of Object.entries(catalog ?? {})) {
     if (!provider || typeof provider !== 'object') continue
-    // Only the preset providers are read back (base URL, suggested models,
-    // costs, per-model APIs); the other ~300 would only bloat the stored
-    // catalog (~348 KB vs ~103 KB).
-    if (!PRICE_PROVIDERS.has(id)) continue
     const api = String(provider.api ?? '').trim().replace(/\/+$/, '')
     const models = Object.keys(provider.models ?? {})
     if (!api && !models.length) continue
-    const entry = { ...(api ? { api } : {}), models }
+    const entry = {
+      name: String(provider.name ?? id),
+      ...(api ? { api } : {}),
+      ...(provider.npm ? { npm: String(provider.npm) } : {}),
+      // Only curated presets need the model list (default-model intersection);
+      // the list is the bulk of the stored catalog, so the rest go without.
+      ...(CURATED_PRESETS.has(id) ? { models } : {})
+    }
     const costs = {}
     const modelApis = {}
     for (const [modelId, model] of Object.entries(provider.models ?? {})) {
@@ -2776,7 +2802,7 @@ async function syncModelsDevWindowsNow(orca, { force = false } = {}) {
   // providers actually use now.
   modelsDevCatalog = compactModelsDevCatalog(data)
   priceCatalog = createPriceCatalog(priceEntriesFromModelsDev(modelsDevCatalog))
-  await orca.storage.set(MODELS_DEV_CATALOG_KEY, { at, providers: modelsDevCatalog }).catch(() => {})
+  await orca.storage.set(MODELS_DEV_CATALOG_KEY, { at, packed: packModelsDevCatalog(modelsDevCatalog) }).catch(() => {})
   const hydrated = applyPresetUrls(normalizeConfig(config), modelsDevCatalog)
   const urlsChanged = JSON.stringify(hydrated.providers) !== JSON.stringify(config?.providers)
   const { windows, providerCount } = modelsDevWindowsForConfig(hydrated, data, at)
