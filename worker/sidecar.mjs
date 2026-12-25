@@ -82,50 +82,35 @@ export const PRESET_OVERRIDES = [
   { id: 'qwen-web', name: 'Qwen Web', transport: 'qwen-web', capabilities: ['openai_chat_completions'], defaultModels: ['qwen3-max', 'qwen3-max-thinking', 'qwen3-plus', 'qwen3-plus-thinking'] },
   // models.dev carries no `api` for these four; the fallback URL still works
   // before the catalog has been fetched (or without one).
-  { id: 'openai', baseUrl: 'https://api.openai.com/v1', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['gpt-4o'] },
-  { id: 'anthropic', baseUrl: 'https://api.anthropic.com', capabilities: ['anthropic_messages'], defaultModels: ['claude-sonnet-4-20250514'] },
-  { id: 'google', baseUrl: 'https://generativelanguage.googleapis.com', capabilities: ['gemini_generate_content', 'gemini_interactions'] },
-  { id: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', capabilities: ['openai_chat_completions', 'openai_responses'], usage: { endpoint: 'https://openrouter.ai/api/v1/credits', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'openai', baseUrl: 'https://api.openai.com/v1' },
+  { id: 'anthropic', baseUrl: 'https://api.anthropic.com' },
+  { id: 'google', baseUrl: 'https://generativelanguage.googleapis.com' },
+  { id: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', usage: { endpoint: 'https://openrouter.ai/api/v1/credits', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', limit: '$.data.total_credits', used: '$.data.total_usage', unit: 'USD' }
   ] } } },
-  { id: 'nvidia', defaultModels: ['nvidia/nemotron-3-super-120b-a12b', 'nvidia/nemotron-3-ultra-550b-a55b'] },
   // models.dev lists /inference/go/openai/v1; the usage meter still answers on
-  // the zen path, so its endpoint is kept as a full URL of its own. The
-  // Anthropic models live on their own host, also used when there is no catalog.
-  { id: 'opencode-go', baseUrl: 'https://opencode.ai/inference/go/openai/v1', protocolBaseUrls: { anthropic: 'https://opencode.ai/inference/go/anthropic/v1' }, capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'], usage: { endpoint: 'https://opencode.ai/zen/go/v1/usage', auth: 'provider-api-key', mapping: { meters: [
+  // the zen path, so its endpoint is kept as a full URL of its own.
+  { id: 'opencode-go', baseUrl: 'https://opencode.ai/inference/go/openai/v1', usage: { endpoint: 'https://opencode.ai/zen/go/v1/usage', auth: 'provider-api-key', mapping: { meters: [
     { id: 'opencode_go_5h', kind: 'quota', label: '5h limit', limit: 100, remaining: '100 - $.usage.rolling.percent', used: '$.usage.rolling.percent', unit: '%', window: '5h' },
     { id: 'opencode_go_weekly', kind: 'quota', label: 'Weekly limit', limit: 100, remaining: '100 - $.usage.weekly.percent', used: '$.usage.weekly.percent', unit: '%', window: 'weekly' },
     { id: 'opencode_go_monthly', kind: 'quota', label: 'Monthly limit', limit: 100, remaining: '100 - $.usage.monthly.percent', used: '$.usage.monthly.percent', unit: '%', window: 'monthly' }
   ] } } },
-  { id: 'deepseek', baseUrl: 'https://api.deepseek.com', defaultModels: ['deepseek-chat'], usage: { endpoint: 'https://api.deepseek.com/user/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'deepseek', baseUrl: 'https://api.deepseek.com', usage: { endpoint: 'https://api.deepseek.com/user/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.balance_infos[0].total_balance', unit: '$.balance_infos[0].currency' }
   ] } } },
-  { id: 'xiaomi', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'] },
-  { id: 'xiaomi-token-plan-cn', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'] },
-  { id: 'xiaomi-token-plan-sgp', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'] },
-  { id: 'xiaomi-token-plan-ams', capabilities: ['openai_chat_completions', 'openai_responses'], defaultModels: ['mimo-v2.5-pro', 'mimo-v2.5'] },
-  { id: 'kimi-code-plan-cn', defaultModels: ['kimi-for-coding'] },
-  { id: 'zhipuai-coding-plan', defaultModels: ['glm-5.2', 'glm-5.1', 'glm-4.7', 'glm-4.5-air'] },
-  { id: 'zhipuai', defaultModels: ['glm-4.5', 'glm-4.5-air'] },
-  { id: 'zai-coding-plan', defaultModels: ['glm-5.2', 'glm-5.1'] },
-  { id: 'zai', defaultModels: ['glm-4.5', 'glm-4.5-air'] },
-  { id: 'minimax', defaultModels: ['MiniMax-M3'] },
-  { id: 'minimax-cn', defaultModels: ['MiniMax-M3'] },
   { id: 'mistral', baseUrl: 'https://api.mistral.ai/v1', usage: { endpoint: 'https://api.mistral.ai/v1/billing/subscription', auth: 'provider-api-key', mapping: { meters: [
     { id: 'credit_balance', kind: 'balance', label: 'Credit balance', remaining: '$.credit_balance', unit: 'EUR' },
     { id: 'monthly_budget', kind: 'quota', label: 'Monthly budget', limit: '$.monthly_budget', unit: 'EUR', window: 'monthly' }
   ] } } },
-  { id: 'moonshotai-cn', baseUrl: 'https://api.moonshot.cn/v1', defaultModels: ['kimi-k2.7-code'], usage: { endpoint: 'https://api.moonshot.cn/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'moonshotai-cn', baseUrl: 'https://api.moonshot.cn/v1', usage: { endpoint: 'https://api.moonshot.cn/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.available_balance', unit: 'CNY' }
   ] } } },
-  { id: 'moonshotai', baseUrl: 'https://api.moonshot.ai/v1', defaultModels: ['kimi-k2.7-code'], usage: { endpoint: 'https://api.moonshot.ai/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'moonshotai', baseUrl: 'https://api.moonshot.ai/v1', usage: { endpoint: 'https://api.moonshot.ai/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.available_balance', unit: 'CNY' }
   ] } } },
   { id: 'siliconflow-cn', baseUrl: 'https://api.siliconflow.cn/v1', usage: { endpoint: 'https://api.siliconflow.cn/v1/user/info', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.totalBalance', unit: 'CNY' }
-  ] } } },
-  { id: 'qiniu-ai', capabilities: ['openai_chat_completions', 'anthropic_messages'] },
-  { id: 'teamorouter', capabilities: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'] }
+  ] } } }
 ]
 
 // The protocol a models.dev provider speaks, from the SDK package it names
@@ -137,6 +122,14 @@ export function capabilitiesFromNpm(npm) {
   if (value === '@ai-sdk/openai') return ['openai_chat_completions', 'openai_responses']
   return ['openai_chat_completions']
 }
+
+// The capability name for a per-model protocol recorded in `modelApis`.
+const PROTOCOL_CAPABILITY = Object.freeze({
+  openai: 'openai_chat_completions',
+  responses: 'openai_responses',
+  anthropic: 'anthropic_messages',
+  gemini: 'gemini_generate_content'
+})
 
 const PRESET_OVERRIDE_BY_ID = new Map(PRESET_OVERRIDES.map((preset) => [preset.id, preset]))
 
@@ -150,14 +143,24 @@ export function presetFor(presetId, catalog) {
   const entry = catalog?.[presetId]
   const override = presetOverride(presetId)
   if (!entry && !override) return null
+  // Protocols come from the catalog: the provider's SDK package plus each
+  // model that names its own API's protocol (opencode-go's Anthropic models).
+  let capabilities = override?.capabilities ?? []
+  if (entry) {
+    const caps = new Set(capabilitiesFromNpm(entry.npm))
+    for (const info of Object.values(entry.modelApis ?? {})) {
+      const capability = PROTOCOL_CAPABILITY[info?.protocol]
+      if (capability) caps.add(capability)
+    }
+    capabilities = [...caps]
+  }
   return {
     id: presetId,
     name: override?.name ?? entry?.name ?? presetId,
     baseUrl: override?.baseUrl ?? entry?.api ?? '',
-    capabilities: override?.capabilities ?? (entry ? capabilitiesFromNpm(entry.npm) : []),
+    capabilities,
     defaultModels: override?.defaultModels ?? [],
     ...(override?.usage ? { usage: override.usage } : {}),
-    ...(override?.protocolBaseUrls ? { protocolBaseUrls: override.protocolBaseUrls } : {}),
     ...(override?.transport ? { transport: override.transport } : {})
   }
 }
@@ -252,13 +255,6 @@ export function resolvePresetEndpoints(preset, catalog) {
     if (!info?.api || !info?.protocol || !protocols.includes(info.protocol)) continue
     if (!byProtocol.has(info.protocol)) byProtocol.set(info.protocol, info.api)
   }
-  // Without a catalog (fresh install, offline) a preset can still name its
-  // per-protocol base URLs (opencode-go's Anthropic models live on their own
-  // host), so the fallback does not send them to the provider-level URL.
-  for (const [protocol, api] of Object.entries(preset?.protocolBaseUrls ?? {})) {
-    if (!api || !protocols.includes(protocol) || byProtocol.has(protocol)) continue
-    byProtocol.set(protocol, api)
-  }
   const endpoints = []
   const plain = protocols.filter((protocol) => !byProtocol.has(protocol))
   if (plain.length) endpoints.push({ baseUrl: resolved, protocols: plain })
@@ -271,9 +267,11 @@ export function resolvePresetEndpoints(preset, catalog) {
 // suggested instead. A preset with no curated list stays on its empty list.
 export function resolvePresetDefaultModels(preset, catalog) {
   const local = preset?.defaultModels ?? []
-  if (!local.length) return local
   const known = catalogEntryForPreset(preset, catalog)?.models
   if (!Array.isArray(known) || !known.length) return local
+  // Without a curated list the catalog's own models are the suggestion (as
+  // OpenCode lists a provider's catalog models directly).
+  if (!local.length) return [...known]
   const ids = new Set(known.map((id) => String(id).toLowerCase()))
   const kept = local.filter((id) => ids.has(String(id).toLowerCase()))
   return kept.length ? kept : [...known]
@@ -1237,7 +1235,7 @@ export function convertOmniRouteConfig(omni, options = {}) {
         // Imported providers are custom (no models.dev re-hydration later), so
         // resolve the endpoints now – including a preset's own per-protocol
         // base URLs (opencode-go's Anthropic host).
-        const endpoints = resolvePresetEndpoints(preset)
+        const endpoints = resolvePresetEndpoints(preset, options.catalog)
         const protocols = [...new Set(endpoints.flatMap((endpoint) => endpoint.protocols))]
         provider = {
           name: preset.id,

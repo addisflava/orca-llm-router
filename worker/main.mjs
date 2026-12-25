@@ -34,7 +34,6 @@ import {
   DEFAULT_CONFIG,
   CUSTOM_PROVIDER_TEMPLATES,
   MODELS_DEV_URL_ALIASES,
-  PRESET_OVERRIDES,
   allPresets,
   presetFor,
   applyPresetUrls,
@@ -110,7 +109,7 @@ export function unpackModelsDevCatalog(value) {
 }
 
 function packModelsDevCatalog(providers) {
-  return gzipSync(Buffer.from(JSON.stringify(providers), 'utf8')).toString('base64')
+  return gzipSync(Buffer.from(JSON.stringify(providers), 'utf8'), { level: 9 }).toString('base64')
 }
 // Usage counters and provider health are runtime state, not settings. They are
 // snapshotted separately so a plugin restart keeps the 24h windows and badges.
@@ -2699,12 +2698,6 @@ function modelProtocolFromNpm(npm) {
   return null
 }
 
-// Presets with a curated default-model list: their catalog entry keeps the
-// model ids (resolvePresetDefaultModels intersects with them).
-const CURATED_PRESETS = new Set(
-  PRESET_OVERRIDES.filter((preset) => (preset.defaultModels ?? []).length > 0).map((preset) => preset.id)
-)
-
 export function compactModelsDevCatalog(catalog) {
   const providers = {}
   for (const [id, provider] of Object.entries(catalog ?? {})) {
@@ -2716,9 +2709,9 @@ export function compactModelsDevCatalog(catalog) {
       name: String(provider.name ?? id),
       ...(api ? { api } : {}),
       ...(provider.npm ? { npm: String(provider.npm) } : {}),
-      // Only curated presets need the model list (default-model intersection);
-      // the list is the bulk of the stored catalog, so the rest go without.
-      ...(CURATED_PRESETS.has(id) ? { models } : {})
+      // The catalog's model list is the preset's suggested models (as in
+      // OpenCode), so every provider keeps it.
+      models
     }
     const costs = {}
     const modelApis = {}
