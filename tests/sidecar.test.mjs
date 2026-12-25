@@ -41,6 +41,7 @@ import {
   DEFAULT_CONFIG,
   MODELS_DEV_URL_ALIASES,
   PROVIDER_PRESETS,
+  CUSTOM_PROVIDER_TEMPLATES,
   anthropicToOpenAI,
   applyPresetUrls,
   buildAgentLaunchEnv,
@@ -6917,4 +6918,26 @@ test('router.modelsDev.refresh compacts the catalog, hydrates preset URLs and ke
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+
+test('custom provider templates prefill custom providers, not presets', () => {
+  const ids = CUSTOM_PROVIDER_TEMPLATES.map((item) => item.id)
+  assert.deepEqual(ids, ['fenno', 'infistar-ai', 'runapi', 'oceantoken', 'unity2', 'code0', 'claudeapi', 'y-api'])
+  const presetIds = new Set(PROVIDER_PRESETS.map((preset) => preset.id))
+  for (const id of ids) assert.ok(!presetIds.has(id), `${id} is a template, not a preset`)
+  const ocean = CUSTOM_PROVIDER_TEMPLATES.find((item) => item.id === 'oceantoken')
+  assert.deepEqual(ocean.protocols, ['openai', 'responses', 'anthropic'])
+  assert.equal(ocean.usage.endpoint, 'https://api.oceantoken.ai/oceantoken/billing/summary')
+})
+
+test('convertOmniRouteConfig builds a custom provider from a gateway template', () => {
+  const result = convertOmniRouteConfig({
+    providerConnections: [{ id: 'c1', provider: 'oceantoken', apiKey: 'sk-ocean' }]
+  })
+  const provider = result.config.providers.find((item) => item.name === 'oceantoken')
+  assert.ok(provider, 'the gateway template gave the connection a provider')
+  assert.equal(provider.baseUrl, 'https://api.oceantoken.ai/v1')
+  assert.deepEqual(provider.protocols, ['openai', 'responses', 'anthropic'])
+  assert.equal(provider.usageFetch?.connectors[0].endpoint, 'https://api.oceantoken.ai/oceantoken/billing/summary')
 })

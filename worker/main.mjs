@@ -31,6 +31,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
 import {
   DEFAULT_CONFIG,
+  CUSTOM_PROVIDER_TEMPLATES,
   MODELS_DEV_URL_ALIASES,
   PROVIDER_PRESETS,
   applyPresetUrls,
@@ -1898,7 +1899,10 @@ export default async function activate(orca) {
     // generic preset picker (they have no base URL and need browser login).
     // baseUrl and defaultModels come from the synced models.dev catalog where
     // the preset follows it, else from the local preset.
-    presets: PROVIDER_PRESETS.filter((preset) => !preset.transport).map((preset) => resolvedPreset(preset, modelsDevCatalog))
+    presets: PROVIDER_PRESETS.filter((preset) => !preset.transport).map((preset) => resolvedPreset(preset, modelsDevCatalog)),
+    // Custom provider templates prefill the Custom provider form; they are
+    // not presets and never touch models.dev.
+    templates: CUSTOM_PROVIDER_TEMPLATES
   }))
   registerPanel(orca, 'router.modelsDev.refresh', async () => {
     const result = await syncModelsDevWindows(orca, { force: true })

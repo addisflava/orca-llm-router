@@ -138,6 +138,23 @@ export const PROVIDER_PRESETS = [
 
 export const PROVIDER_TYPES = Object.freeze(['preset', 'custom', 'webchat'])
 
+// Third-party relay gateways that models.dev does not list. They are not
+// presets: there is no models.dev id, the URL belongs to the user, and no
+// price comes from the catalog. This table only prefills the Custom provider
+// form, and the OmniRoute import builds custom providers from it.
+export const CUSTOM_PROVIDER_TEMPLATES = Object.freeze([
+  { id: 'fenno', name: 'Fenno.ai', baseUrl: 'https://api.fenno.ai', protocols: ['openai', 'responses', 'anthropic'], defaultModels: [] },
+  { id: 'infistar-ai', name: '无限星河', baseUrl: 'https://infistar.ai/v1', protocols: ['openai'], defaultModels: ['gpt-4o'] },
+  { id: 'runapi', name: 'RunAPI', baseUrl: 'https://runapi.co/v1', protocols: ['openai', 'responses'], defaultModels: [] },
+  { id: 'oceantoken', name: 'OceanToken', baseUrl: 'https://api.oceantoken.ai/v1', protocols: ['openai', 'responses', 'anthropic'], defaultModels: [], usage: { endpoint: 'https://api.oceantoken.ai/oceantoken/billing/summary', method: 'POST', auth: 'provider-api-key', mapping: { meters: [
+    { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.available', unit: '$.currency' }
+  ] } } },
+  { id: 'unity2', name: 'Unity2.Ai', baseUrl: 'https://unity2.ai/v1', protocols: ['openai'], defaultModels: [] },
+  { id: 'code0', name: 'code0.ai', baseUrl: 'https://console.code0.ai', protocols: ['openai', 'responses', 'anthropic'], defaultModels: [] },
+  { id: 'claudeapi', name: 'claudeapi', baseUrl: 'https://gw.claudeapi.com', protocols: ['anthropic'], defaultModels: [] },
+  { id: 'y-api', name: 'Y-API', baseUrl: 'https://api.y-api.bestvirtualgoods.com/v1', protocols: ['openai', 'anthropic'], defaultModels: [] }
+])
+
 // Preset ids from before presets were named after models.dev providers.
 // Imported OmniRoute connections still carry them; map to the current preset
 // and rewrite `<old id>/<model>` references.
@@ -1191,18 +1208,38 @@ export function convertOmniRouteConfig(omni, options = {}) {
         providerMap.set(slug(preset.name), provider)
         providerMap.set(providerSlug, provider)
       } else {
-        provider = {
-          name: providerSlug,
-          displayName: conn.displayName || conn.display_name || conn.name || rawProvider,
-          baseUrl: '',
-          endpoints: [],
-          protocols: ['openai'],
-          models: [],
-          keys: [],
-          enabled: true
+        // Gateways models.dev does not list: build the custom provider from
+        // the template so the old OmniRoute connection keeps a base URL.
+        const template = CUSTOM_PROVIDER_TEMPLATES.find((item) => item.id === presetSlug)
+        if (template) {
+          provider = {
+            name: slug(template.id),
+            displayName: template.name,
+            baseUrl: template.baseUrl,
+            endpoints: [{ baseUrl: template.baseUrl, protocols: template.protocols }],
+            protocols: template.protocols,
+            models: (template.defaultModels ?? []).map((id) => ({ id })),
+            keys: [],
+            enabled: true,
+            ...(template.usage
+              ? { usageFetch: { enabled: true, connectors: [{ id: template.id, type: 'http-json', ...template.usage }] } }
+              : {})
+          }
+        } else {
+          provider = {
+            name: providerSlug,
+            displayName: conn.displayName || conn.display_name || conn.name || rawProvider,
+            baseUrl: '',
+            endpoints: [],
+            protocols: ['openai'],
+            models: [],
+            keys: [],
+            enabled: true
+          }
         }
         providers.push(provider)
         providerMap.set(providerSlug, provider)
+        providerMap.set(slug(provider.name), provider)
       }
     }
 

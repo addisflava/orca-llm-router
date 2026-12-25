@@ -69,7 +69,7 @@ declare module 'orca' {
         totals: Record<string, unknown>
       }
     }
-    'router.presets': { input: Record<string, never>; output: { presets: ProviderPreset[] } }
+    'router.presets': { input: Record<string, never>; output: { presets: ProviderPreset[]; templates: CustomProviderTemplate[] } }
     'router.modelsDev.refresh': { input: Record<string, never>; output: { ok: true; changed: boolean; providers: number } }
     'router.config.get': { input: Record<string, never>; output: { config: RouterConfig } }
     'router.config.save': { input: { config: RouterConfig }; output: { ok: true } }
@@ -269,6 +269,16 @@ export interface ProviderPreset {
   websiteUrl?: string
   /** Native web-chat transport id (deepseek-web | qwen-web), when the preset drives a web subscription. */
   transport?: 'deepseek-web' | 'qwen-web'
+  usage?: { endpoint: string; method?: string; auth: string; mapping: { meters: unknown[] } }
+}
+
+/** A third-party relay gateway that prefill the Custom provider form (not a preset). */
+export interface CustomProviderTemplate {
+  id: string
+  name: string
+  baseUrl: string
+  protocols: string[]
+  defaultModels: string[]
   usage?: { endpoint: string; method?: string; auth: string; mapping: { meters: unknown[] } }
 }
 

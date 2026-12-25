@@ -44,7 +44,7 @@ import {
   type Tone,
   type WithChildren
 } from 'orca'
-import type { AgentRoute, DetectedRouterInfo, FallbackPolicy, KeyProviderUsage, LogEntry, ModelRoute, ModelTarget, ProviderConfig, ProviderHealthView, ProviderKeyUsage, ProviderKeyUsageReport, ProviderPreset, ProviderUsageMeter, ProviderView, RouterConfig, UsageConnector, UsageMeterMapping, PolicyCondition, PolicyRewrite, RequestPolicy, VpnServerConfig } from './protocol'
+import type { AgentRoute, CustomProviderTemplate, DetectedRouterInfo, FallbackPolicy, KeyProviderUsage, LogEntry, ModelRoute, ModelTarget, ProviderConfig, ProviderHealthView, ProviderKeyUsage, ProviderKeyUsageReport, ProviderPreset, ProviderUsageMeter, ProviderView, RouterConfig, UsageConnector, UsageMeterMapping, PolicyCondition, PolicyRewrite, RequestPolicy, VpnServerConfig } from './protocol'
 
 // ---------------------------------------------------------------------------
 // State
@@ -69,6 +69,7 @@ const aliases = atom<Record<string, string>>({})
 const clientKeys = atom<{ id: string; name: string; expiresAt?: string; limits?: Record<string, unknown>; enabled: boolean }[]>([])
 const agentList = atom<AgentRoute[]>([])
 const presetList = atom<ProviderPreset[]>([])
+const templateList = atom<CustomProviderTemplate[]>([])
 const logs = atom<LogEntry[]>([])
 const pendingLogs = atom<LogEntry[]>([])
 const logLive = atom('logLive', true)
@@ -168,6 +169,7 @@ const customEndpoints = atom<{ baseUrl: string; protocols: string[] }[]>([{ base
 const customModels = atom('')
 const customKeys = atom<KeyDraft[]>([blankKeyDraft()])
 const customUsageDraft = atom<{ endpoint: string; method: string; auth: string; meters: string }>({ endpoint: '', method: 'GET', auth: 'provider-api-key', meters: '' })
+const customTemplate = atom('')
 
 // Naming fields stay quiet: the effective provider name is shown inline and
 // only becomes an input when its edit icon is pressed. `fetchingModels`
@@ -500,7 +502,7 @@ async function refresh({ clearError = true }: { clearError?: boolean } = {}) {
       plugin.request('router.status', {}),
       plugin.request('router.config.get', {}),
       plugin.request('router.usage', { window: activeWindow }).catch(() => null),
-      plugin.request('router.presets', {}).catch(() => ({ presets: [] as ProviderPreset[] }))
+      plugin.request('router.presets', {}).catch(() => ({ presets: [] as ProviderPreset[], templates: [] as CustomProviderTemplate[] }))
     ])
     set(running, status.running)
     set(host, status.host)
@@ -517,6 +519,7 @@ async function refresh({ clearError = true }: { clearError?: boolean } = {}) {
     set(config, loadedConfig.config)
     set(usage, metrics)
     set(presetList, presets.presets)
+    set(templateList, presets.templates ?? [])
   } catch (cause) {
     set(error, `Status failed: ${(cause as Error).message}`)
   } finally {
@@ -692,6 +695,34 @@ function resetAddProviderDraft() {
   set(customModels, '')
   set(customKeys, [blankKeyDraft()])
   set(customUsageDraft, { endpoint: '', auth: 'provider-api-key', meters: '' })
+  set(customTemplate, '')
+}
+
+// Prefill the Custom provider form from one of the third-party gateway
+// templates. It is still a custom provider: everything stays editable.
+function applyCustomTemplate(id: string) {
+  set(customTemplate, id)
+  const template = read(templateList).find((item) => item.id === id)
+  if (!template) {
+    if (!id) {
+      set(customName, '')
+      set(customEndpoints, [{ baseUrl: '', protocols: ['openai'] }])
+      set(customModels, '')
+      set(customUsageDraft, { endpoint: '', method: 'GET', auth: 'provider-api-key', meters: '' })
+    }
+    return
+  }
+  set(customName, template.id)
+  set(customEndpoints, [{ baseUrl: template.baseUrl, protocols: [...template.protocols] }])
+  set(customModels, (template.defaultModels ?? []).join('\n'))
+  set(customUsageDraft, template.usage
+    ? {
+        endpoint: template.usage.endpoint,
+        method: template.usage.method === 'POST' ? 'POST' : 'GET',
+        auth: template.usage.auth === 'none' ? 'none' : 'provider-api-key',
+        meters: JSON.stringify(template.usage.mapping?.meters ?? [])
+      }
+    : { endpoint: '', method: 'GET', auth: 'provider-api-key', meters: '' })
 }
 
 function openAddProvider() {
@@ -813,6 +844,7 @@ async function addCustomProvider() {
   set(customModels, '')
   set(customKeys, [blankKeyDraft()])
   set(customUsageDraft, { endpoint: '', method: 'GET', auth: 'provider-api-key', meters: '' })
+  set(customTemplate, '')
   set(addProviderOpen, false)
   closeModelPicker()
   await refresh()
@@ -5543,6 +5575,21 @@ function AddProviderPage() {
             <WebChat />
           ) : (
             <Stack gap="sm">
+              <Select
+                label="Template"
+                value={read(customTemplate) || 'blank'}
+                placeholder="Blank"
+                options={[
+                  { value: 'blank', label: 'Blank' },
+                  ...read(templateList).map((item) => ({ value: item.id, label: item.name }))
+                ]}
+                onChange={(value) => applyCustomTemplate(value === 'blank' ? '' : value)}
+              />
+              {read(customTemplate) ? (
+                <Text muted size="xs">
+                  Third-party relay gateway · unofficial. The URL may go stale — you own it, and it has no models.dev pricing.
+                </Text>
+              ) : null}
               <Row gap="xs" align="center">
                 <Text size="xs" muted>
                   Provider name

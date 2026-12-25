@@ -77,7 +77,7 @@ test('model picker filters fetched models and adds only the selected ones', asyn
       'router.status': status as never,
       'router.config.get': () => ({ config: saved ?? config }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.discoverModels': {
         ok: true,
         models: ['existing-model', 'new-alpha', 'new-beta'],
@@ -168,7 +168,7 @@ test('provider editor exposes every endpoint and protocol, including gemini', as
       'router.status': gatewayStatus as never,
       'router.config.get': () => ({ config: saved ?? gatewayConfig }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.config.save': (input) => {
         saved = input.config
         return { ok: true }
@@ -220,7 +220,7 @@ test('a route can pull every provider models into the target list', async () => 
       'router.status': statusFor as never,
       'router.config.get': () => ({ config: saved ?? config }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.discoverAllModels': {
         ok: true,
         providers: [{ provider: 'anthropic', models: ['existing-model', 'brand-new'] }]
@@ -278,7 +278,7 @@ test('overview groups configuration and traffic stats with the missing error and
         cost: 0.05,
         avgLatencyMs: 420
       },
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [] }
     }
   })
@@ -337,7 +337,7 @@ test('provider key rows show rolling usage and the tightest quota meter', async 
       'router.status': keyedStatus as never,
       'router.config.get': { config: keyedConfig },
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': {
         providers: [{
           provider: 'anthropic',
@@ -441,7 +441,7 @@ test('a held key shows why it is out and can be cleared from the row', async () 
       'router.status': blockedStatus as never,
       'router.config.get': { config: keyedConfig },
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [] },
       'router.keyBlock.clear': (input: any) => {
         cleared.push(input)
@@ -521,7 +521,7 @@ test('each kind of held key gets its own framed icon', async () => {
       'router.status': threeStatus as never,
       'router.config.get': { config: threeKeys },
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [] }
     }
   })
@@ -586,7 +586,7 @@ test('the provider Usage button probes, shows a detected quota, and can save it'
       'router.status': { ...status, providers: [{ ...status.providers[0], keyCount: 1 }] } as never,
       'router.config.get': { config: keyedConfig },
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': () => ({
         providers: [saved ? reported : { provider: 'anthropic', keys: [], reason: 'no-endpoint' }]
       }),
@@ -637,7 +637,7 @@ test('the Usage button explains a failed probe and the editor saves a custom sou
       'router.status': { ...status, providers: [{ ...status.providers[0], keyCount: 1 }] } as never,
       'router.config.get': { config: keyedConfig },
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [{ provider: 'anthropic', keys: [], reason: 'no-endpoint' }] },
       'router.usageProbe': {
         provider: 'anthropic',
@@ -688,7 +688,7 @@ test('routing shows the routes list and creates a route', async () => {
       'router.status': status as never,
       'router.config.get': { config },
       'router.usage': usage,
-      'router.presets': { presets: [] }
+      'router.presets': { presets: [], templates: [] }
     }
   })
   const app = await mount(panel, { host, persisted: { plugin: { tab: 'routing' } } })
@@ -715,7 +715,7 @@ test('route editor hides the ordered chain in fastest mode and reorders in order
       'router.status': status as never,
       'router.config.get': () => ({ config: saved ?? config }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.config.save': (input) => {
         saved = input.config
         return { ok: true }
@@ -769,7 +769,7 @@ test('global policies live under settings', async () => {
       'router.status': status as never,
       'router.config.get': { config },
       'router.usage': usage,
-      'router.presets': { presets: [] }
+      'router.presets': { presets: [], templates: [] }
     }
   })
   const app = await mount(panel, { host, persisted: { plugin: { tab: 'settings' } } })
@@ -793,7 +793,7 @@ test('add-policy form saves every policy field the worker supports', async () =>
       'router.status': status as never,
       'router.config.get': () => ({ config: saved ?? config }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.config.save': (input) => {
         saved = input.config
         return { ok: true }
@@ -857,7 +857,7 @@ test('a policy fallback can point at a route or a raw provider/model target', as
       'router.status': status as never,
       'router.config.get': () => ({ config: saved ?? config }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.config.save': (input) => {
         saved = input.config
         return { ok: true }
@@ -905,7 +905,7 @@ test('the routing page reports migrated legacy chains and can dismiss the report
       'router.status': status as never,
       'router.config.get': () => ({ config: saved ?? migrated }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.config.save': (input) => {
         saved = input.config
         return { ok: true }
@@ -942,7 +942,7 @@ test('route editor keeps a custom target and flags a provider that is not config
       'router.status': status as never,
       'router.config.get': () => ({ config: saved ?? legacy }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.config.save': (input) => {
         saved = input.config
         return { ok: true }
@@ -980,7 +980,7 @@ test('route editor saves provider/model targets and speed preference', async () 
       'router.status': status as never,
       'router.config.get': () => ({ config: saved ?? emptyRoutes }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.config.save': (input) => {
         saved = input.config
         return { ok: true }
@@ -1025,7 +1025,7 @@ test('settings groups global behavior and config', async () => {
       'router.status': status as never,
       'router.config.get': () => ({ config }),
       'router.usage': usage,
-      'router.presets': { presets: [] }
+      'router.presets': { presets: [], templates: [] }
     }
   })
   const app = await mount(panel, { host, persisted: { plugin: { tab: 'settings' } } })
@@ -1059,7 +1059,7 @@ test('provider card hides health chrome when there is no sample', async () => {
       'router.status': withoutHealth as never,
       'router.config.get': { config },
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [] }
     }
   })
@@ -1081,7 +1081,7 @@ test('providers tab no longer owns scheduling policy', async () => {
       'router.status': status as never,
       'router.config.get': { config },
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [] }
     }
   })
@@ -1113,7 +1113,7 @@ test('a provider whose last outcome failed does not keep reading ok', async () =
       'router.status': { ...status, providers: [{ ...status.providers[0], health: failedHealth }] } as never,
       'router.config.get': { config },
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [] }
     }
   })
@@ -1136,7 +1136,7 @@ test('custom provider form uses the same grouped sections as the editor', async 
       'router.status': status as never,
       'router.config.get': { config },
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [] }
     }
   })
@@ -1169,7 +1169,7 @@ test('leaving Add provider discards the custom form draft', async () => {
       'router.status': status as never,
       'router.config.get': { config },
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [] }
     }
   })
@@ -1203,7 +1203,7 @@ test('custom provider saves its grouped endpoints and usage connector', async ()
       'router.status': status as never,
       'router.config.get': () => ({ config: saved ?? config }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [] },
       'router.config.save': (input) => {
         saved = input.config
@@ -1274,7 +1274,7 @@ test('config save omits the worker-owned modelWindows cache', async () => {
       'router.status': status as never,
       'router.config.get': () => ({ config: saved ?? configWithWindows }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [] },
       'router.config.save': (input) => {
         saved = input.config
@@ -1327,7 +1327,7 @@ test('add provider dialog offers to add both free web providers', async () => {
       'router.status': status as never,
       'router.config.get': () => ({ config }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.webchat.auth.status': ({ provider }: { provider: string }) => ({
         ok: true,
         configured: false,
@@ -1367,7 +1367,7 @@ test('add provider dialog exposes login, paste and session actions for a configu
       'router.status': { ...status, providers: [webchatProviderView] } as never,
       'router.config.get': () => ({ config }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.webchat.auth.status': () => ({
         ok: true,
         configured: true,
@@ -1408,7 +1408,7 @@ test('leaving Web chat cancels the in-flight login even after switching modes', 
       'router.status': status as never,
       'router.config.get': () => ({ config }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.webchat.auth.status': ({ provider }: { provider: string }) => ({
         ok: true,
         configured: false,
@@ -1453,7 +1453,7 @@ test('a failed provider test is shown as an error, not a success message', async
       'router.status': status as never,
       'router.config.get': () => ({ config }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.testProvider': {
         results: [{ provider: 'anthropic', ok: false, status: 401, message: 'Invalid API key' }]
       }
@@ -1479,7 +1479,7 @@ test('the status poll leaves a failure message in place', async () => {
       'router.status': status as never,
       'router.config.get': () => ({ config }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.testProvider': {
         results: [{ provider: 'anthropic', ok: false, status: 401, message: 'Invalid API key' }]
       }
@@ -1509,7 +1509,7 @@ test('a provider row keeps its models behind the count chip', async () => {
       } as never,
       'router.config.get': () => ({ config }),
       'router.usage': usage,
-      'router.presets': { presets: [] }
+      'router.presets': { presets: [], templates: [] }
     }
   })
   const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
@@ -1532,7 +1532,7 @@ test('the provider switch lives in the edit form and saves the provider flag', a
       'router.status': status as never,
       'router.config.get': () => ({ config: saved ?? config }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.config.save': (input) => {
         saved = input.config
         return { ok: true }
@@ -1589,7 +1589,7 @@ test('route cards use compact strategy badges', async () => {
         }
       }),
       'router.usage': usage,
-      'router.presets': { presets: [] }
+      'router.presets': { presets: [], templates: [] }
     }
   })
   const app = await mount(panel, { host, persisted: { plugin: { tab: 'routing' } } })
@@ -1617,7 +1617,7 @@ test('VPN servers live in Settings and can be attached to a route', async () => 
       'router.status': status as never,
       'router.config.get': () => ({ config: vpnConfig }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.vpn.save': (input) => {
         savedVpn = input
         return { ok: true, server: { id: 'vpn-2', ...input.server } }
@@ -1652,7 +1652,7 @@ test('VPN servers live in Settings and can be attached to a route', async () => 
       'router.status': status as never,
       'router.config.get': () => ({ config: vpnConfig }),
       'router.usage': usage,
-      'router.presets': { presets: [] }
+      'router.presets': { presets: [], templates: [] }
     }
   })
   const routing = await mount(panel, { host: routingHost, persisted: { plugin: { tab: 'routing' } } })
@@ -1725,7 +1725,7 @@ test('usage tab renders executive KPIs, optimization ROI, attribution tabs, and 
         requestedWindow = input?.window ?? 'today'
         return richUsage
       },
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': {
         providers: [
           {
@@ -1842,7 +1842,7 @@ test('editing and saving an OceanToken usage source keeps its POST method', asyn
       'router.status': oceanStatus as never,
       'router.config.get': () => ({ config: oceanConfig }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [] },
       'router.provider.usage': (input: { provider?: string; usageFetch?: any }) => {
         saved = input
@@ -1874,7 +1874,7 @@ test('a provider page hides the tab navigation and Back returns to the list', as
       'router.status': status as never,
       'router.config.get': { config },
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [] }
     }
   })
@@ -1903,7 +1903,7 @@ test('the route form keeps alias, retries and targets across the target sub-page
       'router.status': status as never,
       'router.config.get': { config },
       'router.usage': usage,
-      'router.presets': { presets: [] }
+      'router.presets': { presets: [], templates: [] }
     }
   })
   const app = await mount(panel, { host, persisted: { plugin: { tab: 'routing' } } })
@@ -1934,7 +1934,7 @@ test('a failed save keeps the page open and shows the error', async () => {
       'router.status': status as never,
       'router.config.get': { config },
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.keyUsage': { providers: [] },
       'router.config.save': () => {
         throw new Error('boom')
@@ -1967,7 +1967,7 @@ test('fetching models from the provider editor returns to the same editor', asyn
       'router.status': status as never,
       'router.config.get': { config },
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.discoverModels': {
         ok: true,
         models: ['existing-model', 'new-alpha'],
@@ -2036,7 +2036,8 @@ test('a preset provider shows a read-only Base URL and cannot add endpoints', as
             capabilities: ['openai_chat_completions'],
             defaultModels: []
           }
-        ]
+        ],
+        templates: []
       },
       'router.keyUsage': { providers: [] }
     }
@@ -2067,7 +2068,7 @@ test('Settings has a Refresh models.dev button that reports the provider count',
       'router.status': status as never,
       'router.config.get': () => ({ config }),
       'router.usage': usage,
-      'router.presets': { presets: [] },
+      'router.presets': { presets: [], templates: [] },
       'router.modelsDev.refresh': () => {
         refreshes += 1
         return { ok: true, changed: true, providers: 30 }
@@ -2104,7 +2105,8 @@ test('a preset suggests up to eight models and counts the rest', async () => {
             capabilities: ['openai_chat_completions'],
             defaultModels: many
           }
-        ]
+        ],
+        templates: []
       },
       'router.keyUsage': { providers: [] }
     }
@@ -2118,6 +2120,68 @@ test('a preset suggests up to eight models and counts the rest', async () => {
     await app.select({ label: 'Preset' }, 'many')
     await app.settled()
     assert.ok(app.find({ text: 'Suggested models: m1, m2, m3, m4, m5, m6, m7, m8 +2 more' }), 'eight ids and a count')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('a custom provider template prefills the Custom provider form and saves as custom', async () => {
+  let saved: RouterConfig | null = null
+  const usageSaved: { provider?: string; usageFetch?: { connectors: { method?: string }[] } }[] = []
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config: saved ?? config }),
+      'router.usage': usage,
+      'router.presets': {
+        presets: [],
+        templates: [
+          {
+            id: 'oceantoken',
+            name: 'OceanToken',
+            baseUrl: 'https://api.oceantoken.ai/v1',
+            protocols: ['openai', 'responses', 'anthropic'],
+            defaultModels: [],
+            usage: {
+              endpoint: 'https://api.oceantoken.ai/oceantoken/billing/summary',
+              method: 'POST',
+              auth: 'provider-api-key',
+              mapping: { meters: [{ id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.available', unit: '$.currency' }] }
+            }
+          }
+        ]
+      },
+      'router.keyUsage': { providers: [] },
+      'router.config.save': (input: { config: RouterConfig }) => {
+        saved = input.config
+        return { ok: true }
+      },
+      'router.provider.usage': (input: { provider?: string; usageFetch?: { connectors: { method?: string }[] } }) => {
+        usageSaved.push(input)
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    await app.press({ text: 'Add provider' })
+    await app.press({ text: 'Custom provider' })
+    await app.settled()
+    await app.select({ label: 'Template' }, 'oceantoken')
+    await app.settled()
+    assert.equal(app.valueOf({ label: 'Name' }), 'oceantoken')
+    assert.equal(app.valueOf({ label: 'Base URL' }), 'https://api.oceantoken.ai/v1')
+    assert.equal(app.valueOf({ label: 'Usage endpoint' }), 'https://api.oceantoken.ai/oceantoken/billing/summary')
+    await app.press({ text: 'Add' })
+    await app.settled()
+    assert.ok(saved, 'the template provider is saved')
+    const provider = saved.providers.find((item) => item.name === 'oceantoken')
+    assert.ok(provider, 'the template creates a custom provider')
+    assert.equal(provider.type, 'custom')
+    assert.deepEqual(provider.protocols, ['openai', 'responses', 'anthropic'])
+    assert.equal(usageSaved[0]?.usageFetch?.connectors[0].method, 'POST')
   } finally {
     await app.unmount()
   }
