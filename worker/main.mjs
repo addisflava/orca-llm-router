@@ -2584,7 +2584,8 @@ async function rememberModelLimits(orca, input) {
   for (const { provider, baseUrl, limits } of sources) {
     const ids = Object.keys(limits ?? {})
     if (!ids.length) continue
-    const url = String(baseUrl ?? '').replace(/\/+$/, '')
+    // Match the lower-cased URL key models.dev windows use (normalizeBaseUrl).
+    const url = String(baseUrl ?? '').replace(/\/+$/, '').toLowerCase()
     for (const id of ids) {
       const normalized = normalizeModelLimits(limits[id])
       if (!normalized) continue

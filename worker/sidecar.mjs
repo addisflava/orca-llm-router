@@ -1019,7 +1019,12 @@ export function resolveModelLimits(config, providerName, modelId) {
   const keys = []
   if (providerName) keys.push(`${providerName}\u0000${modelId}`)
   const baseUrl = String(provider?.baseUrl ?? provider?.endpoints?.[0]?.baseUrl ?? '').replace(/\/+$/, '')
-  if (baseUrl) keys.push(`url:${baseUrl}\u0000${modelId}`)
+  if (baseUrl) {
+    // models.dev windows key the URL in lower case (normalizeBaseUrl); older
+    // discovery entries kept the configured case, so try that too.
+    keys.push(`url:${baseUrl.toLowerCase()}\u0000${modelId}`)
+    if (baseUrl !== baseUrl.toLowerCase()) keys.push(`url:${baseUrl}\u0000${modelId}`)
+  }
   for (const key of keys) {
     const hit = normalizeModelLimits(cache[key])
     if (hit) learned = { ...(learned ?? {}), ...hit }

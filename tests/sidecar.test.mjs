@@ -6967,6 +6967,28 @@ test("modelsDevWindowsForConfig reads a preset's limits by preset id (no api in 
   assert.deepEqual(modelsDevWindowsForConfig(custom, catalog, 42).windows, {})
 })
 
+test('a models.dev window is found when the provider base URL has upper-case letters', () => {
+  const config = normalizeConfig({
+    providers: [{
+      name: 'custom',
+      type: 'custom',
+      baseUrl: 'https://API.Example.test/v1',
+      protocols: ['openai'],
+      keys: [],
+      models: [{ id: 'm' }]
+    }]
+  })
+  const catalog = { p: { api: 'https://api.example.test/v1', models: { m: { limit: { context: 1000, output: 100 } } } } }
+  const { windows } = modelsDevWindowsForConfig(config, catalog, 42)
+  assert.deepEqual(resolveModelLimits({ ...config, modelWindows: windows }, 'custom', 'm'), {
+    contextWindow: 1000,
+    maxOutput: 100
+  })
+  // An older discovery entry keyed with the original case still resolves.
+  const legacy = { ...config, modelWindows: { 'url:https://API.Example.test/v1\u0000m': { contextWindow: 5, source: 'discovery', at: 1 } } }
+  assert.deepEqual(resolveModelLimits(legacy, 'custom', 'm'), { contextWindow: 5 })
+})
+
 
 
 test('the upstream fetch runs inside the request context', async () => {
