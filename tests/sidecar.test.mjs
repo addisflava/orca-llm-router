@@ -92,7 +92,8 @@ import {
   buildChainFromFallback,
   responsesToOpenAI,
   openAIToResponses,
-  stripPresetUrls
+  stripPresetUrls,
+  webchatCatalog
 } from '../worker/sidecar.mjs'
 import { createAnthropicSseTranslator } from '../worker/anthropic-stream.mjs'
 import {
@@ -672,8 +673,11 @@ test('preset suggested models follow the catalog', () => {
   // No curated list: the catalog's own models are the suggestion (as OpenCode).
   assert.deepEqual(resolvePresetDefaultModels(preset('xiaomi'), catalog), ['mimo-v2.6-pro', 'mimo-v2.6-flash'])
   assert.deepEqual(resolvePresetDefaultModels(preset('openrouter'), catalog), ['a', 'b'])
-  // A curated list (web-chat presets still carry one) still narrows the catalog.
-  assert.deepEqual(resolvePresetDefaultModels(presetFor('deepseek-web', catalog), catalog), ['deepseek-chat', 'deepseek-reasoner', 'deepseek-reasoner-search', 'deepseek-v4-pro'])
+  // A web-chat preset has no models.dev row: its list is the web-chat catalog.
+  assert.deepEqual(
+    resolvePresetDefaultModels(presetFor('deepseek-web', catalog), catalog),
+    webchatCatalog({ transport: 'deepseek-web' }).map((model) => model.id)
+  )
   // Without a catalog there is no list to suggest.
   assert.deepEqual(resolvePresetDefaultModels(preset('xiaomi'), {}), [])
 })
@@ -757,9 +761,21 @@ test('webchat presets become webchat providers with no URL', () => {
   assert.equal(provider.baseUrl, undefined)
 })
 
-test('resolveUsageFetch recognizes a preset provider by preset id', () => {
-  const usage = resolveUsageFetch({ name: 'or', type: 'preset', preset: 'openrouter', baseUrl: '' })
+test('a preset usage endpoint follows the hydrated base URL, by preset id only', () => {
+  const usage = resolveUsageFetch({ name: 'or', type: 'preset', preset: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1' })
   assert.equal(usage.connectors[0].endpoint, 'https://openrouter.ai/api/v1/credits')
+  // A base URL that moved in models.dev moves its usage endpoint too.
+  const moved = resolveUsageFetch({ name: 'or', type: 'preset', preset: 'openrouter', baseUrl: 'https://moved.example.test/v1' })
+  assert.equal(moved.connectors[0].endpoint, 'https://moved.example.test/v1/credits')
+  // No base URL yet (no catalog, no local fallback): nothing to call.
+  assert.equal(resolveUsageFetch({ name: 'or', type: 'preset', preset: 'openrouter', baseUrl: '' }), undefined)
+  // opencode-go keeps its own usage base: the zen path, not the catalog API.
+  const go = resolveUsageFetch({ name: 'go', type: 'preset', preset: 'opencode-go', baseUrl: 'https://opencode.ai/inference/go/openai/v1' })
+  assert.equal(go.connectors[0].endpoint, 'https://opencode.ai/zen/go/v1/usage')
+  // A provider created through the picker carries the same connector.
+  const catalog = { openrouter: { name: 'OpenRouter', api: 'https://openrouter.ai/api/v1', npm: '@openrouter/ai-sdk-provider', models: ['a'] } }
+  const created = providerFromPreset('openrouter', { name: 'or', catalog })
+  assert.equal(created.usageFetch.connectors[0].endpoint, 'https://openrouter.ai/api/v1/credits')
 })
 
 test('compactModelsDevCatalog keeps every provider: name, API, npm, model ids, costs and per-model APIs', () => {
@@ -2860,6 +2876,23 @@ test('probeProviderUsage never invents a quota from an unknown body', async () =
   assert.ok(result.tried.length > 0, 'the attempted endpoints are reported')
 })
 
+test('probeProviderUsage only calls the provider base, never a preset vendor host', async () => {
+  const seen = []
+  await probeProviderUsage({
+    name: 'probe',
+    baseUrl: 'https://api.example.test/v1',
+    keys: [{ secretKey: 'probe-key' }]
+  }, {
+    getSecret: () => 'sk-probe',
+    fetchImpl: async (url) => {
+      seen.push(String(url))
+      return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+    }
+  })
+  assert.ok(seen.length > 0, 'the probe tried the known balance paths')
+  assert.ok(seen.every((url) => url.startsWith('https://api.example.test/')), 'a key must not be sent to another vendor host')
+})
+
 test('probeProviderUsage reports missing keys instead of calling out', async () => {
   const result = await probeProviderUsage({
     name: 'probe',
@@ -2870,9 +2903,9 @@ test('probeProviderUsage reports missing keys instead of calling out', async () 
   assert.equal(result.reason, 'no-keys')
 })
 
-test('resolveUsageFetch falls back to a preset by base URL', () => {
-  const fromPreset = resolveUsageFetch({ baseUrl: 'https://api.deepseek.com', keys: [] })
-  assert.equal(fromPreset.connectors[0].endpoint, 'https://api.deepseek.com/user/balance')
+test('resolveUsageFetch is by preset id only, never by base URL', () => {
+  // A custom provider that happens to use a preset's URL inherits no connector.
+  assert.equal(resolveUsageFetch({ baseUrl: 'https://api.deepseek.com', keys: [] }), undefined)
   const configured = { enabled: true, connectors: [{ endpoint: 'https://custom.example.test/usage' }] }
   assert.equal(resolveUsageFetch({ baseUrl: 'https://custom.example.test', usageFetch: configured }), configured)
   assert.equal(resolveUsageFetch({ baseUrl: 'https://unknown.example.test', keys: [] }), undefined)
@@ -5743,6 +5776,39 @@ test('forwards anthropic-beta header to anthropic upstreams', async () => {
     assert.equal(res.status, 200)
     assert.equal(seenHeaders['anthropic-beta'], 'prompt-caching-2024-07-31,thinking-2024-11-25')
   }, { 'ant-key': 'sk-ant-test' })
+})
+
+test('a preset provider sends the headers its preset names (OpenRouter app title)', async () => {
+  let seenHeaders = null
+  const config = testConfig({
+    providers: [{
+      name: 'openrouter',
+      type: 'preset',
+      preset: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      endpoints: [{ baseUrl: 'https://openrouter.ai/api/v1', protocols: ['openai'] }],
+      protocols: ['openai'],
+      models: [{ id: 'openai/gpt-4o' }],
+      keys: [{ id: 'k1', secretKey: 'or-key', enabled: true }]
+    }]
+  })
+  await withSidecar(config, async (url, init) => {
+    seenHeaders = init.headers
+    return new Response(JSON.stringify({
+      id: 'chatcmpl-or', object: 'chat.completion', created: 0, model: 'openai/gpt-4o',
+      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }, async (base) => {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'openrouter/openai/gpt-4o', messages: [{ role: 'user', content: 'hi' }] })
+    })
+    assert.equal(res.status, 200)
+    assert.equal(seenHeaders['HTTP-Referer'], 'https://github.com/addisflava/orca-llm-router')
+    assert.equal(seenHeaders['X-Title'], 'Orca LLM Router')
+  }, { 'or-key': 'sk-or-test' })
 })
 
 test('safeCaptureBody redacts sensitive values inside SSE data stream lines', () => {

@@ -74,56 +74,46 @@ const DOWNSTREAM_FALLBACK_STATUSES = (s) => s >= 400 && s < 600
 // protocols from the SDK package it names (`npm`). This table only holds what
 // the catalog cannot give us: the web-chat transports (not models.dev
 // providers), fallback base URLs for providers whose catalog entry has no
-// `api`, usage scrapers, curated model suggestions, per-protocol hosts and the
-// protocols we know beyond `npm`.
+// `api`, usage scrapers (a path relative to the provider's base URL; the URL
+// itself still comes from models.dev) and request headers a provider expects.
 // ---------------------------------------------------------------------------
 export const PRESET_OVERRIDES = [
-  { id: 'deepseek-web', name: 'DeepSeek Web', transport: 'deepseek-web', capabilities: ['openai_chat_completions'], defaultModels: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-reasoner-search', 'deepseek-v4-pro'] },
-  { id: 'qwen-web', name: 'Qwen Web', transport: 'qwen-web', capabilities: ['openai_chat_completions'], defaultModels: ['qwen3-max', 'qwen3-max-thinking', 'qwen3-plus', 'qwen3-plus-thinking'] },
+  { id: 'deepseek-web', name: 'DeepSeek Web', transport: 'deepseek-web', capabilities: ['openai_chat_completions'] },
+  { id: 'qwen-web', name: 'Qwen Web', transport: 'qwen-web', capabilities: ['openai_chat_completions'] },
   // models.dev carries no `api` for these four; the fallback URL still works
   // before the catalog has been fetched (or without one).
   { id: 'openai', baseUrl: 'https://api.openai.com/v1' },
   { id: 'anthropic', baseUrl: 'https://api.anthropic.com' },
   { id: 'google', baseUrl: 'https://generativelanguage.googleapis.com' },
-  { id: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', usage: { endpoint: 'https://openrouter.ai/api/v1/credits', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'openrouter', headers: { 'HTTP-Referer': 'https://github.com/addisflava/orca-llm-router', 'X-Title': 'Orca LLM Router' }, usage: { path: '/credits', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', limit: '$.data.total_credits', used: '$.data.total_usage', unit: 'USD' }
   ] } } },
   // models.dev lists /inference/go/openai/v1; the usage meter still answers on
-  // the zen path, so its endpoint is kept as a full URL of its own.
-  { id: 'opencode-go', baseUrl: 'https://opencode.ai/inference/go/openai/v1', usage: { endpoint: 'https://opencode.ai/zen/go/v1/usage', auth: 'provider-api-key', mapping: { meters: [
+  // the zen path, so it names its own base instead of following the catalog.
+  { id: 'opencode-go', usage: { base: 'https://opencode.ai/zen/go/v1', path: '/usage', auth: 'provider-api-key', mapping: { meters: [
     { id: 'opencode_go_5h', kind: 'quota', label: '5h limit', limit: 100, remaining: '100 - $.usage.rolling.percent', used: '$.usage.rolling.percent', unit: '%', window: '5h' },
     { id: 'opencode_go_weekly', kind: 'quota', label: 'Weekly limit', limit: 100, remaining: '100 - $.usage.weekly.percent', used: '$.usage.weekly.percent', unit: '%', window: 'weekly' },
     { id: 'opencode_go_monthly', kind: 'quota', label: 'Monthly limit', limit: 100, remaining: '100 - $.usage.monthly.percent', used: '$.usage.monthly.percent', unit: '%', window: 'monthly' }
   ] } } },
-  { id: 'deepseek', baseUrl: 'https://api.deepseek.com', usage: { endpoint: 'https://api.deepseek.com/user/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'deepseek', usage: { path: '/user/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.balance_infos[0].total_balance', unit: '$.balance_infos[0].currency' }
   ] } } },
-  { id: 'mistral', baseUrl: 'https://api.mistral.ai/v1', usage: { endpoint: 'https://api.mistral.ai/v1/billing/subscription', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'mistral', baseUrl: 'https://api.mistral.ai/v1', usage: { path: '/billing/subscription', auth: 'provider-api-key', mapping: { meters: [
     { id: 'credit_balance', kind: 'balance', label: 'Credit balance', remaining: '$.credit_balance', unit: 'EUR' },
     { id: 'monthly_budget', kind: 'quota', label: 'Monthly budget', limit: '$.monthly_budget', unit: 'EUR', window: 'monthly' }
   ] } } },
-  { id: 'moonshotai-cn', baseUrl: 'https://api.moonshot.cn/v1', usage: { endpoint: 'https://api.moonshot.cn/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'moonshotai-cn', usage: { path: '/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.available_balance', unit: 'CNY' }
   ] } } },
-  { id: 'moonshotai', baseUrl: 'https://api.moonshot.ai/v1', usage: { endpoint: 'https://api.moonshot.ai/v1/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'moonshotai', usage: { path: '/users/me/balance', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.available_balance', unit: 'CNY' }
   ] } } },
-  { id: 'siliconflow-cn', baseUrl: 'https://api.siliconflow.cn/v1', usage: { endpoint: 'https://api.siliconflow.cn/v1/user/info', auth: 'provider-api-key', mapping: { meters: [
+  { id: 'siliconflow-cn', usage: { path: '/user/info', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.totalBalance', unit: 'CNY' }
   ] } } }
 ]
 
-// The protocol a models.dev provider speaks, from the SDK package it names
-// (OpenCode picks its client package the same way).
-export function capabilitiesFromNpm(npm) {
-  const value = String(npm ?? '')
-  if (value.includes('anthropic')) return ['anthropic_messages']
-  if (value.includes('google')) return ['gemini_generate_content']
-  if (value === '@ai-sdk/openai') return ['openai_chat_completions', 'openai_responses']
-  return ['openai_chat_completions']
-}
-
-// The capability name for a per-model protocol recorded in `modelApis`.
+// The capability name for a protocol.
 const PROTOCOL_CAPABILITY = Object.freeze({
   openai: 'openai_chat_completions',
   responses: 'openai_responses',
@@ -131,10 +121,54 @@ const PROTOCOL_CAPABILITY = Object.freeze({
   gemini: 'gemini_generate_content'
 })
 
+// The protocol a models.dev provider speaks, from the SDK package it names
+// (OpenCode picks its client package the same way). An unrecognised package is
+// null so a per-model api never invents a protocol.
+export function protocolFromNpm(npm) {
+  const value = String(npm ?? '')
+  if (value.includes('anthropic')) return 'anthropic'
+  if (value.includes('google')) return 'gemini'
+  if (value.includes('openai')) return 'openai'
+  return null
+}
+
+export function capabilitiesFromNpm(npm) {
+  const protocol = protocolFromNpm(npm)
+  if (protocol === 'anthropic') return [PROTOCOL_CAPABILITY.anthropic]
+  if (protocol === 'gemini') return [PROTOCOL_CAPABILITY.gemini]
+  // @ai-sdk/openai is the one SDK that also speaks the Responses API.
+  if (String(npm ?? '') === '@ai-sdk/openai') return [PROTOCOL_CAPABILITY.openai, PROTOCOL_CAPABILITY.responses]
+  return [PROTOCOL_CAPABILITY.openai]
+}
+
 const PRESET_OVERRIDE_BY_ID = new Map(PRESET_OVERRIDES.map((preset) => [preset.id, preset]))
 
 function presetOverride(presetId) {
   return PRESET_OVERRIDE_BY_ID.get(presetId) ?? null
+}
+
+// A usage scraper runs against the provider's own base URL: the override names
+// only the path, so a base URL models.dev moves is followed rather than copied
+// into a second table.
+function usageConnector(preset, baseUrl) {
+  const usage = preset?.usage
+  if (!usage) return null
+  const base = String(usage.base ?? baseUrl ?? '').replace(/\/+$/, '')
+  if (!base) return null
+  const path = String(usage.path ?? '')
+  return {
+    id: preset.id,
+    type: 'http-json',
+    endpoint: `${base}${path.startsWith('/') ? path : `/${path}`}`,
+    ...(usage.method ? { method: usage.method } : {}),
+    auth: usage.auth,
+    mapping: usage.mapping
+  }
+}
+
+function usageFetchFor(preset, baseUrl) {
+  const connector = usageConnector(preset, baseUrl)
+  return connector ? { enabled: true, connectors: [connector] } : undefined
 }
 
 // A preset as the router uses it: the catalog row for the models.dev provider
@@ -159,7 +193,8 @@ export function presetFor(presetId, catalog) {
     name: override?.name ?? entry?.name ?? presetId,
     baseUrl: override?.baseUrl ?? entry?.api ?? '',
     capabilities,
-    defaultModels: override?.defaultModels ?? [],
+    // Web-chat presets have no models.dev row: their list is the web-chat catalog.
+    defaultModels: override?.transport ? webchatCatalog(override).map((model) => model.id) : [],
     ...(override?.usage ? { usage: override.usage } : {}),
     ...(override?.transport ? { transport: override.transport } : {})
   }
@@ -341,27 +376,19 @@ export function providerFromPreset(presetId, { name, apiKeySecretKey, catalog } 
     protocols: protocols.length ? protocols : ['openai'],
     models: resolvePresetDefaultModels(preset, catalog).map((id) => ({ id })),
     keys,
-    usageFetch: preset.usage
-      ? { enabled: true, connectors: [{ id: preset.id, type: 'http-json', ...preset.usage }] }
-      : undefined
+    usageFetch: usageFetchFor(preset, preset.baseUrl)
   }
 }
 
-// Older provider entries predate usage scrapers in the preset catalog. Match
-// those by base URL so existing installs get per-key quota without forcing the
-// user to delete and re-add the provider. Never match on display name: a
-// custom proxy could share a preset's label and must not receive its key.
+// A preset provider's usage source comes from its preset override (provider id
+// only, like OpenCode's provider-id credential lookup — never guessed from a
+// base URL: a custom proxy could share a preset's URL or label and must not
+// receive its key).
 export function resolveUsageFetch(provider) {
   if (provider?.usageFetch) return provider.usageFetch
-  const byPreset = provider?.preset ? presetOverride(provider.preset) : null
-  const baseUrl = String(provider?.baseUrl ?? provider?.endpoints?.[0]?.baseUrl ?? '').replace(/\/+$/, '')
-  const preset = byPreset?.usage
-    ? byPreset
-    : baseUrl
-      ? PRESET_OVERRIDES.find((item) => item.usage && String(item.baseUrl ?? '').replace(/\/+$/, '') === baseUrl)
-      : null
+  const preset = provider?.preset ? presetOverride(provider.preset) : null
   if (!preset) return undefined
-  return { enabled: true, connectors: [{ id: preset.id, type: 'http-json', ...preset.usage }] }
+  return usageFetchFor(preset, provider?.baseUrl ?? provider?.endpoints?.[0]?.baseUrl)
 }
 
 // ---------------------------------------------------------------------------
@@ -3921,7 +3948,9 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
   }
 
   const buildHeaders = (provider, key, incoming, protocol, extraHeaders = {}) => {
-    const headers = { ...extraHeaders }
+    // A preset may name headers the provider expects (OpenRouter's app title).
+    const presetHeaders = provider?.preset ? presetOverride(provider.preset)?.headers : null
+    const headers = { ...extraHeaders, ...(presetHeaders ?? {}) }
     // Provider auth is explicit: never forward the caller's gateway credentials
     // to an upstream provider. Opt in per key with `forwardClientAuth` only for
     // providers that intentionally trust the client's own credential.
@@ -5936,53 +5965,24 @@ export async function fetchProviderUsage(provider, { getSecret, fetchImpl, secre
 }
 
 // Optional usage discovery: when a provider has no configured connector, try a
-// short list of well-known balance endpoints with the provider key. Only an
-// exact response-shape match is accepted, so an unrelated JSON body never turns
-// into a fabricated quota. Runs only on an explicit panel click.
+// short list of well-known balance paths on the provider's own base URL with
+// its key — never another vendor's host. The paths and meters are the preset
+// overrides' (one definition, not a second copy); two more shapes are not
+// presets. Only an exact response-shape match is accepted, so an unrelated
+// JSON body never turns into a fabricated quota. Runs only on an explicit
+// panel click.
+const probeDetect = (meters) => (payload) => meters
+  .flatMap((meter) => [meter.limit, meter.used, meter.remaining])
+  .filter((expression) => typeof expression === 'string' && expression.trim().startsWith('$'))
+  .some((expression) => evalMeterExpression(expression, payload) != null)
+
 const USAGE_PROBE_SPECS = [
-  {
-    id: 'openrouter',
-    path: '/credits',
-    detect: (payload) => typeof payload?.data?.total_credits === 'number' || typeof payload?.data?.total_usage === 'number',
-    meters: [{ id: 'balance', kind: 'balance', label: 'Balance', limit: '$.data.total_credits', used: '$.data.total_usage', unit: 'USD' }]
-  },
-  {
-    id: 'deepseek',
-    path: '/user/balance',
-    detect: (payload) => Array.isArray(payload?.balance_infos) && payload.balance_infos.some((entry) => entry && entry.total_balance != null),
-    meters: [{ id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.balance_infos[0].total_balance', unit: '$.balance_infos[0].currency' }]
-  },
-  {
-    id: 'opencode',
-    path: '/usage',
-    detect: (payload) => typeof payload?.usage?.rolling?.percent === 'number',
-    meters: [
-      { id: 'rolling_5h', kind: 'quota', label: '5h limit', limit: 100, used: '$.usage.rolling.percent', remaining: '100 - $.usage.rolling.percent', unit: '%', window: '5h' },
-      { id: 'rolling_weekly', kind: 'quota', label: 'Weekly limit', limit: 100, used: '$.usage.weekly.percent', remaining: '100 - $.usage.weekly.percent', unit: '%', window: 'weekly' },
-      { id: 'rolling_monthly', kind: 'quota', label: 'Monthly limit', limit: 100, used: '$.usage.monthly.percent', remaining: '100 - $.usage.monthly.percent', unit: '%', window: 'monthly' }
-    ]
-  },
-  {
-    id: 'moonshot',
-    path: '/users/me/balance',
-    detect: (payload) => typeof payload?.data?.available_balance === 'number',
-    meters: [{ id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.available_balance', unit: 'CNY' }]
-  },
-  {
-    id: 'siliconflow',
-    path: '/user/info',
-    detect: (payload) => typeof payload?.data?.totalBalance === 'number',
-    meters: [{ id: 'balance', kind: 'balance', label: 'Balance', remaining: '$.data.totalBalance', unit: 'CNY' }]
-  },
-  {
-    id: 'mistral',
-    path: '/billing/subscription',
-    detect: (payload) => typeof payload?.credit_balance === 'number' || typeof payload?.monthly_budget === 'number',
-    meters: [
-      { id: 'credit_balance', kind: 'balance', label: 'Credit balance', remaining: '$.credit_balance', unit: 'EUR' },
-      { id: 'monthly_budget', kind: 'quota', label: 'Monthly budget', limit: '$.monthly_budget', unit: 'EUR', window: 'monthly' }
-    ]
-  },
+  ...PRESET_OVERRIDES.filter((preset) => preset.usage?.path).map((preset) => ({
+    id: preset.id,
+    path: preset.usage.path,
+    meters: preset.usage.mapping.meters,
+    detect: probeDetect(preset.usage.mapping.meters)
+  })),
   {
     id: 'openai-billing',
     path: '/dashboard/billing/credit_grants',

@@ -36,6 +36,7 @@ import {
   MODELS_DEV_URL_ALIASES,
   allPresets,
   presetFor,
+  protocolFromNpm,
   applyPresetUrls,
   createSidecar,
   convertLegacyConfig,
@@ -2688,16 +2689,6 @@ export function modelsDevWindowsForConfig(config, catalog, at = Date.now()) {
 // URL, SDK package, model ids and per-model costs. The full api.json is several
 // megabytes; this compact catalog is what router.modelsDevCatalog stores.
 
-// models.dev can give a model its own API and SDK package; OpenCode reads
-// `model.provider?.api ?? provider.api`. The package names the protocol.
-function modelProtocolFromNpm(npm) {
-  const value = String(npm ?? '')
-  if (value.includes('anthropic')) return 'anthropic'
-  if (value.includes('google')) return 'gemini'
-  if (value.includes('openai')) return 'openai'
-  return null
-}
-
 export function compactModelsDevCatalog(catalog) {
   const providers = {}
   for (const [id, provider] of Object.entries(catalog ?? {})) {
@@ -2722,7 +2713,7 @@ export function compactModelsDevCatalog(catalog) {
       // .../go/anthropic/v1): remember the API and the protocol its SDK names.
       const modelApi = String(model?.provider?.api ?? '').trim().replace(/\/+$/, '')
       if (modelApi && modelApi !== api) {
-        const protocol = modelProtocolFromNpm(model?.provider?.npm)
+        const protocol = protocolFromNpm(model?.provider?.npm)
         if (protocol) modelApis[modelId] = { api: modelApi, protocol }
       }
     }
