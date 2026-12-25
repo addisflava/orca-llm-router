@@ -795,11 +795,17 @@ export async function applyCodexGlobal(orca, options) {
     : ''
   // What the router leaves in the file as its own, so restore puts the
   // person's value back only where the file still carries what was applied.
-  // A model Codex picked after the router seed is the person's, not ours.
+  // A router-scoped pick cannot route once the managed provider is removed,
+  // so it still restores; a foreign model stays the person's.
   const previousApplied = backup?.applied ?? {}
+  const routerScopedModel = Boolean(existing.model?.value) && (
+    existing.model.value === previousApplied.model ||
+    modelState === 'routable' ||
+    offered.has(existing.model.value)
+  )
   const applied = {}
   if (plan.write && plan.value) applied.model = plan.value
-  else if (existing.model?.value && existing.model.value === previousApplied.model) applied.model = existing.model.value
+  else if (routerScopedModel) applied.model = existing.model.value
   if (seededEffort) applied.model_reasoning_effort = seededEffort
   else if (existing.model_reasoning_effort?.value && existing.model_reasoning_effort.value === previousApplied.model_reasoning_effort) {
     applied.model_reasoning_effort = existing.model_reasoning_effort.value

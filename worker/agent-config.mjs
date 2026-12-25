@@ -511,12 +511,12 @@ function yamlSectionScalar(text, section, child) {
 }
 
 function yamlListChunkHasValue(chunk, key, value) {
-  let fieldIndent = -1
+  let fieldIndent = Infinity
   for (const line of chunk) {
     const m = YAML_MAP_LINE.exec(line)
-    if (m) { fieldIndent = m[1].length; break }
+    if (m) fieldIndent = Math.min(fieldIndent, m[1].length)
   }
-  if (fieldIndent === -1) return false
+  if (!Number.isFinite(fieldIndent)) return false
   return chunk.some((line) => {
     const m = YAML_MAP_LINE.exec(line)
     return Boolean(m) && m[1].length === fieldIndent && m[2] === key && yamlScalarValue(m[3]) === value

@@ -1478,7 +1478,7 @@ test('restoreCodexGlobal puts the person model back only while it is still what 
   }
 })
 
-test('restoreCodexGlobal keeps a router model Codex picked after the seed', async () => {
+test('restoreCodexGlobal puts the original model back when Codex picked another router model', async () => {
   const harness = codexGlobalHarness()
   try {
     const options = { ...harness.options, model: '', config: codexModelConfig(['deepseek-v4.1-flash', 'deepseek-v4.1-pro']) }
@@ -1489,7 +1489,7 @@ test('restoreCodexGlobal keeps a router model Codex picked after the seed', asyn
     await applyCodexGlobal(harness.orca, options)
     await restoreCodexGlobal(harness.orca)
     const restored = readFileSync(harness.path, 'utf8')
-    assert.match(restored, /^model = "pgs\/deepseek-v4\.1-pro"$/m)
+    assert.match(restored, /^model = "gpt-5\.5"$/m)
     assert.doesNotMatch(restored, /model_provider = "orca-router"/)
   } finally {
     harness.cleanup()
