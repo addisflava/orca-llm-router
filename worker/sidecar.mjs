@@ -2680,7 +2680,9 @@ export function buildAgentLaunchEnv(config, agentId, { base, token, eventEnv = {
   }
   const scope = profile?.scope === 'system-default' ? 'system-default' : 'router-only'
   const model = agentModelSelector(normalized, agentId)
-  const small = profile?.smallFastModel || ''
+  const small = profile?.smallFastModel
+    ? (routableSelector(normalized, profile.smallFastModel) || model)
+    : ''
   const noProxy = mergeNoProxy(eventEnv.NO_PROXY ?? eventEnv.no_proxy)
   const claudeAgent = /claude/i.test(String(agentId ?? ''))
   const env = {
@@ -2801,6 +2803,38 @@ export function agentModelSelector(config, agentId) {
 /** All routable selectors, used to publish a fresh model list to agent configs. */
 export function routerModelIds(config) {
   return routerModelEntries(normalizeConfig(config), '').entries.map((entry) => entry.selector)
+}
+
+/**
+ * Classify a model name an agent's own config still names, so a global writer
+ * can tell a live router model from one it used to publish. `routable` means
+ * the gateway serves it right now (`selector` is the canonical id); `paused`
+ * means the provider, its keys or the route that carries it is switched off,
+ * so it works again when that is turned back on; `gone` means nothing in the
+ * config names it any more (provider renamed or deleted, model removed from
+ * the provider, route removed). Whether a `gone` or unknown name was ever the
+ * router's is the caller's call: this only reads the current config.
+ */
+export function routerModelState(config, candidate) {
+  const normalized = normalizeConfig(config)
+  const text = String(candidate ?? '').trim()
+  if (!text) return { state: 'empty', selector: '' }
+  const selector = routableSelector(normalized, text)
+  if (selector) return { state: 'routable', selector }
+  for (const provider of normalized.providers ?? []) {
+    const models = provider.models ?? []
+    if (models.some((model) => model.id === text)) {
+      return { state: 'paused', selector: `${provider.name}/${text}` }
+    }
+    const prefix = `${provider.name}/`
+    if (text.startsWith(prefix) && models.some((model) => model.id === text.slice(prefix.length))) {
+      return { state: 'paused', selector: text }
+    }
+  }
+  if ((normalized.routes ?? []).some((route) => route.name === text && route.enabled === false)) {
+    return { state: 'paused', selector: text }
+  }
+  return { state: 'gone', selector: '' }
 }
 
 // OpenCode reads providers from its own config file, not from OPENAI_BASE_URL,
@@ -2992,6 +3026,15 @@ export function mergeOpenCodeConfig(existing, generated, legacyProviders = ['cla
     }
   }
   walk(document)
+  // A top-level model pin from this router is dead once the router no longer
+  // lists that selector; drop it instead of forcing a 404. Pins for other
+  // providers are left for OpenCode to resolve.
+  const known = new Set(Object.keys(models))
+  for (const key of ['model', 'small_model']) {
+    const value = document[key]
+    if (typeof value !== 'string' || !value.startsWith('orca-router/')) continue
+    if (!known.has(value.slice('orca-router/'.length))) delete document[key]
+  }
   // Never invent a model for the user. An existing model key is kept (after
   // legacy repo pointing); an absent one is left absent so OpenCode starts on
   // the last-used model.

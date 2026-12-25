@@ -93,7 +93,7 @@ Droid, OMP, Hermes and OpenClaw plus CCR's `GROK_MODELS_LIST_URL` trick.
 | 21 | gemini | Partial | gateway + `GEMINI_MODEL`; Gemini CLI has no multi-model config |
 | 22 | antigravity | None | verified: ignores `GOOGLE_GEMINI_BASE_URL`, own model catalog/service |
 | 23 | aider | Partial | `~/.aider.conf.yml` `openai-api-base` (root) + one `--model` |
-| 24 | goose | Partial | `OPENAI_HOST` + `GOOSE_DEFAULT_MODEL`, one model |
+| 24 | goose | Partial | `OPENAI_HOST` + `GOOSE_PROVIDER: openai` + `GOOSE_MODEL`, one model |
 | 25 | amp | None | OmniRoute detect-only, no config paths |
 | 26 | kilo | Full | generated `KILO_CONFIG` provider block + user config merge |
 | 27 | kiro | None | verified: AWS auth, no base-url override; `--list-models` is AWS's list |
@@ -125,6 +125,17 @@ All writes are atomic and backed up; disabling the relevant agent or
 deactivating the plugin restores the original files. `syncGlobalAgentConfig()`
 now opts in any enabled agent profile, not only Codex/OpenCode, so Agents-tab
 toggles cover the whole file-based set.
+
+The writers never re-pin `modelIds[0]` on every sync: an agent's own model
+field belongs to that agent (the same rule as Codex's `model`). The router
+seeds the field when it is empty, takes over a foreign value on the first
+write, and repairs a value it previously published after that model is removed
+(`agent-model-state.json` under the backup folder tracks the published ids).
+Gemini and Qwen env model overrides are dropped once the agent has persisted
+its own choice, YAML configs merge in place instead of appending duplicate
+top-level keys, Droid keeps the user's `customModels`, and OpenCode's
+`model.json` recent/variant entries are pruned only when they name a removed
+`orca-router` model.
 
 ### OpenCode gotchas (all fixed)
 
