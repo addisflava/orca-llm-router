@@ -668,7 +668,8 @@ test('Continue and Droid keep user entries while the OpenCode state drops dead r
       { providerID: 'other', modelID: 'x' }
     ],
     favorite: [{ providerID: 'orca-router', modelID: 'demo/old' }],
-    variant: { 'orca-router/demo/old': 'high', 'orca-router/demo/one': 'default', 'other/x': 'low' }
+    variant: { 'orca-router/demo/old': 'high', 'orca-router/demo/one': 'default', 'other/x': 'low' },
+    speed: { 'orca-router/demo/old': 'fast', 'orca-router/demo/one': 'fast', 'other/x': 'fast' }
   }))
   writeAgentConfigs(null, {
     base: 'http://127.0.0.1:18080',
@@ -702,6 +703,9 @@ test('Continue and Droid keep user entries while the OpenCode state drops dead r
   assert.equal('orca-router/demo/old' in state.variant, false)
   assert.equal('orca-router/demo/one' in state.variant, true)
   assert.equal('other/x' in state.variant, true)
+  assert.equal('orca-router/demo/old' in state.speed, false)
+  assert.equal('orca-router/demo/one' in state.speed, true)
+  assert.equal('other/x' in state.speed, true)
   restoreAgentConfigs()
 })
 

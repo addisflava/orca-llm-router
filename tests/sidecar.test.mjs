@@ -964,7 +964,7 @@ test('buildAgentLaunchEnv routes an agent through the gateway with its profile',
         agent: 'claude-code',
         name: 'Claude Code',
         model: 'anthropic/claude-sonnet-4-20250514',
-        smallFastModel: 'openai/gpt-4o-mini',
+        smallFastModel: 'openai/gpt-4o',
         enabled: true,
         scope: 'system-default',
         env: { ANTHROPIC_MODEL: 'override', CUSTOM_FLAG: 'on' }
@@ -987,8 +987,8 @@ test('buildAgentLaunchEnv routes an agent through the gateway with its profile',
   // Claude Code gets the token as auth only, so it never raises the custom-key
   // approval prompt.
   assert.equal(env.ANTHROPIC_API_KEY, '')
-  assert.equal(env.ANTHROPIC_SMALL_FAST_MODEL, 'openai/gpt-4o-mini')
-  assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'openai/gpt-4o-mini')
+  assert.equal(env.ANTHROPIC_SMALL_FAST_MODEL, 'openai/gpt-4o')
+  assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'openai/gpt-4o')
   assert.equal(env.ANTHROPIC_DEFAULT_SONNET_MODEL, 'anthropic/claude-sonnet-4-20250514')
   assert.equal(env.CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT, '1')
   // Profile env is merged last so it can override a generated value.
@@ -997,6 +997,44 @@ test('buildAgentLaunchEnv routes an agent through the gateway with its profile',
   // Loopback is added to an existing NO_PROXY without dropping it.
   assert.equal(env.NO_PROXY, 'example.com,127.0.0.1,localhost,::1')
   assert.equal(env.no_proxy, env.NO_PROXY)
+})
+
+test('buildAgentLaunchEnv falls back when a profile small-fast model is no longer routed', () => {
+  const withModel = testConfig({
+    agentProfiles: [{
+      agent: 'claude',
+      name: 'Claude Code',
+      model: 'anthropic/claude-sonnet-4-20250514',
+      smallFastModel: 'openai/removed-small',
+      enabled: true,
+      scope: 'router-only',
+      env: {}
+    }]
+  })
+  const primary = buildAgentLaunchEnv(withModel, 'claude', {
+    base: 'http://127.0.0.1:18080',
+    token: 'orca-router'
+  })
+  assert.equal(primary.env.ANTHROPIC_SMALL_FAST_MODEL, 'anthropic/claude-sonnet-4-20250514')
+  assert.equal(primary.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'anthropic/claude-sonnet-4-20250514')
+
+  const modelFree = testConfig({
+    agentProfiles: [{
+      agent: 'claude',
+      name: 'Claude Code',
+      model: '',
+      smallFastModel: 'openai/removed-small',
+      enabled: true,
+      scope: 'router-only',
+      env: {}
+    }]
+  })
+  const noPrimary = buildAgentLaunchEnv(modelFree, 'claude', {
+    base: 'http://127.0.0.1:18080',
+    token: 'orca-router'
+  })
+  assert.equal('ANTHROPIC_SMALL_FAST_MODEL' in noPrimary.env, false)
+  assert.equal('ANTHROPIC_DEFAULT_HAIKU_MODEL' in noPrimary.env, false)
 })
 
 test('buildAgentLaunchEnv keeps the agent model for router-only profiles', () => {
@@ -1815,6 +1853,23 @@ test('mergeOpenCodeConfig does not invent a model for the user', () => {
   const merged = mergeOpenCodeConfig(existing, generated)
   assert.equal(merged.model, undefined)
   assert.equal(merged.small_model, undefined)
+})
+
+test('mergeOpenCodeConfig drops a stale orca-router model pin', () => {
+  const config = testConfig()
+  const { document: generated } = buildOpenCodeConfig(config, {
+    base: 'http://127.0.0.1:18080',
+    token: 'orca-router'
+  })
+  const existing = {
+    $schema: 'https://opencode.ai/config.json',
+    model: 'orca-router/retired/model',
+    small_model: 'orca-router/deepseek/deepseek-chat',
+    provider: {}
+  }
+  const merged = mergeOpenCodeConfig(existing, generated)
+  assert.equal(merged.model, undefined, 'a removed router model pin is dropped')
+  assert.equal(merged.small_model, 'orca-router/deepseek/deepseek-chat', 'a live router model pin stays')
 })
 
 test('buildAgentLaunchEnv does not fall back to a router default model', () => {

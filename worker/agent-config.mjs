@@ -804,11 +804,12 @@ function pruneOpenCodeModelState(modelIds = []) {
       return true
     })
   }
-  if (state.variant && typeof state.variant === 'object' && !Array.isArray(state.variant)) {
-    for (const key of Object.keys(state.variant)) {
+  for (const field of ['variant', 'speed']) {
+    if (!state[field] || typeof state[field] !== 'object' || Array.isArray(state[field])) continue
+    for (const key of Object.keys(state[field])) {
       if (!key.startsWith('orca-router/')) continue
       if (known.has(key.slice('orca-router/'.length))) continue
-      delete state.variant[key]
+      delete state[field][key]
       changed = true
     }
   }

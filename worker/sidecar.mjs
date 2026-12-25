@@ -2648,7 +2648,9 @@ export function buildAgentLaunchEnv(config, agentId, { base, token, eventEnv = {
   }
   const scope = profile?.scope === 'system-default' ? 'system-default' : 'router-only'
   const model = agentModelSelector(normalized, agentId)
-  const small = profile?.smallFastModel || ''
+  const small = profile?.smallFastModel
+    ? (routableSelector(normalized, profile.smallFastModel) || model)
+    : ''
   const noProxy = mergeNoProxy(eventEnv.NO_PROXY ?? eventEnv.no_proxy)
   const claudeAgent = /claude/i.test(String(agentId ?? ''))
   const env = {
@@ -2992,6 +2994,15 @@ export function mergeOpenCodeConfig(existing, generated, legacyProviders = ['cla
     }
   }
   walk(document)
+  // A top-level model pin from this router is dead once the router no longer
+  // lists that selector; drop it instead of forcing a 404. Pins for other
+  // providers are left for OpenCode to resolve.
+  const known = new Set(Object.keys(models))
+  for (const key of ['model', 'small_model']) {
+    const value = document[key]
+    if (typeof value !== 'string' || !value.startsWith('orca-router/')) continue
+    if (!known.has(value.slice('orca-router/'.length))) delete document[key]
+  }
   // Never invent a model for the user. An existing model key is kept (after
   // legacy repo pointing); an absent one is left absent so OpenCode starts on
   // the last-used model.

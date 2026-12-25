@@ -2720,7 +2720,7 @@ export default async function activate(orca) {
         base,
         token: config.token || 'orca-router',
         catalogPath: catalog?.path,
-        model: catalog?.model ?? model,
+        model: catalog?.model || model,
         reasoningEffort: profile?.reasoningEffort
       })
     }
