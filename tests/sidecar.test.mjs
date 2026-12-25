@@ -1378,8 +1378,9 @@ test('planCodexModel keeps a router model but replaces one the router dropped', 
   assert.deepEqual(planCodexModel({ existing: '', state: 'empty', fallback: 'pgs/m2' }), { state: 'empty', write: true, value: 'pgs/m2' })
   // Live router model (Codex's own picker wrote it): the router leaves it.
   assert.deepEqual(planCodexModel({ existing: 'pgs/m1', state: 'routable', fallback: 'pgs/m2' }), { state: 'routable', write: false, value: 'pgs/m1' })
-  // Switched-off provider or route: it may come back, so it stays.
-  assert.deepEqual(planCodexModel({ existing: 'pgs/m1', state: 'paused', fallback: 'pgs/m2' }), { state: 'paused', write: false, value: 'pgs/m1' })
+  // Switched-off provider or route is not in /v1/models: repair a published model.
+  assert.deepEqual(planCodexModel({ existing: 'pgs/m1', state: 'paused', fallback: 'pgs/m2', published: ['pgs/m1'] }), { state: 'gone', write: true, value: 'pgs/m2' })
+  assert.deepEqual(planCodexModel({ existing: 'pgs/m1', state: 'paused', fallback: 'pgs/m2', published: [] }), { state: 'foreign', write: false, value: 'pgs/m1' })
   // Published by the router once, gone now: repair to the fallback.
   assert.deepEqual(planCodexModel({ existing: 'pgs/m1', state: 'gone', fallback: 'pgs/m2', published: ['pgs/m1'] }), { state: 'gone', write: true, value: 'pgs/m2' })
   // A model the router never published is the person's own.
@@ -1422,15 +1423,22 @@ test('applyCodexGlobal leaves the model Codex picks and only repairs a removed r
   }
 })
 
-test('applyCodexGlobal keeps a model whose provider is only switched off', async () => {
+test('applyCodexGlobal repairs a model whose provider is switched off', async () => {
   const harness = codexGlobalHarness()
   try {
-    const options = { ...harness.options, model: '', config: codexModelConfig(['deepseek-v4.1-flash']) }
+    const twoProviders = (enabled) => normalizeConfig({
+      ...structuredClone(DEFAULT_CONFIG),
+      providers: [
+        { name: 'pgs', baseUrl: 'https://api.example.com/v1', models: [{ id: 'deepseek-v4.1-flash' }], keys: [], enabled },
+        { name: 'other', baseUrl: 'https://other.example.com/v1', models: [{ id: 'm2' }], keys: [] }
+      ]
+    })
+    const options = { ...harness.options, model: '', config: twoProviders(true) }
     writeFileSync(harness.path, 'model = "pgs/deepseek-v4.1-flash"\n')
     await applyCodexGlobal(harness.orca, options)
-    const off = { ...options, config: codexModelConfig(['deepseek-v4.1-flash'], { provider: { enabled: false } }) }
+    const off = { ...options, config: twoProviders(false) }
     await applyCodexGlobal(harness.orca, off)
-    assert.match(readFileSync(harness.path, 'utf8'), /^model = "pgs\/deepseek-v4\.1-flash"$/m)
+    assert.match(readFileSync(harness.path, 'utf8'), /^model = "other\/m2"$/m)
     assert.match(readFileSync(harness.path, 'utf8'), /# BEGIN Orca LLM Router managed profile/)
   } finally {
     harness.cleanup()

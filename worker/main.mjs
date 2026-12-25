@@ -643,14 +643,15 @@ function codexFallbackModel({ config, model }) {
  * router only replaces a model that it published and no longer serves, or seeds
  * one when none is set, or on the first takeover - the model in the file then
  * belongs to the provider the router is replacing, so it cannot survive.
- * Anything else (a model the router never published, a switched-off provider
- * or route) is left alone.
+ * Anything else (a model the router never published) is left alone. A
+ * switched-off provider or route is treated like a removed model: it is not
+ * in /v1/models, so a router-published selection is repaired.
  */
 export function planCodexModel({ existing, state, fallback, published = [], managed = true }) {
   const value = String(existing ?? '').trim()
   const next = String(fallback ?? '').trim()
   if (!value) return { state: 'empty', write: Boolean(next), value: next }
-  if (state === 'routable' || state === 'paused') return { state, write: false, value }
+  if (state === 'routable') return { state, write: false, value }
   if (published.includes(value)) return { state: 'gone', write: Boolean(next), value: next || value }
   if (!managed) return { state: 'takeover', write: Boolean(next), value: next || value }
   return { state: 'foreign', write: false, value }
