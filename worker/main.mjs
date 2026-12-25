@@ -1188,6 +1188,19 @@ async function probeWebChat(transport, creds) {
   }
 }
 
+// The vault key a web-chat credential lives under. A provider that already
+// exists keeps its own key (the user may have renamed it); otherwise derive it
+// from the provider's transport, then from the transport the caller resolved.
+// Never fall back to another provider's transport when the caller knows which
+// one this is — that would overwrite a different account's stored session.
+// An existing key name is taken at face value: a config already damaged by the
+// old deepseek-web fallback keeps its key until the user reconnects (we do not
+// migrate configs here).
+export function webchatSecretKey(target, transport = null) {
+  const key = (target?.keys ?? []).find((k) => k.enabled !== false) ?? (target?.keys ?? [])[0]
+  return key?.secretKey || `webchat:${target?.transport || transport || 'deepseek-web'}:auth`
+}
+
 // Web-chat credentials are stored as a JSON string in the vault. The transports
 // and status checks consume an object, so parse those secrets on load — plain
 // API keys stay untouched strings.
@@ -1706,7 +1719,7 @@ export default async function activate(orca) {
   registerPanel(orca, 'router.webchat.setup', async ({ transport }) => {
     if (!authTransportFor(transport).transport) throw new Error(`unknown web-chat transport: ${transport}`)
     const existing = config.providers.find((item) => item.transport === transport)
-    if (existing) return { ok: true, provider: existing.name, created: false, secretKey: webchatSecretKey(existing) }
+    if (existing) return { ok: true, provider: existing.name, created: false, secretKey: webchatSecretKey(existing, transport) }
     const secretKey = `webchat:${transport}:auth`
     const provider = providerFromPreset(transport, { apiKeySecretKey: secretKey })
     if (!provider) throw new Error(`unknown web-chat preset: ${transport}`)
@@ -1716,8 +1729,9 @@ export default async function activate(orca) {
     return { ok: true, provider: provider.name, created: true, secretKey }
   })
   registerPanel(orca, 'router.webchat.resetSession', async ({ provider, affinityKey, keyIdentity: kid, all }) => {
-    const target = config.providers.find((item) => item.name === provider)
-    const transport = target?.transport || 'deepseek-web'
+    const transport = authTransportFor(provider).transport
+    // An unknown name must not fall back to deepseek-web and wipe its sessions.
+    if (!transport) return { ok: true, removed: all ? 0 : false, key: '' }
     if (all) {
       const removed = typeof sidecar?.resetWebChatSessionsByTransport === 'function'
         ? sidecar.resetWebChatSessionsByTransport(transport) : 0
@@ -1734,13 +1748,14 @@ export default async function activate(orca) {
   // --- web-chat auth: native Chrome/CDP login capture + paste fallback -------
   const authProfilesRoot = () => join(tmpdir(), 'orca-router-webchat')
   const authTransportFor = (name) => {
+    // The panel addresses a web-chat service by its transport id; a provider
+    // that was renamed keeps that transport, so fall back to it.
     const target = config.providers.find((item) => item.name === name)
+      ?? (name && isWebChatTransport({ transport: name })
+        ? config.providers.find((item) => item.transport === name)
+        : null)
     const transport = target?.transport || (name && isWebChatTransport({ transport: name }) ? name : null)
     return { target, transport }
-  }
-  const webchatSecretKey = (target) => {
-    const key = (target?.keys ?? []).find((k) => k.enabled !== false) ?? (target?.keys ?? [])[0]
-    return key?.secretKey || `webchat:${target?.transport || 'deepseek-web'}:auth`
   }
   const closeAuthBrowser = async (session) => {
     if (!session) return
@@ -1804,13 +1819,13 @@ export default async function activate(orca) {
     const url = AUTH_PROVIDERS[transport].url
     const { cdp } = await connectPageTarget(started.port, url)
     authSessions.set(transport, { ...started, provider: name, cdp, startedAt: Date.now() })
-    return { ok: true, ...publicAuthSession(started), secretKey: webchatSecretKey(target) }
+    return { ok: true, ...publicAuthSession(started), secretKey: webchatSecretKey(target, transport) }
   })
 
   registerPanel(orca, 'router.webchat.auth.status', async ({ provider: name }) => {
     const { target, transport } = authTransportFor(name)
     const session = transport ? authSessions.get(transport) : null
-    const secretKey = target ? webchatSecretKey(target) : ''
+    const secretKey = transport ? webchatSecretKey(target, transport) : ''
     const creds = secretsCache.get(secretKey)
     const configured = Boolean(target && webchatConfigured(target, creds))
     const parsed = typeof creds === 'string' ? (() => { try { return JSON.parse(creds) } catch { return null } })() : creds
@@ -1850,7 +1865,7 @@ export default async function activate(orca) {
       // Capture credentials click is an explicit override.
       requireLiveSession: Boolean(silent),
     })
-    const sk = secretKey || webchatSecretKey(target)
+    const sk = secretKey || webchatSecretKey(target, transport)
     if (!ok || !auth) {
       if (silent) return { ok: false, secretKey: sk, summary: null }
       // A failed capture must not leave the closed/dead CDP object cached —
@@ -1876,7 +1891,7 @@ export default async function activate(orca) {
     await orca.secrets.set(sk, JSON.stringify(auth))
     secretsCache.set(sk, auth)
     await ensureWebChatProvider(transport, sk)
-    if (target) await ensureWebChatKey(name, sk)
+    if (target) await ensureWebChatKey(target.name, sk)
     if (!silent) {
       // An explicit capture means "I'm done" — close the browser and session.
       await closeAuthBrowser(session).catch(() => {})
@@ -1905,11 +1920,11 @@ export default async function activate(orca) {
     if (!creds.token) throw new Error('credentials contain no token (look for "token", "access_token" or "userToken")')
     const probe = await probeWebChat(transport, creds)
     if (!probe.ok) throw new Error(`credentials could not be verified: ${probe.message}`)
-    const sk = secretKey || webchatSecretKey(target)
+    const sk = secretKey || webchatSecretKey(target, transport)
     await orca.secrets.set(sk, JSON.stringify(creds))
     secretsCache.set(sk, creds)
     await ensureWebChatProvider(transport, sk)
-    if (target) await ensureWebChatKey(name, sk)
+    if (target) await ensureWebChatKey(target.name, sk)
     return { ok: true, secretKey: sk, verified: true, summary: summarizeAuth({ ...creds, cookiesCount: creds.cookie ? 1 : 0 }) }
   })
 
