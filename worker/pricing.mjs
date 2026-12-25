@@ -96,18 +96,20 @@ export function compactModelCost(cost) {
 }
 
 /**
- * Flatten the compact models.dev catalog's `costs` blocks into the entry shape
- * createPriceCatalog indexes. `providers` is the map compactModelsDevCatalog
- * returns: { [providerId]: { costs?: { [modelId]: { input, output, ... } } } }.
+ * Flatten the models.dev catalog's per-model `cost` blocks into the entry shape
+ * createPriceCatalog indexes. `catalog` is the models.dev map
+ * ({ [providerId]: { models: { [modelId]: { cost, ... } } } }) the worker keeps
+ * — the same shape OpenCode caches — and the rates are normalized the way
+ * `compactModelCost` does at sync time.
  */
-export function priceEntriesFromModelsDev(providers) {
+export function priceEntriesFromModelsDev(catalog) {
   const entries = []
-  for (const [provider, entry] of Object.entries(providers ?? {})) {
-    const costs = entry?.costs
-    if (!costs || typeof costs !== 'object') continue
-    for (const [id, rates] of Object.entries(costs)) {
-      if (!rates || typeof rates !== 'object') continue
-      if (!isRate(rates.input) || !isRate(rates.output)) continue
+  for (const [provider, entry] of Object.entries(catalog ?? {})) {
+    const models = entry?.models
+    if (!models || typeof models !== 'object') continue
+    for (const [id, model] of Object.entries(models)) {
+      const rates = compactModelCost(model?.cost)
+      if (!rates) continue
       entries.push({ provider, id, ...rates })
     }
   }

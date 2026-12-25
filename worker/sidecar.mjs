@@ -172,8 +172,26 @@ function usageFetchFor(preset, baseUrl) {
   return connector ? { enabled: true, connectors: [connector] } : undefined
 }
 
+// Per-model API rows the catalog names: a model whose `provider.api` differs
+// from the provider-level `api` (opencode-go's Anthropic and Google models)
+// carries its own base URL, and `provider.npm` names the protocol to speak
+// there. OpenCode resolves models the same way (`model.provider?.api ??
+// provider.api`). `entry` is a models.dev provider row, kept verbatim.
+export function catalogModelApis(entry) {
+  const providerApi = String(entry?.api ?? '').trim().replace(/\/+$/, '')
+  const apis = {}
+  for (const [id, model] of Object.entries(entry?.models ?? {})) {
+    const api = String(model?.provider?.api ?? '').trim().replace(/\/+$/, '')
+    if (!api || api === providerApi) continue
+    const protocol = protocolFromNpm(model?.provider?.npm)
+    if (protocol) apis[id] = { api, protocol }
+  }
+  return apis
+}
+
 // A preset as the router uses it: the catalog row for the models.dev provider
-// merged with our local overrides. `catalog` is the compact catalog map.
+// merged with our local overrides. `catalog` is the models.dev catalog map
+// (the api.json the worker stores, keyed by provider id).
 export function presetFor(presetId, catalog) {
   const entry = catalog?.[presetId]
   const override = presetOverride(presetId)
@@ -183,7 +201,7 @@ export function presetFor(presetId, catalog) {
   let capabilities = override?.capabilities ?? []
   if (entry) {
     const caps = new Set(capabilitiesFromNpm(entry.npm))
-    for (const info of Object.values(entry.modelApis ?? {})) {
+    for (const info of Object.values(catalogModelApis(entry))) {
       const capability = PROTOCOL_CAPABILITY[info?.protocol]
       if (capability) caps.add(capability)
     }
@@ -287,7 +305,7 @@ export function resolvePresetEndpoints(preset, catalog) {
   if (!resolved) return []
   const protocols = [...new Set((preset?.capabilities ?? []).map(mapLegacyProtocol))]
   const byProtocol = new Map()
-  for (const info of Object.values(catalogEntryForPreset(preset, catalog)?.modelApis ?? {})) {
+  for (const info of Object.values(catalogModelApis(catalogEntryForPreset(preset, catalog)))) {
     if (!info?.api || !info?.protocol || !protocols.includes(info.protocol)) continue
     if (!byProtocol.has(info.protocol)) byProtocol.set(info.protocol, info.api)
   }
@@ -325,8 +343,9 @@ export function presetRoutable(preset, catalog) {
 // suggested instead. A preset with no curated list stays on its empty list.
 export function resolvePresetDefaultModels(preset, catalog) {
   const local = preset?.defaultModels ?? []
-  const known = catalogEntryForPreset(preset, catalog)?.models
-  if (!Array.isArray(known) || !known.length) return local
+  const models = catalogEntryForPreset(preset, catalog)?.models
+  const known = models && typeof models === 'object' && !Array.isArray(models) ? Object.keys(models) : []
+  if (!known.length) return local
   // Without a curated list the catalog's own models are the suggestion (as
   // OpenCode lists a provider's catalog models directly).
   if (!local.length) return [...known]
@@ -1032,7 +1051,13 @@ export function normalizeConfig(input) {
 // Resolve the context/output limits for one provider model. Explicit values on
 // the model entry win field-by-field; the discovery cache fills the rest. The
 // URL key keeps windows learned in an unsaved form useful after it is saved.
-export function resolveModelLimits(config, providerName, modelId) {
+//
+// `lookup(provider, modelId)` is the models.dev catalog the worker keeps (the
+// whole api.json, keyed like OpenCode reads it): it is the base layer, below
+// the local caches and above the 128k/8k fallback. Windows an older sync
+// stored from models.dev (`source: 'models-dev'`) are skipped when a lookup is
+// given — the catalog is authoritative now.
+export function resolveModelLimits(config, providerName, modelId, lookup = null) {
   if (!modelId) return null
   const provider = (config?.providers ?? []).find(
     (item) => item.name === providerName || slug(item.name) === slug(providerName)
@@ -1040,7 +1065,7 @@ export function resolveModelLimits(config, providerName, modelId) {
   const entry = (provider?.models ?? []).find((model) => model.id === modelId)
   const explicit = normalizeModelLimits(entry)
   const cache = config?.modelWindows ?? {}
-  let learned = null
+  let learned = lookup ? normalizeModelLimits(lookup(provider, modelId)) : null
   const keys = []
   if (providerName) keys.push(`${providerName}\u0000${modelId}`)
   const baseUrl = String(provider?.baseUrl ?? provider?.endpoints?.[0]?.baseUrl ?? '').replace(/\/+$/, '')
@@ -1053,6 +1078,7 @@ export function resolveModelLimits(config, providerName, modelId) {
     keys.push(`url:${lower}\u0000${modelId}`)
   }
   for (const key of keys) {
+    if (lookup && cache[key]?.source === 'models-dev') continue
     const hit = normalizeModelLimits(cache[key])
     if (hit) learned = { ...(learned ?? {}), ...hit }
   }
@@ -1064,14 +1090,14 @@ export function resolveModelLimits(config, providerName, modelId) {
 // model id that belongs to exactly one provider. A route reports the smallest
 // known window across its targets, so a failover cannot silently overflow a
 // smaller fallback.
-export function resolveSelectorLimits(config, selector) {
+export function resolveSelectorLimits(config, selector, lookup = null) {
   const text = String(selector ?? '').trim()
   if (!text) return null
   const providers = config?.providers ?? []
   const route = (config?.routes ?? []).find((item) => item.name === text)
   if (route) {
     const known = (route.targets ?? [])
-      .map((target) => resolveModelLimits(config, target.provider, target.model))
+      .map((target) => resolveModelLimits(config, target.provider, target.model, lookup))
       .filter(Boolean)
     if (!known.length) return null
     const contexts = known.map((item) => item.contextWindow).filter(Boolean)
@@ -1083,7 +1109,7 @@ export function resolveSelectorLimits(config, selector) {
   }
   const aliasTarget = config?.aliases?.[text]
   if (typeof aliasTarget === 'string' && aliasTarget && aliasTarget !== text) {
-    const resolved = resolveSelectorLimits(config, aliasTarget)
+    const resolved = resolveSelectorLimits(config, aliasTarget, lookup)
     if (resolved) return resolved
   }
   const slash = text.indexOf('/')
@@ -1093,10 +1119,10 @@ export function resolveSelectorLimits(config, selector) {
     const provider = providers.find(
       (item) => item.name === providerName || slug(item.name) === slug(providerName)
     )
-    if (provider) return resolveModelLimits(config, provider.name, modelId)
+    if (provider) return resolveModelLimits(config, provider.name, modelId, lookup)
   }
   const owners = providers.filter((provider) => (provider.models ?? []).some((model) => model.id === text))
-  return owners.length === 1 ? resolveModelLimits(config, owners[0].name, text) : null
+  return owners.length === 1 ? resolveModelLimits(config, owners[0].name, text, lookup) : null
 }
 
 // ---------------------------------------------------------------------------
@@ -2845,12 +2871,12 @@ export function routerModelState(config, candidate) {
 // providers are omitted, exactly like the gateway's /v1/models response.
 // The document pins `model`/`small_model` only when an agent profile explicitly
 // carries one; otherwise OpenCode starts on its last-used model.
-export function buildOpenCodeConfig(config, { base, token, agentId = '' } = {}) {
+export function buildOpenCodeConfig(config, { base, token, agentId = '', lookup = null } = {}) {
   const normalized = normalizeConfig(config)
   const { entries, model } = routerModelEntries(normalized, agentId)
   const models = {}
   for (const { selector, description } of entries) {
-    const limits = resolveSelectorLimits(normalized, selector)
+    const limits = resolveSelectorLimits(normalized, selector, lookup)
     models[selector] = {
       name: description ? `${selector} — ${description}` : selector,
       // OpenCode v1 refuses a model whose limit omits `output` (it prints
@@ -2945,11 +2971,11 @@ const CODEX_CATALOG_TEMPLATE = {
 // template above is spread into each entry rather than emitted as a bare list
 // of ids. Aliases are included because the gateway resolves them too, and the
 // default model uses the same profile/default fallback as OpenCode.
-export function buildCodexModelCatalog(config, { agentId = '' } = {}) {
+export function buildCodexModelCatalog(config, { agentId = '', lookup = null } = {}) {
   const normalized = normalizeConfig(config)
   const { entries, model } = routerModelEntries(normalized, agentId)
   const models = entries.map(({ selector, description }, index) => {
-    const limits = resolveSelectorLimits(normalized, selector)
+    const limits = resolveSelectorLimits(normalized, selector, lookup)
     const contextWindow = limits?.contextWindow ?? CODEX_CATALOG_TEMPLATE.context_window
     return {
       ...CODEX_CATALOG_TEMPLATE,
@@ -3453,7 +3479,7 @@ export function deriveAffinityKey(headers = {}, body = null) {
   return `prompt:${createHash('sha256').update(stableStringify(prompt)).digest('hex')}`
 }
 
-export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = null, onLog, now = Date.now, solvePOW = solvePOWFn, initialState = null, persistState = null, getPriceCatalog = () => null }) {
+export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = null, onLog, now = Date.now, solvePOW = solvePOWFn, initialState = null, persistState = null, getPriceCatalog = () => null, getModelLimits = null }) {
   const baseFetch = fetchImpl ?? globalThis.fetch
   const proxyFetch = createProxyFetch({ getSecret, baseFetch })
   // Routes opt in to a VPN server by id. Every upstream call made while that
@@ -5651,7 +5677,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
         const id = `${provider.name}/${model.id}`
         if (seen.has(id)) continue
         seen.add(id)
-        const limits = resolveModelLimits(config, provider.name, model.id)
+        const limits = resolveModelLimits(config, provider.name, model.id, getModelLimits)
         data.push({
           id,
           object: 'model',
@@ -5665,7 +5691,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     for (const [alias, target] of Object.entries(config.aliases ?? {})) {
       if (!target || seen.has(alias)) continue
       seen.add(alias)
-      const limits = resolveSelectorLimits(config, alias)
+      const limits = resolveSelectorLimits(config, alias, getModelLimits)
       data.push({
         id: alias,
         object: 'model',

@@ -124,15 +124,16 @@ test('operator pricing wins and keeps the old input/output-only behaviour', () =
 test('runtime models.dev costs flatten into price entries with tiers', () => {
   const providers = {
     openai: {
-      models: ['gpt4'],
-      costs: {
+      models: {
         gpt4: {
-          input: 1, output: 2, cacheRead: 0.5, cacheWrite: 1,
-          tiers: [{ size: 1000, input: 3, output: 4, cacheRead: 1, cacheWrite: 2 }]
+          cost: {
+            input: 1, output: 2, cache_read: 0.5, cache_write: 1,
+            tiers: [{ tier: { type: 'context', size: 1000 }, input: 3, output: 4, cache_read: 1, cache_write: 2 }]
+          }
         }
       }
     },
-    anthropic: { costs: { claude: { input: 5, output: 25 } } }
+    anthropic: { models: { claude: { cost: { input: 5, output: 25 } } } }
   }
   const entries = priceEntriesFromModelsDev(providers)
   assert.deepEqual(entries.map((entry) => `${entry.provider}/${entry.id}`), ['openai/gpt4', 'anthropic/claude'])

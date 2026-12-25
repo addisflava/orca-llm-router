@@ -37,7 +37,6 @@ import {
   allPresets,
   presetFor,
   presetRoutable,
-  protocolFromNpm,
   applyPresetUrls,
   createSidecar,
   convertLegacyConfig,
@@ -69,7 +68,7 @@ import {
   normalizeBaseUrlInput
 } from './sidecar.mjs'
 import { normalizeVpnServer } from './proxy.mjs'
-import { compactModelCost, createPriceCatalog, priceEntriesFromModelsDev } from './pricing.mjs'
+import { createPriceCatalog, priceEntriesFromModelsDev } from './pricing.mjs'
 import {
   createFetchObserver,
   createFailureLogger,
@@ -91,19 +90,53 @@ import { ORCA_AGENTS } from './orca-agents.mjs'
 import { AGENT_CONFIG_AGENT_IDS, agentConfigInstalled, pruneOpenCodeModelState, restoreAgentConfigs, writeAgentConfigs, writeKiloLaunchConfig, writePiLaunchConfig, piLaunchInfo, KILO_CONFIG_FILE } from './agent-config.mjs'
 
 const CONFIG_KEY = 'router.config'
-// Compact models.dev provider catalog (id -> { name, api?, npm?, models, costs?,
-// modelApis? }) behind the preset list, base URLs, suggested models and pricing.
+// The models.dev catalog, kept the way OpenCode caches it: the whole api.json
+// (each model with its `limit`, `cost` and per-model API) behind the preset
+// list, base URLs, suggested models, context windows and pricing.
+//
+// api.json is ~7.5 MB of JSON and Orca caps one storage value at 256 KiB, so
+// the catalog is gzipped, base64-encoded and split into parts. The manifest
+// below is the commit point; the parts live under `router.modelsDevCatalog.
+// <at>.<n>` so a write never overwrites the generation still being read.
 const MODELS_DEV_CATALOG_KEY = 'router.modelsDevCatalog'
+const MODELS_DEV_CATALOG_PART_PREFIX = 'router.modelsDevCatalog.'
+const MODELS_DEV_CATALOG_VERSION = 2
+// JSON quotes add 2 bytes; 240,000 leaves room under the 262,144-byte cap.
+const MODELS_DEV_CATALOG_CHUNK_CHARS = 240_000
 
-// Orca storage caps one value at 256 KiB and the whole catalog is ~1 MB of
-// JSON, so it is stored gzip+base64. A plain `{ providers }` value from an
-// earlier build still loads.
-export function unpackModelsDevCatalog(value) {
+function modelsDevCatalogPartKey(at, index) {
+  return `${MODELS_DEV_CATALOG_PART_PREFIX}${at}.${index}`
+}
+
+export function packModelsDevCatalog(catalog, at = Date.now()) {
+  const packed = gzipSync(Buffer.from(JSON.stringify(catalog), 'utf8'), { level: 9 }).toString('base64')
+  const parts = []
+  for (let index = 0; index < packed.length; index += MODELS_DEV_CATALOG_CHUNK_CHARS) {
+    parts.push(packed.slice(index, index + MODELS_DEV_CATALOG_CHUNK_CHARS))
+  }
+  return { manifest: { v: MODELS_DEV_CATALOG_VERSION, at, parts: parts.length, bytes: packed.length }, parts }
+}
+
+// Read the stored value: a v2 manifest with its parts, or a catalog cached by
+// an older build (a gzipped compact catalog, or the plain `{ providers }` value
+// from before gzip) upgraded to the models.dev shape.
+export function unpackModelsDevCatalog(value, parts = []) {
   if (!value || typeof value !== 'object') return {}
-  if (value.providers && typeof value.providers === 'object') return value.providers
+  if (value.v === MODELS_DEV_CATALOG_VERSION) {
+    if (!Array.isArray(parts) || parts.length !== value.parts) return {}
+    try {
+      const packed = parts.join('')
+      if (typeof value.bytes === 'number' && packed.length !== value.bytes) return {}
+      const data = JSON.parse(gunzipSync(Buffer.from(packed, 'base64')).toString('utf8'))
+      return data && typeof data === 'object' && !Array.isArray(data) ? data : {}
+    } catch {
+      return {}
+    }
+  }
+  if (value.providers && typeof value.providers === 'object') return upgradeCompactCatalog(value.providers)
   if (typeof value.packed === 'string') {
     try {
-      return JSON.parse(gunzipSync(Buffer.from(value.packed, 'base64')).toString('utf8'))
+      return upgradeCompactCatalog(JSON.parse(gunzipSync(Buffer.from(value.packed, 'base64')).toString('utf8')))
     } catch {
       return {}
     }
@@ -111,8 +144,108 @@ export function unpackModelsDevCatalog(value) {
   return {}
 }
 
-function packModelsDevCatalog(providers) {
-  return gzipSync(Buffer.from(JSON.stringify(providers), 'utf8'), { level: 9 }).toString('base64')
+const LEGACY_PROTOCOL_NPM = { anthropic: '@ai-sdk/anthropic', gemini: '@ai-sdk/google', openai: '@ai-sdk/openai' }
+
+// The compact catalog an older build stored: model ids as an array plus
+// separate `costs` and `modelApis` maps. Rebuild the models.dev shape from it
+// so a preset keeps its URL, prices and per-model endpoints without waiting for
+// the network (limits were not kept and arrive with the next sync).
+export function upgradeCompactCatalog(compact) {
+  const catalog = {}
+  for (const [id, entry] of Object.entries(compact ?? {})) {
+    if (!entry || typeof entry !== 'object') continue
+    const models = {}
+    for (const modelId of Array.isArray(entry.models) ? entry.models : []) {
+      models[modelId] = { id: modelId }
+    }
+    for (const [modelId, cost] of Object.entries(entry.costs ?? {})) {
+      const converted = modelsDevCostFromCompact(cost)
+      if (!converted) continue
+      models[modelId] = { id: modelId, ...(models[modelId] ?? {}), cost: converted }
+    }
+    for (const [modelId, info] of Object.entries(entry.modelApis ?? {})) {
+      const npm = LEGACY_PROTOCOL_NPM[info?.protocol]
+      if (!info?.api || !npm) continue
+      models[modelId] = { id: modelId, ...(models[modelId] ?? {}), provider: { api: info.api, npm } }
+    }
+    const api = String(entry.api ?? '').trim().replace(/\/+$/, '')
+    catalog[id] = {
+      id,
+      name: String(entry.name ?? id),
+      ...(api ? { api } : {}),
+      ...(entry.npm ? { npm: String(entry.npm) } : {}),
+      models
+    }
+  }
+  return catalog
+}
+
+// Undo compactModelCost: the compact rates an older catalog stored, back in
+// the models.dev `cost` shape so compactModelCost yields them again.
+function modelsDevCostFromCompact(cost) {
+  if (!cost || typeof cost !== 'object') return null
+  const raw = {}
+  for (const [from, to] of [['input', 'input'], ['output', 'output'], ['cacheRead', 'cache_read'], ['cacheWrite', 'cache_write'], ['reasoning', 'reasoning']]) {
+    if (typeof cost[from] === 'number' && Number.isFinite(cost[from])) raw[to] = cost[from]
+  }
+  if (Array.isArray(cost.tiers)) {
+    const tiers = cost.tiers
+      .filter((tier) => typeof tier?.size === 'number' && Number.isFinite(tier.size))
+      .map((tier) => {
+        const out = { tier: { type: 'context', size: tier.size } }
+        for (const [from, to] of [['input', 'input'], ['output', 'output'], ['cacheRead', 'cache_read'], ['cacheWrite', 'cache_write'], ['reasoning', 'reasoning']]) {
+          if (typeof tier[from] === 'number' && Number.isFinite(tier[from])) out[to] = tier[from]
+        }
+        return out
+      })
+    if (tiers.length) raw.tiers = tiers
+  }
+  return Object.keys(raw).length ? raw : null
+}
+
+// Load the catalog for activation. A manifest whose parts are missing, short or
+// unreadable yields an empty catalog, which makes the next sync fetch again
+// instead of trusting a broken cache.
+export async function readModelsDevCatalog(orca) {
+  const stored = await storageGet(orca, MODELS_DEV_CATALOG_KEY)
+  if (!stored.ok || !stored.value) return {}
+  const value = stored.value
+  const at = Number(value.at) || 0
+  let catalog
+  if (value.v === MODELS_DEV_CATALOG_VERSION) {
+    const parts = []
+    for (let index = 1; index <= Number(value.parts ?? 0); index += 1) {
+      const part = await storageGet(orca, modelsDevCatalogPartKey(at, index))
+      if (!part.ok || typeof part.value !== 'string') return {}
+      parts.push(part.value)
+    }
+    catalog = unpackModelsDevCatalog(value, parts)
+  } else {
+    catalog = unpackModelsDevCatalog(value)
+  }
+  return Object.keys(catalog).length ? catalog : {}
+}
+
+async function writeModelsDevCatalog(orca, catalog, at) {
+  const { manifest, parts } = packModelsDevCatalog(catalog, at)
+  // Parts first, manifest last: a failed write leaves the previous catalog
+  // readable rather than a manifest pointing at missing parts. The sweep runs
+  // only after the new manifest is in place and also collects parts an aborted
+  // write left behind.
+  for (let index = 0; index < parts.length; index += 1) {
+    await orca.storage.set(modelsDevCatalogPartKey(at, index + 1), parts[index])
+  }
+  await orca.storage.set(MODELS_DEV_CATALOG_KEY, manifest)
+  if (typeof orca?.storage?.keys === 'function') {
+    try {
+      const keep = `${MODELS_DEV_CATALOG_PART_PREFIX}${at}.`
+      for (const key of await orca.storage.keys()) {
+        if (!key.startsWith(MODELS_DEV_CATALOG_PART_PREFIX) || key.startsWith(keep)) continue
+        await storageDelete(orca, key)
+      }
+    } catch { /* best-effort cleanup */ }
+  }
+  return manifest
 }
 // Usage counters and provider health are runtime state, not settings. They are
 // snapshotted separately so a plugin restart keeps the 24h windows and badges.
@@ -399,7 +532,7 @@ const CODEX_CATALOG_FILE = join(OPENCODE_CONFIG_DIR, 'codex-models.json')
 let opencodeV2Cache = null
 
 function writeOpenCodeConfig(config, { base, token, agentId }) {
-  const { document } = buildOpenCodeConfig(config, { base, token, agentId })
+  const { document } = buildOpenCodeConfig(config, { base, token, agentId, lookup: modelsDevLimitsForProvider })
   try {
     mkdirSync(OPENCODE_CONFIG_DIR, { recursive: true })
     // Atomic replace: parallel launches share one file and must never read a
@@ -469,7 +602,7 @@ let activeOrca = null
 let lastCodexBackup = null
 
 function writeCodexCatalog(config, { agentId }) {
-  const { document, model } = buildCodexModelCatalog(config, { agentId })
+  const { document, model } = buildCodexModelCatalog(config, { agentId, lookup: modelsDevLimitsForProvider })
   const serialized = JSON.stringify(document)
   if (serialized === lastCodexCatalogJson && existsSync(CODEX_CATALOG_FILE)) {
     return { path: CODEX_CATALOG_FILE, model }
@@ -1327,7 +1460,7 @@ function syncOpenCodeUserConfig(config, { base, token }) {
       }
     }
   }
-  const { document: generated } = buildOpenCodeConfig(config, { base, token, agentId: 'opencode' })
+  const { document: generated } = buildOpenCodeConfig(config, { base, token, agentId: 'opencode', lookup: modelsDevLimitsForProvider })
   const document = mergeOpenCodeConfig(existing, generated, LEGACY_ROUTER_PROVIDERS)
   const serialized = `${JSON.stringify(document, null, 2)}\n`
   opencodeJsoncWarned = false
@@ -1788,7 +1921,7 @@ async function persistConfig(orca, next, options = {}) {
   await mergeSecretsIntoConfig(normalized, config, options.preserveMissingKeys !== false)
   // Provider and key switches are independent; usability is derived at
   // resolve time (worker/sidecar.mjs providerUsable), not stored back here.
-  config = jsonSafe(applyPresetUrls(normalizeConfig(normalized), modelsDevCatalog))
+  config = jsonSafe(dropModelsDevWindows(applyPresetUrls(normalizeConfig(normalized), modelsDevCatalog)))
   logMigrationSummary(previous, config)
   // Preset providers keep no base URL in the config file.
   await orca.storage.set(CONFIG_KEY, jsonSafe(stripPresetUrls(config)))
@@ -1867,8 +2000,7 @@ export default async function activate(orca) {
   modelsDevSync = null
   const stored = await storageGet(orca, CONFIG_KEY)
   const storedRuntime = await storageGet(orca, RUNTIME_KEY)
-  const storedCatalog = await storageGet(orca, MODELS_DEV_CATALOG_KEY)
-  modelsDevCatalog = storedCatalog.ok ? unpackModelsDevCatalog(storedCatalog.value) : {}
+  modelsDevCatalog = await readModelsDevCatalog(orca)
   priceCatalog = createPriceCatalog(priceEntriesFromModelsDev(modelsDevCatalog))
   // Never replace what the store holds just because a read failed: a transient
   // error at activation used to overwrite an imported config with the default.
@@ -1877,6 +2009,9 @@ export default async function activate(orca) {
   } else {
     config = jsonSafe(applyPresetUrls(normalizeConfig(structuredClone(DEFAULT_CONFIG)), modelsDevCatalog))
   }
+  // Windows an older build copied out of models.dev are resolved from the
+  // stored catalog now, so drop those copies from the config.
+  config = jsonSafe(dropModelsDevWindows(config))
   logMigrationSummary(stored.ok ? stored.value : null, config)
   // Preset providers keep no base URL in the config file.
   if (stored.ok) await orca.storage.set(CONFIG_KEY, jsonSafe(stripPresetUrls(config))).catch(() => {})
@@ -1918,6 +2053,7 @@ export default async function activate(orca) {
     getConfig: effectiveConfig,
     getSecret: (secretKey) => secretsCache.get(secretKey) ?? null,
     getPriceCatalog: () => priceCatalog,
+    getModelLimits: modelsDevLimitsForProvider,
     fetchImpl: observedFetch.fetch,
     observeFetch: observedFetch.observe,
     initialState: storedRuntime.ok ? storedRuntime.value : null,
@@ -2975,77 +3111,55 @@ export function modelsDevLimitsById(catalog) {
   return byId
 }
 
-// Build the cache updates for the configured providers without touching the
-// clock or storage, so the matching rules can be tested in isolation.
-export function modelsDevWindowsForConfig(config, catalog, at = Date.now()) {
-  const byApi = modelsDevIndex(catalog)
-  const byId = modelsDevLimitsById(catalog)
-  const windows = {}
-  for (const provider of config?.providers ?? []) {
-    if (isWebChatTransport(provider)) continue
-    const baseUrl = normalizeBaseUrl(provider.baseUrl ?? provider.endpoints?.[0]?.baseUrl)
-    if (!baseUrl) continue
-    // A preset follows the catalog's provider id (as OpenCode does), which
-    // also covers rows without an `api`. A custom provider matches by URL;
-    // a host models.dev renamed matches through the alias table.
-    const presetId = typeof provider.preset === 'string' ? provider.preset.trim().toLowerCase() : ''
-    const index = (presetId ? byId.get(presetId) : null)
-      ?? byApi.get(baseUrl)
-      ?? byApi.get(MODELS_DEV_URL_ALIASES[baseUrl])
-    if (!index) continue
-    for (const model of provider.models ?? []) {
-      const key = `url:${baseUrl}\u0000${model.id}`
-      const existing = config?.modelWindows?.[key]
-      // Upstream discovery (and anything a person set explicitly) wins.
-      if (existing?.source && existing.source !== 'models-dev') continue
-      let hit = null
-      for (const candidate of modelsDevCandidates(model.id)) {
-        hit = index.get(candidate)
-        if (hit) break
-      }
-      if (hit) windows[key] = { ...hit, source: 'models-dev', at }
-    }
-  }
-  return { windows, providerCount: byApi.size }
+let modelsDevIndexesCache = null
+
+// Building the two indexes walks every model in the catalog (~11k) and every
+// resolved model asks for its limit, so the indexes are cached by catalog
+// identity; the catalog object is replaced wholesale on each sync.
+function modelsDevIndexes(catalog) {
+  if (modelsDevIndexesCache?.catalog === catalog) return modelsDevIndexesCache
+  modelsDevIndexesCache = { catalog, byApi: modelsDevIndex(catalog), byId: modelsDevLimitsById(catalog) }
+  return modelsDevIndexesCache
 }
 
-// Keep only what the router reads from models.dev: each provider's name, API
-// URL, SDK package, model ids and per-model costs. The full api.json is several
-// megabytes; this compact catalog is what router.modelsDevCatalog stores.
-
-export function compactModelsDevCatalog(catalog) {
-  const providers = {}
-  for (const [id, provider] of Object.entries(catalog ?? {})) {
-    if (!provider || typeof provider !== 'object') continue
-    const api = String(provider.api ?? '').trim().replace(/\/+$/, '')
-    const models = Object.keys(provider.models ?? {})
-    if (!api && !models.length) continue
-    const entry = {
-      name: String(provider.name ?? id),
-      ...(api ? { api } : {}),
-      ...(provider.npm ? { npm: String(provider.npm) } : {}),
-      // The catalog's model list is the preset's suggested models (as in
-      // OpenCode), so every provider keeps it.
-      models
-    }
-    const costs = {}
-    const modelApis = {}
-    for (const [modelId, model] of Object.entries(provider.models ?? {})) {
-      const cost = compactModelCost(model?.cost)
-      if (cost) costs[modelId] = cost
-      // A model on its own API (opencode-go's Anthropic models live under
-      // .../go/anthropic/v1): remember the API and the protocol its SDK names.
-      const modelApi = String(model?.provider?.api ?? '').trim().replace(/\/+$/, '')
-      if (modelApi && modelApi !== api) {
-        const protocol = protocolFromNpm(model?.provider?.npm)
-        if (protocol) modelApis[modelId] = { api: modelApi, protocol }
-      }
-    }
-    if (Object.keys(costs).length) entry.costs = costs
-    if (Object.keys(modelApis).length) entry.modelApis = modelApis
-    providers[id] = entry
+// The models.dev limit for one configured provider/model, read the way
+// OpenCode reads `model.limit` from the catalog it caches: a preset looks the
+// catalog up by its provider id, a custom provider by its API URL (a host
+// models.dev renamed matches through the alias table). This is the `lookup`
+// resolveModelLimits takes: limits are resolved from the catalog, never copied
+// into config.modelWindows, so a preset added between two syncs has its window
+// at once and the config carries no duplicate limits.
+export function modelsDevLimitsForProvider(provider, modelId, catalog = modelsDevCatalog) {
+  if (!provider || !modelId || isWebChatTransport(provider)) return null
+  const { byApi, byId } = modelsDevIndexes(catalog)
+  const presetId = typeof provider.preset === 'string' ? provider.preset.trim().toLowerCase() : ''
+  const baseUrl = normalizeBaseUrl(provider.baseUrl ?? provider.endpoints?.[0]?.baseUrl)
+  const index = (presetId ? byId.get(presetId) : null)
+    ?? (baseUrl ? byApi.get(baseUrl) ?? byApi.get(MODELS_DEV_URL_ALIASES[baseUrl]) : null)
+  if (!index) return null
+  for (const candidate of modelsDevCandidates(modelId)) {
+    const hit = index.get(candidate)
+    if (hit) return hit
   }
-  return providers
+  return null
+}
+
+// Windows an older build copied out of models.dev (`source: 'models-dev'`)
+// are resolved from the stored catalog now; drop those copies so the config
+// does not keep ~200 KB of limits that can go stale.
+function dropModelsDevWindows(input) {
+  const source = input?.modelWindows
+  if (!source || typeof source !== 'object') return input
+  const modelWindows = {}
+  let dropped = false
+  for (const [key, value] of Object.entries(source)) {
+    if (value?.source === 'models-dev') {
+      dropped = true
+      continue
+    }
+    modelWindows[key] = value
+  }
+  return dropped ? { ...input, modelWindows } : input
 }
 
 // models.dev is slow and occasionally flaky; retry transient failures the way
@@ -3105,28 +3219,25 @@ async function syncModelsDevWindowsNow(orca, { force = false } = {}) {
     return { ok: false, changed: false }
   }
   const at = Date.now()
-  // The compact catalog carries preset base URLs: store it, resolve preset
-  // providers against it, then compute the window cache for the URLs the
-  // providers actually use now.
-  modelsDevCatalog = compactModelsDevCatalog(data)
+  // The catalog is kept whole, the way OpenCode caches api.json: it carries
+  // preset base URLs, suggested models, prices and every model's limits.
+  // Store it and resolve the preset providers against it; the limits are read
+  // from the catalog when a model is resolved (modelsDevLimitsForProvider),
+  // not copied into config.modelWindows.
+  modelsDevCatalog = data
   priceCatalog = createPriceCatalog(priceEntriesFromModelsDev(modelsDevCatalog))
-  await orca.storage.set(MODELS_DEV_CATALOG_KEY, { at, packed: packModelsDevCatalog(modelsDevCatalog) }).catch(() => {})
-  const hydrated = applyPresetUrls(normalizeConfig(config), modelsDevCatalog)
-  const urlsChanged = JSON.stringify(hydrated.providers) !== JSON.stringify(config?.providers)
-  const { windows, providerCount } = modelsDevWindowsForConfig(hydrated, data, at)
-  const updates = {}
-  for (const [key, entry] of Object.entries(windows)) {
-    if (JSON.stringify(hydrated.modelWindows?.[key]) === JSON.stringify(entry)) continue
-    updates[key] = entry
-  }
-  await orca.storage.set(MODELS_DEV_SYNC_KEY, { at, providers: providerCount }).catch(() => {})
-  // A panel save may have landed while we awaited: apply the window cache to
-  // the config as it is now instead of overwriting it with the snapshot above.
+  await writeModelsDevCatalog(orca, modelsDevCatalog, at).catch((cause) => {
+    console.warn('[llm-router] could not store the models.dev catalog', cause?.message ?? cause)
+  })
+  await orca.storage.set(MODELS_DEV_SYNC_KEY, { at, providers: Object.keys(modelsDevCatalog).length }).catch(() => {})
+  // A panel save may have landed while we awaited: resolve the config as it is
+  // now instead of overwriting it with the snapshot above. The sync always
+  // republishes the agent catalogs: those embed the context windows read from
+  // the catalog.
   const latest = normalizeConfig(applyPresetUrls(normalizeConfig(config), modelsDevCatalog))
-  latest.modelWindows = { ...(latest.modelWindows ?? {}), ...updates }
-  config = jsonSafe(normalizeConfig(latest))
+  config = jsonSafe(dropModelsDevWindows(latest))
   await orca.storage.set(CONFIG_KEY, jsonSafe(stripPresetUrls(config))).catch(() => {})
-  return { ok: true, changed: Object.keys(updates).length > 0 || urlsChanged }
+  return { ok: true, changed: true }
 }
 
 // Refresh in the background: startup and Fetch models must not wait on a
@@ -3232,6 +3343,7 @@ export async function deactivate() {
   }
   modelsDevSync = null
   modelsDevCatalog = {}
+  modelsDevIndexesCache = null
   priceCatalog = createPriceCatalog([])
   await sidecar?.stop?.().catch(() => {})
   boundAddress = null
