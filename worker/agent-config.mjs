@@ -898,6 +898,17 @@ function writeClaudeGlobalEnv(path, claudeEnv, modelIds = []) {
     if (modelIds.includes(decoded)) next.model = decoded
     else delete next.model
     appliedModel = next.model === undefined ? null : next.model
+  } else if (
+    typeof existing.model === 'string' &&
+    existing.model &&
+    previous.model === existing.model &&
+    !modelIds.includes(existing.model)
+  ) {
+    // The synthetic id above was converted to this real selector on an
+    // earlier sync; drop it once the router stops listing that model.
+    if (!('model' in prior)) prior.model = 'model' in existing ? existing.model : null
+    delete next.model
+    appliedModel = null
   }
   const applied = { env: { ...claudeEnv }, apiKeyHelper: next.apiKeyHelper }
   if (appliedModel !== undefined) applied.model = appliedModel

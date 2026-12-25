@@ -186,6 +186,25 @@ test('a stale gateway model id is dropped from Claude settings', () => {
   restoreAgentConfigs()
 })
 
+test('a router-converted real Claude selector is dropped when its model disappears', () => {
+  mkdirSync(join(sandbox, '.claude'), { recursive: true })
+  const settingsPath = AGENT_CONFIG_TARGETS.claude.settings
+  writeFileSync(settingsPath, JSON.stringify({ model: syntheticModelId('demo/one') }, null, 2))
+  const sync = (modelIds) => writeAgentConfigs(null, {
+    base: 'http://127.0.0.1:18080',
+    token: 'orca-router',
+    modelIds,
+    agents: ['claude'],
+    claudeEnv: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:18080', ANTHROPIC_AUTH_TOKEN: 'orca-router' }
+  })
+  sync(['demo/one', 'demo/two'])
+  assert.equal(JSON.parse(readFileSync(settingsPath, 'utf8')).model, 'demo/one')
+  sync(['demo/two'])
+  const after = JSON.parse(readFileSync(settingsPath, 'utf8'))
+  assert.equal('model' in after, false, 'the stale real selector is dropped')
+  restoreAgentConfigs()
+})
+
 test('switching Claude off keeps edits made to settings.json after the router wrote it', () => {
   mkdirSync(join(sandbox, '.claude'), { recursive: true })
   const settingsPath = AGENT_CONFIG_TARGETS.claude.settings
