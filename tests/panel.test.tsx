@@ -2178,6 +2178,64 @@ test('a preset suggests up to eight models and counts the rest', async () => {
   }
 })
 
+test('the preset search narrows the preset list before choosing', async () => {
+  const presets = [
+    {
+      id: 'deepseek',
+      name: 'DeepSeek',
+      baseUrl: 'https://api.deepseek.com',
+      capabilities: ['openai_chat_completions'],
+      defaultModels: ['deepseek-chat']
+    },
+    {
+      id: 'groq',
+      name: 'Groq',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      capabilities: ['openai_chat_completions'],
+      defaultModels: []
+    },
+    {
+      id: 'openrouter',
+      name: 'OpenRouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      capabilities: ['openai_chat_completions'],
+      defaultModels: []
+    }
+  ]
+  const added: { presetId?: string; name?: string }[] = []
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': { config },
+      'router.usage': usage,
+      'router.presets': { presets, templates: [] },
+      'router.keyUsage': { providers: [] },
+      'router.provider.addPreset': (input) => {
+        added.push(input)
+        return { provider: 'groq' }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    await app.press({ text: 'Add provider' })
+    await app.settled()
+    await app.type({ label: 'Search presets' }, 'groq', { replace: true })
+    await app.settled()
+    assert.ok(app.find({ text: '1 of 3 presets match.' }), 'the search narrows the preset list')
+    await app.select({ label: 'Preset' }, 'groq')
+    await app.settled()
+    assert.equal(app.valueOf({ label: 'Preset' }), 'groq', 'the filtered preset can be chosen')
+    await app.press({ text: 'Add' })
+    await app.settled()
+    assert.deepEqual(added, [{ presetId: 'groq', name: 'groq' }], 'the chosen preset is added')
+  } finally {
+    await app.unmount()
+  }
+})
+
 test('a custom provider template prefills the Custom provider form and saves as custom', async () => {
   let saved: RouterConfig | null = null
   const usageSaved: { provider?: string; usageFetch?: { connectors: { method?: string }[] } }[] = []

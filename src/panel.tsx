@@ -160,6 +160,7 @@ const webchatReconnectFor = atom('webchatReconnectFor', '')
 const addProviderOpen = atom(false)
 const addMode = atom<'preset' | 'custom' | 'webchat'>('preset')
 const presetId = atom('')
+const presetFilter = atom('')
 const presetName = atom('')
 const presetKeys = atom<KeyDraft[]>([blankKeyDraft()])
 
@@ -176,6 +177,21 @@ const customTemplate = atom('')
 // disables the model-pull buttons while a list is in flight.
 const presetNameEditing = atom(false)
 const fetchingModels = atom(false)
+
+// The preset Select's options: one stable array that only changes when the
+// catalog or the search text does. Rebuilding it on every render (the status
+// poll runs every 5s) makes the open list re-render and jump back to the top.
+const presetOptions = derived(() => {
+  const needle = read(presetFilter).trim()
+  const list = read(presetList)
+  const shown = needle ? list.filter((item) => matchesFilter(`${item.name} ${item.id}`, needle)) : list
+  return shown.map((item) => ({ value: item.id, label: `${item.name} — ${item.id}` }))
+})
+
+function choosePreset(value: string) {
+  set(presetId, value)
+  set(presetFilter, '')
+}
 
 // Model discovery picker. Fetching a provider's models no longer writes the
 // whole endpoint list into the config: the fetched ids are offered with
@@ -494,6 +510,14 @@ async function refreshUsage(targetWindow?: UsageWindow) {
   }
 }
 
+// The 5-second status poll usually reads the same values again; setting an
+// atom with a fresh but equal object still re-renders the whole panel (and an
+// open Select jumps back to the top). Only notify when the JSON differs.
+function setIfChanged<T>(atom: Atom<T>, value: T) {
+  if (JSON.stringify(read(atom)) === JSON.stringify(value)) return
+  set(atom, value)
+}
+
 async function refresh({ clearError = true, presets = false }: { clearError?: boolean; presets?: boolean } = {}) {
   if (clearError) set(error, '')
   try {
@@ -510,28 +534,28 @@ async function refresh({ clearError = true, presets = false }: { clearError?: bo
         ? plugin.request('router.presets', {}).catch(() => ({ presets: [] as ProviderPreset[], templates: [] as CustomProviderTemplate[] }))
         : Promise.resolve(null)
     ])
-    set(running, status.running)
-    set(host, status.host)
-    set(port, status.port)
-    set(portDraft, String(status.port))
-    set(providers, status.providers)
-    set(policies, status.policies)
-    set(aliases, status.aliases)
-    set(clientKeys, status.clientKeys)
-    set(agentList, status.agents ?? [])
-    set(routeFailovers, status.routeFailovers ?? {})
-    set(routeRequests, status.routeRequests ?? {})
-    if (read(logLive)) set(logs, status.logs)
-    set(config, loadedConfig.config)
-    set(usage, metrics)
+    setIfChanged(running, status.running)
+    setIfChanged(host, status.host)
+    setIfChanged(port, status.port)
+    setIfChanged(portDraft, String(status.port))
+    setIfChanged(providers, status.providers)
+    setIfChanged(policies, status.policies)
+    setIfChanged(aliases, status.aliases)
+    setIfChanged(clientKeys, status.clientKeys)
+    setIfChanged(agentList, status.agents ?? [])
+    setIfChanged(routeFailovers, status.routeFailovers ?? {})
+    setIfChanged(routeRequests, status.routeRequests ?? {})
+    if (read(logLive)) setIfChanged(logs, status.logs)
+    setIfChanged(config, loadedConfig.config)
+    setIfChanged(usage, metrics)
     if (presetsResult) {
-      set(presetList, presetsResult.presets)
-      set(templateList, presetsResult.templates ?? [])
+      setIfChanged(presetList, presetsResult.presets)
+      setIfChanged(templateList, presetsResult.templates ?? [])
     }
   } catch (cause) {
     set(error, `Status failed: ${(cause as Error).message}`)
   } finally {
-    set(loaded, true)
+    if (!read(loaded)) set(loaded, true)
     void refreshKeyQuotas()
   }
 }
@@ -694,6 +718,7 @@ async function closeWebchatFlows() {
 function resetAddProviderDraft() {
   set(addMode, 'preset')
   set(presetId, '')
+  set(presetFilter, '')
   set(presetName, '')
   set(presetKeys, [blankKeyDraft()])
   set(presetNameEditing, false)
@@ -5587,13 +5612,28 @@ function AddProviderPage() {
 
           {read(addMode) === 'preset' ? (
             <Stack gap="sm">
+              <Input
+                label="Search presets"
+                labelHidden
+                type="search"
+                placeholder="Search presets by name or id"
+                value={read(presetFilter)}
+                onChange={(value) => set(presetFilter, value)}
+              />
               <Select
                 label="Preset"
                 value={read(presetId)}
                 placeholder="Choose a provider preset"
-                options={read(presetList).map((item) => ({ value: item.id, label: `${item.name} — ${item.id}` }))}
-                onChange={(value) => set(presetId, value)}
+                options={read(presetOptions)}
+                onChange={choosePreset}
               />
+              {read(presetFilter).trim() ? (
+                <Text muted size="xs">
+                  {read(presetOptions).length
+                    ? `${read(presetOptions).length} of ${read(presetList).length} presets match.`
+                    : 'No presets match the search.'}
+                </Text>
+              ) : null}
               <Text muted size="xs">
                 {presetDescription(preset)}
               </Text>
