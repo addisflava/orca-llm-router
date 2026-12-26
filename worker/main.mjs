@@ -600,6 +600,19 @@ const CODEX_CONFIG_BACKUP_KEY = 'router.codexConfigBackup'
 let lastCodexCatalogJson = null
 let activeOrca = null
 let lastCodexBackup = null
+// Codex config paths whose managed block this process published. The automatic
+// restore paths only remove a block this process owns: a foreign process —
+// `orca plugin check`'s mock host with an empty store — must not strip the
+// block the real worker installed, even when ~/.codex/config.toml.orca-backup
+// is on disk. A block left behind by a killed worker is refreshed by the next
+// enabled activation and otherwise left alone instead of stripped blind.
+const publishedCodexPaths = new Set()
+let openCodePublished = false
+// True once this activation loaded a real stored config, or a save wrote one.
+// A host that starts with an empty (or unreadable) store has no plugin install
+// behind it, so it must not publish the default config to the user's real files.
+let storeOwnsConfig = false
+let skippedHostLogged = false
 
 function writeCodexCatalog(config, { agentId }) {
   const { document, model } = buildCodexModelCatalog(config, { agentId, lookup: modelsDevLimitsForProvider })
@@ -1027,8 +1040,15 @@ export async function applyCodexGlobal(orca, options) {
     model: plan.write ? plan.value : '',
     reasoningEffort: seededEffort
   })
-  if (next === current) return path
+  if (next === current) {
+    // An idempotent match still means this process owns the block: the file
+    // holds exactly what we would write, so an automatic restore may remove it.
+    publishedCodexPaths.add(path)
+    return path
+  }
   writeCodexConfigFile(path, next)
+  // Record ownership only once the write succeeded.
+  publishedCodexPaths.add(path)
   if (plan.write && plan.state === 'gone') {
     codexConfigLog(
       'warn',
@@ -1099,12 +1119,14 @@ export async function restoreCodexGlobal(orca) {
     // drop the stale record without rewriting the file, and never create an
     // empty config.toml when the file is missing.
     lastCodexBackup = null
+    publishedCodexPaths.delete(path)
     await storageDelete(orca, CODEX_CONFIG_BACKUP_KEY)
     try { rmSync(codexBackupFile(path), { force: true }) } catch { /* best-effort */ }
     return false
   }
   writeCodexConfigFile(path, result)
   lastCodexBackup = null
+  publishedCodexPaths.delete(path)
   await storageDelete(orca, CODEX_CONFIG_BACKUP_KEY)
   try { rmSync(codexBackupFile(path), { force: true }) } catch { /* best-effort */ }
   codexConfigLog(
@@ -1153,15 +1175,18 @@ export async function applyGlobalAgentConfig(orca, current, { codex = true, open
   return true
 }
 
+// Withdraw only what this process published: a block another worker (or an
+// earlier install) left on disk is not ours to remove. `restoreCodexGlobal` is
+// still the low-level restore for an explicit call.
 export async function restoreGlobalAgentConfig(orca, { codex = true, opencode = true } = {}) {
   const removed = { codex: false, opencode: false }
-  if (codex) {
+  if (codex && publishedCodexPaths.has(codexConfigPath())) {
     removed.codex = await restoreCodexGlobal(orca).catch((error) => {
       reportCodexConfigFailure('remove')(error)
       return false
     })
   }
-  if (opencode) {
+  if (opencode && openCodePublished) {
     removed.opencode = restoreOpenCodeUserConfig()
     if (removed.opencode) reloadOpenCodeConfig()
   }
@@ -1234,6 +1259,16 @@ function enabledAgentIds(current = config) {
 
 async function syncGlobalAgentConfig(orca, current) {
   if (!orca) return false
+  // A host that started without a stored config (orca plugin check's mock
+  // host, or a failed store read) is not this install: it must neither publish
+  // the default config nor restore what another worker wrote.
+  if (!storeOwnsConfig) {
+    if (!skippedHostLogged) {
+      skippedHostLogged = true
+      codexConfigLog('info', 'agent configs: skipped; this host has no stored router config to publish or restore')
+    }
+    return false
+  }
   // `globalPublishFlags` answers what the switches ask for; a block on disk
   // points agents at this worker, so publishing also needs a live gateway.
   // Without this, a stop or a start that failed was undone by the next config
@@ -1243,8 +1278,8 @@ async function syncGlobalAgentConfig(orca, current) {
   const codex = live && wanted.codex
   const opencode = live && wanted.opencode
   const others = live && wanted.others
-  if (!codex) await restoreCodexGlobal(orca).catch(reportCodexConfigFailure('remove'))
-  if (!opencode) restoreOpenCodeUserConfig()
+  if (!codex && publishedCodexPaths.has(codexConfigPath())) await restoreCodexGlobal(orca).catch(reportCodexConfigFailure('remove'))
+  if (!opencode && openCodePublished) restoreOpenCodeUserConfig()
   if (!codex && !opencode && !others) {
     restoreAgentConfigs()
     // Pi and Kilo read a generated launch dir, not the user's global config.
@@ -1464,13 +1499,18 @@ function syncOpenCodeUserConfig(config, { base, token }) {
   const document = mergeOpenCodeConfig(existing, generated, LEGACY_ROUTER_PROVIDERS)
   const serialized = `${JSON.stringify(document, null, 2)}\n`
   opencodeJsoncWarned = false
-  if (serialized === before) return OPENCODE_USER_FILE
+  if (serialized === before) {
+    // The file already holds exactly what we would write; this process owns it.
+    openCodePublished = true
+    return OPENCODE_USER_FILE
+  }
   try {
     mkdirSync(dirname(OPENCODE_USER_FILE), { recursive: true })
     const temporary = `${OPENCODE_USER_FILE}.${process.pid}.tmp`
     writeFileSync(temporary, serialized)
     renameSync(temporary, OPENCODE_USER_FILE)
     reloadOpenCodeConfig()
+    openCodePublished = true
     return OPENCODE_USER_FILE
   } catch {
     return null
@@ -1489,9 +1529,14 @@ export function restoreOpenCodeUserConfig() {
       writeFileSync(temporary, original)
       renameSync(temporary, OPENCODE_USER_FILE)
       rmSync(OPENCODE_USER_BACKUP, { force: true })
+      openCodePublished = false
       return true
     }
-    if (!existsSync(OPENCODE_USER_FILE)) return false
+    if (!existsSync(OPENCODE_USER_FILE)) {
+      // Nothing of ours is left to withdraw: stop treating the file as owned.
+      openCodePublished = false
+      return false
+    }
     let raw
     try { raw = readFileSync(OPENCODE_USER_FILE, 'utf8') } catch { return false }
     let document
@@ -1521,20 +1566,27 @@ export function restoreOpenCodeUserConfig() {
         changed = true
       }
     }
-    if (!changed) return false
+    if (!changed) {
+      openCodePublished = false
+      return false
+    }
     // If the file was created by us and holds nothing else, remove it entirely.
     const unrelated = Object.keys(document).filter((key) => !['$schema', 'disabled_providers', 'provider', 'providers'].includes(key))
     const emptyProvider = (!document.provider || Object.keys(document.provider).length === 0)
       && (!document.providers || Object.keys(document.providers).length === 0)
     if (!unrelated.length && emptyProvider) {
       rmSync(OPENCODE_USER_FILE, { force: true })
+      openCodePublished = false
       return true
     }
     const temporary = `${OPENCODE_USER_FILE}.${process.pid}.tmp`
     writeFileSync(temporary, `${JSON.stringify(document, null, 2)}\n`)
     renameSync(temporary, OPENCODE_USER_FILE)
+    openCodePublished = false
     return true
   } catch {
+    // A failed restore (for example a locked file) keeps ownership so the next
+    // sync retries; the flag is not a claim that the block is gone.
     return false
   }
 }
@@ -1840,7 +1892,7 @@ async function ensureRunning(orca) {
     // The gateway never came up, so the global writes must not be left behind.
     // Taking the restore path directly keeps this from depending on `running`.
     const restored = await restoreGlobalAgentConfig(orca).catch(reportCodexConfigFailure('remove'))
-    restoreAgentConfigs()
+    if (storeOwnsConfig) restoreAgentConfigs()
     codexConfigLog(
       'error',
       `codex config: gateway failed to start, ` +
@@ -1861,7 +1913,7 @@ async function stopSidecar(orca) {
   // Stopping is explicit: nothing may keep pointing at a closed port, so take
   // the restore path directly instead of inferring it from the stopped sidecar.
   await restoreGlobalAgentConfig(orca).catch(reportCodexConfigFailure('remove'))
-  restoreAgentConfigs()
+  if (storeOwnsConfig) restoreAgentConfigs()
   await announce(orca, false, settings.port)
 }
 
@@ -1932,6 +1984,7 @@ async function persistConfig(orca, next, options = {}) {
   logMigrationSummary(previous, config)
   // Preset providers keep no base URL in the config file.
   await orca.storage.set(CONFIG_KEY, jsonSafe(stripPresetUrls(config)))
+  storeOwnsConfig = true
   await refreshSecrets(orca)
   // Keep the global Codex/OpenCode configs in sync with provider, key, and
   // Agents tab changes. Otherwise this clears any stale global block left by
@@ -2006,12 +2059,22 @@ export default async function activate(orca) {
   // A sync left over from a previous activation must not answer this one.
   modelsDevSync = null
   const stored = await storageGet(orca, CONFIG_KEY)
+  // Decide before activation writes the default back: a host that looked empty
+  // or unreadable is not an installed plugin and must leave the user's real
+  // agent configs alone.
+  const hasStoredConfig = stored.ok && Boolean(stored.value && (stored.value.providers || stored.value.upstreams))
+  storeOwnsConfig = hasStoredConfig
+  skippedHostLogged = false
+  // Ownership starts with this activation: a block an earlier activation (or
+  // another process) published is not ours to withdraw.
+  publishedCodexPaths.clear()
+  openCodePublished = false
   const storedRuntime = await storageGet(orca, RUNTIME_KEY)
   modelsDevCatalog = await readModelsDevCatalog(orca)
   priceCatalog = createPriceCatalog(priceEntriesFromModelsDev(modelsDevCatalog))
   // Never replace what the store holds just because a read failed: a transient
   // error at activation used to overwrite an imported config with the default.
-  if (stored.ok && stored.value && (stored.value.providers || stored.value.upstreams)) {
+  if (hasStoredConfig) {
     config = jsonSafe(applyPresetUrls(normalizeConfig(stored.value), modelsDevCatalog))
   } else {
     config = jsonSafe(applyPresetUrls(normalizeConfig(structuredClone(DEFAULT_CONFIG)), modelsDevCatalog))
@@ -3368,7 +3431,7 @@ async function testProviders(only) {
 
 export async function deactivate() {
   await restoreGlobalAgentConfig(activeOrca)
-  restoreAgentConfigs()
+  if (storeOwnsConfig) restoreAgentConfigs()
   // Close any web-chat auth browser and remove its throwaway profiles.
   for (const [, session] of authSessions) {
     try { session?.cdp?.close?.() } catch { /* noop */ }
