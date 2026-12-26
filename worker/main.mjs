@@ -1376,6 +1376,11 @@ let opencodeJsoncWarned = false
 // stale until the next full restart. That is why models used to appear only
 // sporadically.
 function reloadOpenCodeConfig() {
+  // node --test runs with a throwaway HOME. A detached `opencode reload`
+  // spawned there keeps writing into that temp dir (its log, cache, a bun
+  // dylib) after the test removed it — the ENOTEMPTY cleanup race — and would
+  // also talk to the developer's real OpenCode service. Tests never need it.
+  if (process.env.NODE_TEST_CONTEXT) return false
   // Fire-and-forget: OpenCode's background service can take many seconds (or
   // never) to answer `reload`. Waiting for it here used to block plugin
   // activation long enough that Orca declared the worker unready and killed it.
