@@ -178,15 +178,22 @@ const customTemplate = atom('')
 const presetNameEditing = atom(false)
 const fetchingModels = atom(false)
 
-// The preset Select's options: one stable array that only changes when the
-// catalog or the search text does. Rebuilding it on every render (the status
-// poll runs every 5s) makes the open list re-render and jump back to the top.
-const presetOptions = derived(() => {
+// Orca's derived() recomputes on every read, so keep the last options array
+// for the same (search text, catalog) pair: an unrelated re-render (a log
+// line, a usage tick) then hands the Select the same array, and the open list
+// keeps its scroll position.
+let presetOptionsMemo: { needle: string; list: ProviderPreset[]; options: { value: string; label: string }[] } | null = null
+function presetOptionsList() {
   const needle = read(presetFilter).trim()
   const list = read(presetList)
+  if (presetOptionsMemo && presetOptionsMemo.needle === needle && presetOptionsMemo.list === list) {
+    return presetOptionsMemo.options
+  }
   const shown = needle ? list.filter((item) => matchesFilter(`${item.name} ${item.id}`, needle)) : list
-  return shown.map((item) => ({ value: item.id, label: `${item.name} — ${item.id}` }))
-})
+  const options = shown.map((item) => ({ value: item.id, label: `${item.name} — ${item.id}` }))
+  presetOptionsMemo = { needle, list, options }
+  return options
+}
 
 function choosePreset(value: string) {
   set(presetId, value)
@@ -486,7 +493,7 @@ async function refreshKeyQuotas(force = false) {
   lastKeyQuotaRefresh = Date.now()
   try {
     const result = await plugin.request('router.keyUsage', force ? { refresh: true } : {})
-    set(keyQuotaReports, result.providers)
+    setIfChanged(keyQuotaReports, result.providers)
   } catch {
     // Provider usage is optional; keep the last successful snapshot.
   } finally {
@@ -675,11 +682,19 @@ function configSavePayload(next: RouterConfig): RouterConfig {
 }
 
 async function saveConfig(mutator: (next: RouterConfig) => void) {
-  const current = read(config)
-  if (!current) {
+  const snapshot = read(config)
+  if (!snapshot) {
     set(error, 'Config not loaded yet')
     return false
   }
+  // The poll reads the config only once a minute (and not at all while the
+  // panel is hidden); a whole-config save must start from what the worker has
+  // now or it would clobber a change made elsewhere since the panel loaded.
+  let current = snapshot
+  try {
+    const fresh = await plugin.request('router.config.get', {})
+    if (fresh?.config) current = fresh.config
+  } catch { /* keep the snapshot the panel has */ }
   const next = structuredClone(current)
   mutator(next)
   try {
@@ -2666,14 +2681,21 @@ export function setup(ctx: PanelContext): void {
   // The periodic poll must not clear an error the person is still reading:
   // only an explicit refresh or the next user action starts a clean slate.
   let pollTick = 0
+  let pollVisible = false
   const poll = setInterval(() => {
     // A hidden panel (sidebar switched away, window minimised) does not poll;
-    // the next tick after it is back refreshes it.
-    if (!read(ctx.visible)) return
+    // the first tick after it is back reads the config too.
+    if (!read(ctx.visible)) {
+      pollVisible = false
+      return
+    }
     pollTick += 1
+    const becameVisible = !pollVisible
+    pollVisible = true
     // The config only changes on this panel's saves or on the models.dev sync;
-    // the poll reads it once a minute instead of every 5 seconds.
-    void runRefresh(false, { config: pollTick % 12 === 0 })
+    // the poll reads it once a minute instead of every 5 seconds — and right
+    // away when the panel comes back into view.
+    void runRefresh(false, { config: becameVisible || pollTick % 12 === 0 })
   }, 5000)
   ctx.subscriptions.push({ dispose: () => clearInterval(poll) })
   ctx.subscriptions.push({
@@ -5637,13 +5659,13 @@ function AddProviderPage() {
                 label="Preset"
                 value={read(presetId)}
                 placeholder="Choose a provider preset"
-                options={read(presetOptions)}
+                options={presetOptionsList()}
                 onChange={choosePreset}
               />
               {read(presetFilter).trim() ? (
                 <Text muted size="xs">
-                  {read(presetOptions).length
-                    ? `${read(presetOptions).length} of ${read(presetList).length} presets match.`
+                  {presetOptionsList().length
+                    ? `${presetOptionsList().length} of ${read(presetList).length} presets match.`
                     : 'No presets match the search.'}
                 </Text>
               ) : null}

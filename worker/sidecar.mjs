@@ -99,6 +99,9 @@ export const PRESET_OVERRIDES = [
   { id: 'perplexity', baseUrl: 'https://api.perplexity.ai' },
   { id: 'togetherai', baseUrl: 'https://api.together.xyz/v1' },
   { id: 'venice', baseUrl: 'https://api.venice.ai/api/v1' },
+  // `@ai-sdk/gateway` defaults to https://ai-gateway.vercel.sh/v4/ai, but that
+  // is the Anthropic-style path this router cannot speak; the OpenAI-compatible
+  // /v1 endpoint (also what models.dev lists per model) serves chat/completions.
   { id: 'vercel', baseUrl: 'https://ai-gateway.vercel.sh/v1' },
   { id: 'xai', baseUrl: 'https://api.x.ai/v1' },
   { id: 'openrouter', headers: { 'HTTP-Referer': 'https://github.com/addisflava/orca-llm-router', 'X-Title': 'Orca LLM Router' }, usage: { path: '/credits', auth: 'provider-api-key', mapping: { meters: [
@@ -3526,7 +3529,8 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
   const logs = []
   let server = null
   let bound = null
-  const sockets = new Set() // downstream connections, dropped if stop() outlives the grace
+  const serverSockets = new WeakMap() // http.Server -> Set of its downstream sockets
+  let pendingStops = [] // stop() calls still draining their grace
   const keyStates = new Map() // credential secretKey/id -> {requests:[], tokens:[], images:[]}
   // credential id -> { until, reason, code }. The only cross-request state kept
   // about a credential, written when the provider says the credential itself is
@@ -5746,6 +5750,8 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
           })
         })
         server = next
+        const sockets = new Set()
+        serverSockets.set(next, sockets)
         next.on('connection', (socket) => {
           sockets.add(socket)
           socket.once('close', () => sockets.delete(socket))
@@ -5777,23 +5783,36 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
       })
     },
     async stop() {
-      if (!server) return
       const current = server
+      if (!current) {
+        // A stop that is still draining is the answer for a second caller: a
+        // new server may have been started meanwhile, and returning early let
+        // callers believe the old one was already closed.
+        return Promise.all(pendingStops)
+      }
       server = null
       bound = null
-      const closed = new Promise((resolve) => current.close(() => resolve()))
-      current.closeIdleConnections?.()
-      // A streaming response keeps close() waiting for as long as the upstream
-      // takes. Give in-flight requests a short grace, then drop the sockets so
-      // shutdown finishes inside the host's 2s budget.
-      const timer = setTimeout(() => {
-        for (const socket of sockets) socket.destroy()
-        current.closeAllConnections?.()
-      }, SHUTDOWN_GRACE_MS)
-      timer.unref?.()
-      await closed
-      clearTimeout(timer)
-      sockets.clear()
+      const sockets = serverSockets.get(current) ?? new Set()
+      const stopPromise = (async () => {
+        const closed = new Promise((resolve) => current.close(() => resolve()))
+        current.closeIdleConnections?.()
+        // A streaming response keeps close() waiting for as long as the upstream
+        // takes. Give in-flight requests a short grace, then drop this server's
+        // own sockets so shutdown finishes inside the host's 2s budget. A
+        // server started during the grace has its own set and is untouched.
+        const timer = setTimeout(() => {
+          for (const socket of sockets) socket.destroy()
+          current.closeAllConnections?.()
+        }, SHUTDOWN_GRACE_MS)
+        timer.unref?.()
+        await closed
+        clearTimeout(timer)
+        sockets.clear()
+      })()
+      pendingStops.push(stopPromise)
+      const settle = () => { pendingStops = pendingStops.filter((item) => item !== stopPromise) }
+      stopPromise.then(settle, settle)
+      return stopPromise
     },
     status() {
       const config = configRef()

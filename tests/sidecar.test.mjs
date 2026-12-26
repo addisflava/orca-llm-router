@@ -2088,6 +2088,61 @@ test('stop() drops sockets that keep an in-flight request open', async () => {
   await pending
 })
 
+test('a server started while an older stop drains keeps its own sockets', async () => {
+  let calls = 0
+  let firstEntered, thirdEntered
+  const firstStarted = new Promise((resolve) => { firstEntered = resolve })
+  const thirdStarted = new Promise((resolve) => { thirdEntered = resolve })
+  const completion = {
+    id: 'chatcmpl-grace', object: 'chat.completion', created: 0, model: 'deepseek-chat',
+    choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+  }
+  const sidecar = createSidecar({
+    getConfig: () => testConfig(),
+    getSecret: () => null,
+    fetchImpl: async () => {
+      calls += 1
+      if (calls === 1) {
+        firstEntered()
+        return new Promise(() => {})
+      }
+      if (calls === 3) {
+        thirdEntered()
+        return new Promise(() => {})
+      }
+      await new Promise((resolve) => setTimeout(resolve, 800))
+      return new Response(JSON.stringify(completion), { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+    onLog: () => {}
+  })
+  const body = JSON.stringify({ model: 'deepseek/deepseek-chat', messages: [{ role: 'user', content: 'hi' }] })
+  const send = (port) => fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body
+  })
+  const a = await sidecar.start('127.0.0.1', 0)
+  const hanging = send(a.port).then((res) => res.text()).catch(() => '')
+  await firstStarted
+  const stopA = sidecar.stop()
+  const b = await sidecar.start('127.0.0.1', 0)
+  const res = await send(b.port)
+  assert.equal(res.status, 200, 'the new server outlives the old stop grace')
+  await res.text()
+  // Hold a request open on the new server so its own stop has to drain, then
+  // a concurrent second stop must wait for that drain, not return at once.
+  const hanging2 = send(b.port).then((r) => r.text()).catch(() => '')
+  await thirdStarted
+  const at = Date.now()
+  const stop1 = sidecar.stop()
+  const stop2 = sidecar.stop()
+  await stop2
+  assert.ok(Date.now() - at >= 400, `a concurrent stop returned after ${Date.now() - at}ms`)
+  assert.equal(sidecar.status().running, false)
+  await Promise.all([stopA, stop1, hanging, hanging2])
+})
+
 test('provider health normalization clamps its bounds', () => {
   assert.deepEqual(normalizeProviderHealth(), { enabled: false, smoothing: 0.3, staleMs: 300_000 })
   assert.deepEqual(normalizeProviderHealth({ enabled: true, smoothing: 5, staleMs: 1 }), { enabled: true, smoothing: 0.9, staleMs: 30_000 })

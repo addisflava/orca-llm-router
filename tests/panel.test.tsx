@@ -1570,6 +1570,44 @@ test('the provider switch lives in the edit form and saves the provider flag', a
   }
 })
 
+test('a config save rereads the worker config instead of a stale panel snapshot', async () => {
+  let saved: RouterConfig | null = null
+  let workerChanged = false
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({
+        config: workerChanged ? { ...config, defaultModel: 'worker-changed/model' } : config
+      }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] },
+      'router.config.save': (input) => {
+        saved = input.config
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    // Changed elsewhere after the panel loaded and before the 60s config poll.
+    workerChanged = true
+    await app.press({ label: 'Edit provider anthropic' })
+    await app.settled()
+    await app.toggle(app.find({ label: 'Enabled' }))
+    await app.press({ text: 'Save' })
+    await app.settled()
+    assert.equal(
+      saved?.defaultModel,
+      'worker-changed/model',
+      'the save starts from the worker config, not the panel snapshot'
+    )
+    assert.equal(saved?.providers?.[0]?.enabled, false, 'the edit is still applied')
+  } finally {
+    await app.unmount()
+  }
+})
+
 test('a model line saves window and price columns into the model entry', async () => {
   let saved: RouterConfig | null = null
   const host = mockHost({
