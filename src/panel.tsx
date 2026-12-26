@@ -518,7 +518,11 @@ function setIfChanged<T>(atom: Atom<T>, value: T) {
   set(atom, value)
 }
 
-async function refresh({ clearError = true, presets = false }: { clearError?: boolean; presets?: boolean } = {}) {
+async function refresh({
+  clearError = true,
+  presets = false,
+  config: withConfig = true
+}: { clearError?: boolean; presets?: boolean; config?: boolean } = {}) {
   if (clearError) set(error, '')
   try {
     const activeWindow = currentUsageWindow()
@@ -528,7 +532,7 @@ async function refresh({ clearError = true, presets = false }: { clearError?: bo
     const loadPresets = presets || read(presetList).length === 0
     const [status, loadedConfig, metrics, presetsResult] = await Promise.all([
       plugin.request('router.status', {}),
-      plugin.request('router.config.get', {}),
+      withConfig ? plugin.request('router.config.get', {}) : Promise.resolve(null),
       plugin.request('router.usage', { window: activeWindow }).catch(() => null),
       loadPresets
         ? plugin.request('router.presets', {}).catch(() => ({ presets: [] as ProviderPreset[], templates: [] as CustomProviderTemplate[] }))
@@ -546,7 +550,7 @@ async function refresh({ clearError = true, presets = false }: { clearError?: bo
     setIfChanged(routeFailovers, status.routeFailovers ?? {})
     setIfChanged(routeRequests, status.routeRequests ?? {})
     if (read(logLive)) setIfChanged(logs, status.logs)
-    setIfChanged(config, loadedConfig.config)
+    if (loadedConfig) setIfChanged(config, loadedConfig.config)
     setIfChanged(usage, metrics)
     if (presetsResult) {
       setIfChanged(presetList, presetsResult.presets)
@@ -2654,14 +2658,23 @@ export function setup(ctx: PanelContext): void {
   // Poll status occasionally so a worker-side restart while the panel is open
   // doesn't leave the badge stale. Avoid heavy filesystem detection on every poll.
   let refreshInFlight = false
-  const runRefresh = async (clearError = true) => {
+  const runRefresh = async (clearError = true, options: { config?: boolean } = {}) => {
     if (refreshInFlight) return
     refreshInFlight = true
-    try { await refresh({ clearError }) } finally { refreshInFlight = false }
+    try { await refresh({ clearError, ...options }) } finally { refreshInFlight = false }
   }
   // The periodic poll must not clear an error the person is still reading:
   // only an explicit refresh or the next user action starts a clean slate.
-  const poll = setInterval(() => void runRefresh(false), 5000)
+  let pollTick = 0
+  const poll = setInterval(() => {
+    // A hidden panel (sidebar switched away, window minimised) does not poll;
+    // the next tick after it is back refreshes it.
+    if (!read(ctx.visible)) return
+    pollTick += 1
+    // The config only changes on this panel's saves or on the models.dev sync;
+    // the poll reads it once a minute instead of every 5 seconds.
+    void runRefresh(false, { config: pollTick % 12 === 0 })
+  }, 5000)
   ctx.subscriptions.push({ dispose: () => clearInterval(poll) })
   ctx.subscriptions.push({
     dispose: () => {
