@@ -26,12 +26,12 @@ Core goals:
 - `worker/transforms.mjs` — pure prompt compression and failover context relay (`docs/request-optimization.md`).
 - `worker/cache.mjs` — canonical cache keys, cosine similarity, the in-memory response cache.
 - `worker/proxy.mjs` — dependency-free HTTP CONNECT / SOCKS5 tunneling for VPN routes.
-- `worker/diagnostics.mjs` — fetch call/settle/stall tracking, stall probe, active-handle snapshots, throttled 5xx log (`docs/observability.md`).
+- `worker/diagnostics.mjs` — fetch call/settle/stall tracking, stall probe, active-handle snapshots, throttled 5xx log.
 - `worker/request-context.mjs` — AsyncLocalStorage scope per gateway request (id, model, route).
 - `worker/orca-agents.mjs` — Orca agent registry and launch integration.
 - `worker/webchat/` — DeepSeek/Qwen web-chat transports: `auth.mjs` (Chrome via CDP), `deepseek.mjs` / `qwen.mjs` (protocols), `recovery.mjs`, `session.mjs`, `pow.mjs`, `sidecar.mjs` (synthetic OpenAI responses), `errors.mjs`.
 - `tests/` — Node suites: `sidecar.test.mjs` (the main one), `webchat*.test.mjs`, `panel.test.tsx` (`orca/testing`), plus per-module suites.
-- `tools/import-legacy-config.mjs` — standalone CCR/OmniRoute converter (`docs/provenance.md`).
+- `tools/import-legacy-config.mjs` — standalone CCR/OmniRoute converter (both imports are native reimplementations, not runtime dependencies).
 
 ## Commands
 
@@ -66,7 +66,7 @@ orca plugin restart local.llm-router
 - Never write provider secrets to config, logs, tests, fixtures, or screenshots. Config stores secret names; values come from Orca's secret store.
 - The panel may read a secret only for an explicit user action such as copying or editing a key.
 - Keep routing and scheduler logic deterministic and testable without a live HTTP server.
-- Logs must be able to name a failure's layer after the fact; everything goes to `orca plugin logs` (stdout/stderr), not only the panel's in-memory log. Details: `docs/observability.md`.
+- Logs must be able to name a failure's layer after the fact; everything goes to `orca plugin logs` (stdout/stderr), not only the panel's in-memory log, and an upstream-error record is emitted only after its body has been read. Contract tests: `tests/diagnostics.test.mjs`.
 - Preserve existing user config when changing defaults. Normalize missing fields instead of requiring migration.
 - Add tests for behavior changes. Use pure functions or injected `fetch` mocks; tests must not require network access.
 - Keep panel state compatible with Orca components. Do not introduce custom HTML controls when an Orca component exists.
@@ -106,6 +106,4 @@ Read the contract doc before changing the matching code; update it in the same c
 | `worker/sidecar.mjs`, `worker/scheduler.mjs` — routing, keys, failover, usage, migrations | `docs/routing.md` |
 | `worker/transforms.mjs`, `worker/cache.mjs` — compression, relay, cache | `docs/request-optimization.md` |
 | `src/panel.tsx` — panel behavior | `docs/panel.md` |
-| `worker/diagnostics.mjs`, `worker/request-context.mjs` — logs | `docs/observability.md` |
-| CCR / OmniRoute import and migration | `docs/provenance.md` |
 | releases, tags, Orca community directory review | `docs/orca-directory-notes.md` |
