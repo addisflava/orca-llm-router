@@ -1570,6 +1570,59 @@ test('the provider switch lives in the edit form and saves the provider flag', a
   }
 })
 
+test('a model line saves window and price columns into the model entry', async () => {
+  let saved: RouterConfig | null = null
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config: saved ?? config }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] },
+      'router.config.save': (input) => {
+        saved = input.config
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    await app.press({ label: 'Edit provider anthropic' })
+    await app.settled()
+    await app.type(
+      { label: 'Model IDs' },
+      'existing-model | 128000 | 16384 | 1 | 2 | 0.5 | 0.5\nglm-5.4',
+      { replace: true }
+    )
+    await app.press({ text: 'Save' })
+    await app.settled()
+    assert.deepEqual(saved?.providers?.[0]?.models, [
+      {
+        id: 'existing-model',
+        contextWindow: 128000,
+        maxOutput: 16384,
+        cost: { input: 1, output: 2, cache_read: 0.5, cache_write: 0.5 }
+      },
+      { id: 'glm-5.4' }
+    ])
+
+    // The editor renders the stored prices back into the line, and clearing
+    // the columns clears the cost.
+    await app.press({ label: 'Edit provider anthropic' })
+    await app.settled()
+    assert.equal(
+      app.valueOf({ label: 'Model IDs' }),
+      'existing-model | 128000 | 16384 | 1 | 2 | 0.5 | 0.5\nglm-5.4'
+    )
+    await app.type({ label: 'Model IDs' }, 'existing-model\nglm-5.4', { replace: true })
+    await app.press({ text: 'Save' })
+    await app.settled()
+    assert.deepEqual(saved?.providers?.[0]?.models, [{ id: 'existing-model' }, { id: 'glm-5.4' }])
+  } finally {
+    await app.unmount()
+  }
+})
+
 test('route cards use compact strategy badges', async () => {
   const host = mockHost({
     requests: {

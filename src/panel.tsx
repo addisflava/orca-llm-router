@@ -801,10 +801,11 @@ async function addCustomProvider() {
     return
   }
   const protocols = [...new Set(endpoints.flatMap((endpoint) => endpoint.protocols))]
-  const models = parseModelLines(read(customModels)).map(({ id, contextWindow, maxOutput }) => ({
+  const models = parseModelLines(read(customModels)).map(({ id, contextWindow, maxOutput, cost }) => ({
     id,
     ...(contextWindow ? { contextWindow } : {}),
-    ...(maxOutput ? { maxOutput } : {})
+    ...(maxOutput ? { maxOutput } : {}),
+    ...(cost ? { cost } : {})
   }))
   set(error, '')
   flash('')
@@ -1275,27 +1276,47 @@ async function fetchRouteModels() {
   }
 }
 
-type ParsedModelLine = { id: string; contextWindow?: number; maxOutput?: number }
+type ModelCost = { input?: number; output?: number; cache_read?: number; cache_write?: number; reasoning?: number }
+type ParsedModelLine = { id: string; contextWindow?: number; maxOutput?: number; cost?: ModelCost }
 
-// A model line is `id`, or `id | contextWindow | maxOutput` for providers whose
-// /v1/models response does not expose limits. The extra columns are optional
-// and stored on the model entry, which takes precedence over discovery data.
+const MODEL_COST_COLUMNS = ['input', 'output', 'cache_read', 'cache_write'] as const
+
+// Columns 4-7 of a model line: the models.dev `cost` shape, USD per 1M tokens.
+function parseModelCost(parts: string[]): ModelCost | undefined {
+  const cost: ModelCost = {}
+  MODEL_COST_COLUMNS.forEach((field, index) => {
+    const text = (parts[index] ?? '').trim()
+    if (!text) return
+    const value = Number(text)
+    if (!Number.isFinite(value) || value < 0) return
+    cost[field] = value
+  })
+  return Object.keys(cost).length ? cost : undefined
+}
+
+// A model line is `id`, or `id | contextWindow | maxOutput | input | output |
+// cacheRead | cacheWrite` for providers whose /v1/models response does not
+// expose limits and whose price models.dev does not carry. The extra columns
+// are optional and stored on the model entry, which takes precedence over
+// discovery data and the catalog.
 function parseModelLines(text: string): ParsedModelLine[] {
   const entries: ParsedModelLine[] = []
   const seen = new Set<string>()
   for (const raw of text.split(/[\n,]/)) {
     const line = raw.trim()
     if (!line) continue
-    const [idPart, contextPart, outputPart] = line.split('|').map((part) => part.trim())
+    const [idPart, contextPart, outputPart, ...costParts] = line.split('|').map((part) => part.trim())
     const id = idPart ?? ''
     if (!id || seen.has(id)) continue
     seen.add(id)
     const contextWindow = Number.parseInt(contextPart ?? '', 10)
     const maxOutput = Number.parseInt(outputPart ?? '', 10)
+    const cost = parseModelCost(costParts)
     entries.push({
       id,
       ...(Number.isFinite(contextWindow) && contextWindow > 0 ? { contextWindow } : {}),
-      ...(Number.isFinite(maxOutput) && maxOutput > 0 ? { maxOutput } : {})
+      ...(Number.isFinite(maxOutput) && maxOutput > 0 ? { maxOutput } : {}),
+      ...(cost ? { cost } : {})
     })
   }
   return entries
@@ -1305,13 +1326,32 @@ function modelTextIds(text: string) {
   return parseModelLines(text).map((entry) => entry.id)
 }
 
-function formatModelLines(models: { id: string; contextWindow?: number; maxOutput?: number }[] | undefined) {
+function formatModelLines(
+  models: { id: string; contextWindow?: number; maxOutput?: number; cost?: ModelCost }[] | undefined
+) {
   return (models ?? [])
     .map((model) => {
-      if (!model.contextWindow && !model.maxOutput) return model.id
-      return [model.id, model.contextWindow ?? '', model.maxOutput ?? ''].join(' | ').trim()
+      const rates = model.cost ?? {}
+      const cells: (string | number)[] = [
+        model.id,
+        model.contextWindow ?? '',
+        model.maxOutput ?? '',
+        rates.input ?? '',
+        rates.output ?? '',
+        rates.cache_read ?? '',
+        rates.cache_write ?? ''
+      ]
+      while (cells.length > 1 && cells[cells.length - 1] === '') cells.pop()
+      return cells.join(' | ')
     })
     .join('\n')
+}
+
+// The four columns are the UI's view of a model's cost; a `reasoning` rate a
+// hand-edited config carries has no column and is kept as-is.
+function mergeModelCost(cost: ModelCost | undefined, previous: ModelCost | undefined): ModelCost | undefined {
+  if (!cost) return previous?.reasoning !== undefined ? { reasoning: previous.reasoning } : undefined
+  return previous?.reasoning !== undefined ? { ...cost, reasoning: previous.reasoning } : cost
 }
 
 // Fill the custom provider's model textarea from its endpoint. The form is not
@@ -1695,15 +1735,20 @@ async function saveProviderEdit(name: string) {
     return
   }
   // Keep description/pricing on models that survive the edit. The optional
-  // `| context | output` columns override what discovery cached, and omitting
+  // `| context | output | input | output | cacheRead | cacheWrite` columns
+  // override what discovery cached and what the catalog prices, and omitting
   // them clears a previous override.
   const known = new Map((cfg?.models ?? []).map((model) => [model.id, model]))
-  const models = parseModelLines(read(providerEditModels)).map(({ id, contextWindow, maxOutput }) => {
-    const entry = { ...(known.get(id) ?? { id }), id }
+  const models = parseModelLines(read(providerEditModels)).map(({ id, contextWindow, maxOutput, cost }) => {
+    const knownModel = known.get(id)
+    const entry = { ...(knownModel ?? { id }), id }
     if (contextWindow) entry.contextWindow = contextWindow
     else delete entry.contextWindow
     if (maxOutput) entry.maxOutput = maxOutput
     else delete entry.maxOutput
+    const mergedCost = mergeModelCost(cost, knownModel?.cost)
+    if (mergedCost) entry.cost = mergedCost
+    else delete entry.cost
     return entry
   })
   const displayName = read(providerEditDisplayName).trim()
@@ -4181,15 +4226,18 @@ function ProviderEditPage({ name }: { name: string }) {
                   </Row>
                 )}
               </FormGroup>
-              <FormGroup title="Models" description="Model IDs, optionally `id | contextWindow | maxOutput`.">
+              <FormGroup title="Models" description="Model IDs, optionally `id | contextWindow | maxOutput | input | output | cacheRead | cacheWrite`.">
                 <Textarea
                 label="Model IDs"
                 labelHidden
-                placeholder={'gpt-4o | 128000 | 16384\nclaude-sonnet-4-20250514'}
+                placeholder={'gpt-4o | 128000 | 16384\ndeepseek-v4.1-flash-1214 | 1000000 | 384000 | 1 | 2 | 0.5 | 0.5'}
                 rows={4}
                 value={read(providerEditModels)}
                 onChange={(value) => set(providerEditModels, value)}
               />
+                <Text muted size="xs">
+                  Prices are USD per 1M tokens; leave a field empty to skip it.
+                </Text>
                 <Row gap="xs" wrap align="center">
                   <Button
                     size="xs"
@@ -5662,15 +5710,18 @@ function AddProviderPage() {
                   </Button>
                 </Row>
               </FormGroup>
-              <FormGroup title="Models" description="Model IDs, optionally `id | contextWindow | maxOutput`.">
+              <FormGroup title="Models" description="Model IDs, optionally `id | contextWindow | maxOutput | input | output | cacheRead | cacheWrite`.">
                 <Textarea
                   label="Model IDs"
                   labelHidden
-                  placeholder={'gpt-4o | 128000 | 16384\nclaude-sonnet-4-20250514'}
+                  placeholder={'gpt-4o | 128000 | 16384\ndeepseek-v4.1-flash-1214 | 1000000 | 384000 | 1 | 2 | 0.5 | 0.5'}
                   rows={4}
                   value={read(customModels)}
                   onChange={(value) => set(customModels, value)}
                 />
+                <Text muted size="xs">
+                  Prices are USD per 1M tokens; leave a field empty to skip it.
+                </Text>
                 <Row gap="xs" wrap align="center">
                   <Button
                     size="xs"
