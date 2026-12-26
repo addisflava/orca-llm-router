@@ -161,6 +161,7 @@ const addProviderOpen = atom(false)
 const addMode = atom<'preset' | 'custom' | 'webchat'>('preset')
 const presetId = atom('')
 const presetFilter = atom('')
+const presetOpen = atom(false)
 const presetName = atom('')
 const presetKeys = atom<KeyDraft[]>([blankKeyDraft()])
 
@@ -178,26 +179,16 @@ const customTemplate = atom('')
 const presetNameEditing = atom(false)
 const fetchingModels = atom(false)
 
-// Orca's derived() recomputes on every read, so keep the last options array
-// for the same (search text, catalog) pair: an unrelated re-render (a log
-// line, a usage tick) then hands the Select the same array, and the open list
-// keeps its scroll position.
-let presetOptionsMemo: { needle: string; list: ProviderPreset[]; options: { value: string; label: string }[] } | null = null
-function presetOptionsList() {
-  const needle = read(presetFilter).trim()
-  const list = read(presetList)
-  if (presetOptionsMemo && presetOptionsMemo.needle === needle && presetOptionsMemo.list === list) {
-    return presetOptionsMemo.options
-  }
-  const shown = needle ? list.filter((item) => matchesFilter(`${item.name} ${item.id}`, needle)) : list
-  const options = shown.map((item) => ({ value: item.id, label: `${item.name} — ${item.id}` }))
-  presetOptionsMemo = { needle, list, options }
-  return options
+function presetLabel(item: ProviderPreset) {
+  return `${item.name} — ${item.id}`
 }
 
-function choosePreset(value: string) {
-  set(presetId, value)
-  set(presetFilter, '')
+// The preset picker is one search field: choosing a preset puts its label in
+// the field, and editing the text starts a new search (see AddProviderPage).
+function choosePreset(item: ProviderPreset) {
+  set(presetId, item.id)
+  set(presetFilter, presetLabel(item))
+  set(presetOpen, false)
 }
 
 // Model discovery picker. Fetching a provider's models no longer writes the
@@ -738,6 +729,7 @@ function resetAddProviderDraft() {
   set(addMode, 'preset')
   set(presetId, '')
   set(presetFilter, '')
+  set(presetOpen, false)
   set(presetName, '')
   set(presetKeys, [blankKeyDraft()])
   set(presetNameEditing, false)
@@ -5584,6 +5576,15 @@ function Usage() {
 function AddProviderPage() {
   const mode = read(addMode)
   const preset = findPreset(read(presetId))
+  const presetText = read(presetFilter).trim()
+  const presetChosenLabel = preset ? presetLabel(preset) : ''
+  // The field shows the chosen label after a pick; that text is not a filter.
+  const presetNeedle = presetText === presetChosenLabel ? '' : presetText
+  const presetListOpen = read(presetOpen)
+  const presetShowList = presetListOpen || presetNeedle !== ''
+  const presetMatches = presetShowList
+    ? read(presetList).filter((item) => !presetNeedle || matchesFilter(`${item.name} ${item.id}`, presetNeedle))
+    : []
   return (
     <FullPage
       title="Add provider"
@@ -5647,27 +5648,60 @@ function AddProviderPage() {
 
           {read(addMode) === 'preset' ? (
             <Stack gap="sm">
-              <Input
-                label="Search presets"
-                labelHidden
-                type="search"
-                placeholder="Search presets by name or id"
-                value={read(presetFilter)}
-                onChange={(value) => set(presetFilter, value)}
-              />
-              <Select
-                label="Preset"
-                value={read(presetId)}
-                placeholder="Choose a provider preset"
-                options={presetOptionsList()}
-                onChange={choosePreset}
-              />
-              {read(presetFilter).trim() ? (
-                <Text muted size="xs">
-                  {presetOptionsList().length
-                    ? `${presetOptionsList().length} of ${read(presetList).length} presets match.`
-                    : 'No presets match the search.'}
-                </Text>
+              <Row gap="xs" align="center">
+                <Box grow>
+                  <Input
+                    label="Preset"
+                    labelHidden
+                    type="search"
+                    placeholder="Search a provider preset by name or id"
+                    value={read(presetFilter)}
+                    onChange={(value) => {
+                      set(presetFilter, value)
+                      if (value !== presetChosenLabel) set(presetId, '')
+                      set(presetOpen, true)
+                    }}
+                    onSubmit={() => {
+                      if (presetMatches.length) choosePreset(presetMatches[0])
+                    }}
+                  />
+                </Box>
+                <IconButton
+                  size="xs"
+                  variant="ghost"
+                  icon={presetListOpen ? 'collapse' : 'expand'}
+                  label={presetListOpen ? 'Hide presets' : 'Show presets'}
+                  tooltip={presetListOpen ? 'Hide presets' : 'Show presets'}
+                  onPress={() => set(presetOpen, !presetListOpen)}
+                />
+              </Row>
+              {presetShowList ? (
+                presetMatches.length ? (
+                  <>
+                    <Box maxHeight={280} scroll="y">
+                      <List>
+                        {presetMatches.slice(0, 80).map((item) => (
+                          <ListItem
+                            key={item.id}
+                            title={item.name}
+                            description={item.id}
+                            current={item.id === read(presetId)}
+                            onPress={() => choosePreset(item)}
+                          />
+                        ))}
+                      </List>
+                    </Box>
+                    {presetMatches.length > 80 ? (
+                      <Text muted size="xs">
+                        Showing 80 of {presetMatches.length} matches — keep typing to narrow them.
+                      </Text>
+                    ) : null}
+                  </>
+                ) : (
+                  <Text muted size="xs">
+                    No presets match "{presetNeedle}".
+                  </Text>
+                )
               ) : null}
               <Text muted size="xs">
                 {presetDescription(preset)}
