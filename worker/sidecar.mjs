@@ -67,6 +67,10 @@ const KEY_LIMIT_WINDOWS = [
   ['ipm', 60_000, 'images'], ['iph', 3_600_000, 'images'], ['ipd', 86_400_000, 'images']
 ]
 const DOWNSTREAM_FALLBACK_STATUSES = (s) => s >= 400 && s < 600
+// Orca SIGKILLs a plugin worker that has not exited within 2s of shutdown. On
+// stop(), a streaming response keeps server.close() waiting for as long as the
+// upstream takes, so sockets still open after this grace are destroyed.
+const SHUTDOWN_GRACE_MS = 500
 
 // ---------------------------------------------------------------------------
 // Provider presets. The preset list is the models.dev catalog itself: every
@@ -80,12 +84,23 @@ const DOWNSTREAM_FALLBACK_STATUSES = (s) => s >= 400 && s < 600
 export const PRESET_OVERRIDES = [
   { id: 'deepseek-web', name: 'DeepSeek Web', transport: 'deepseek-web', capabilities: ['openai_chat_completions'] },
   { id: 'qwen-web', name: 'Qwen Web', transport: 'qwen-web', capabilities: ['openai_chat_completions'] },
-  // models.dev carries no `api` for these four; the fallback URL still works
-  // before the catalog has been fetched (or without one). Like a models.dev
-  // `api`, each is an SDK base that includes the version.
+  // models.dev carries no `api` for providers whose base URL lives only in
+  // their AI SDK package (OpenCode reads it from `@ai-sdk/*`); this router is
+  // a plain HTTP client, so the SDK's default URL is spelled out here. Like a
+  // models.dev `api`, each is an SDK base that includes the version, and a
+  // catalog `api` wins once models.dev adds one (resolvePresetBaseUrl).
   { id: 'openai', baseUrl: 'https://api.openai.com/v1' },
   { id: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' },
   { id: 'google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' },
+  { id: 'aihubmix', baseUrl: 'https://aihubmix.com/v1' },
+  { id: 'cerebras', baseUrl: 'https://api.cerebras.ai/v1' },
+  { id: 'deepinfra', baseUrl: 'https://api.deepinfra.com/v1/openai' },
+  { id: 'groq', baseUrl: 'https://api.groq.com/openai/v1' },
+  { id: 'perplexity', baseUrl: 'https://api.perplexity.ai' },
+  { id: 'togetherai', baseUrl: 'https://api.together.xyz/v1' },
+  { id: 'venice', baseUrl: 'https://api.venice.ai/api/v1' },
+  { id: 'vercel', baseUrl: 'https://ai-gateway.vercel.sh/v1' },
+  { id: 'xai', baseUrl: 'https://api.x.ai/v1' },
   { id: 'openrouter', headers: { 'HTTP-Referer': 'https://github.com/addisflava/orca-llm-router', 'X-Title': 'Orca LLM Router' }, usage: { path: '/credits', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', limit: '$.data.total_credits', used: '$.data.total_usage', unit: 'USD' }
   ] } } },
@@ -331,8 +346,10 @@ function usableBaseUrl(value) {
 }
 
 // The panel offers only presets that resolve to a usable endpoint. models.dev
-// omits `api` for some providers (groq, xai, ...) and uses placeholders for
-// others; adding one of those would create a provider with no URL to call.
+// omits `api` for some providers (azure, bedrock, ...) and uses placeholders
+// for others; adding one of those would create a provider with no URL to call.
+// The SDK-only providers whose default URL is known carry a fallback in
+// PRESET_OVERRIDES, so they still resolve.
 export function presetRoutable(preset, catalog) {
   const endpoints = resolvePresetEndpoints(preset, catalog)
   return endpoints.length > 0 && endpoints.every((endpoint) => usableBaseUrl(endpoint.baseUrl))
@@ -3509,6 +3526,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
   const logs = []
   let server = null
   let bound = null
+  const sockets = new Set() // downstream connections, dropped if stop() outlives the grace
   const keyStates = new Map() // credential secretKey/id -> {requests:[], tokens:[], images:[]}
   // credential id -> { until, reason, code }. The only cross-request state kept
   // about a credential, written when the provider says the credential itself is
@@ -4323,12 +4341,15 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     return acc
   }
 
-  // Explicit provider pricing wins. Otherwise only preset providers are priced
-  // from the runtime models.dev catalog (a preset id is a models.dev provider
-  // id); custom providers keep their own pricing or stay unpriced. Return the
-  // source so logs can show which requests were actually priced.
-  const computeCost = (pricing, tokens, provider, model) => quoteCost({
+  // Explicit provider pricing wins. Otherwise a model entry's own `cost` (the
+  // models.dev / OpenCode shape: input, output, cache_read?, cache_write?)
+  // applies, then the runtime models.dev catalog for preset providers (a
+  // preset id is a models.dev provider id); custom providers keep their own
+  // pricing or stay unpriced. Return the source so logs can show which
+  // requests were actually priced.
+  const computeCost = (pricing, cost, tokens, provider, model) => quoteCost({
     pricing,
+    cost,
     provider: provider?.preset ?? null,
     model,
     tokens
@@ -5400,6 +5421,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
   async function streamResponse(upstreamRes, responseProtocol, clientProtocol, res, model, bufferForStream, provider, key, entry, { config, routingHeaders, chatRequest = true, wantsStream = false } = {}) {
     const isStream = (upstreamRes.headers.get('content-type') ?? '').includes('text/event-stream')
     const pricing = provider?.pricing?.[model] ?? provider?.pricing?.default
+    const modelCost = (provider?.models ?? []).find((item) => item.id === model)?.cost
     const tokensFor = (payload) => {
       const primary = extractUsage(payload, clientProtocol)
       if (primary.input || primary.output) return primary
@@ -5474,7 +5496,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
       try { parsed = JSON.parse(raw) } catch { parsed = null }
       const translated = parsed ? translateResponse(parsed, responseProtocol, clientProtocol, model) : null
       const tokens = parsed ? tokensFor(translated ?? parsed) : null
-      applyUsage(entry, tokens, computeCost(pricing, tokens, provider, model))
+      applyUsage(entry, tokens, computeCost(pricing, modelCost, tokens, provider, model))
       recordKeyUsage(key, tokens ? tokens.input + tokens.output : null, 0)
       if (clientProtocol === 'anthropic' && responseProtocol !== 'anthropic') {
         res.writeHead(upstreamRes.status, withUpstreamStatusHeaders({ 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' }))
@@ -5580,7 +5602,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
       if (failure) entry.error = failure
       if (upstreamRes.status < 400) {
         const tokens = translator.usage
-        if (tokens) applyUsage(entry, tokens, computeCost(pricing, tokens, provider, model))
+        if (tokens) applyUsage(entry, tokens, computeCost(pricing, modelCost, tokens, provider, model))
         recordKeyUsage(key, tokens ? tokens.input + tokens.output || null : null, 0)
       }
       // A stream that ended in an error event is not a cacheable answer.
@@ -5596,7 +5618,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
         try {
           const parsed = JSON.parse(text)
           const tokens = tokensFor(parsed)
-          applyUsage(entry, tokens, computeCost(pricing, tokens, provider, model))
+          applyUsage(entry, tokens, computeCost(pricing, modelCost, tokens, provider, model))
           recordKeyUsage(key, tokens ? tokens.input + tokens.output : null, 0)
         } catch { /* noop */ }
       }
@@ -5609,7 +5631,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
         try {
           const parsed = JSON.parse(raw)
           const tokens = tokensFor(parsed)
-          applyUsage(entry, tokens, computeCost(pricing, tokens, provider, model))
+          applyUsage(entry, tokens, computeCost(pricing, modelCost, tokens, provider, model))
           recordKeyUsage(key, tokens ? tokens.input + tokens.output : null, 0)
         } catch { /* non-JSON response */ }
       }
@@ -5659,7 +5681,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     res.end()
     if (captured) noteBody(captured)
     if (upstreamRes.status < 400) {
-      if (streamTokens) applyUsage(entry, streamTokens, computeCost(pricing, streamTokens, provider, model))
+      if (streamTokens) applyUsage(entry, streamTokens, computeCost(pricing, modelCost, streamTokens, provider, model))
       // Count the request even when the stream carried no usage block: many
       // OpenAI-compatible providers only send usage when the client opts in.
       recordKeyUsage(key, streamTokens ? streamTokens.input + streamTokens.output || null : null, 0)
@@ -5724,6 +5746,10 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
           })
         })
         server = next
+        next.on('connection', (socket) => {
+          sockets.add(socket)
+          socket.once('close', () => sockets.delete(socket))
+        })
         next.once('error', (error) => {
           // A failed listen must not leave the half-started server in place, or
           // the next start resolves with no address and the gateway never
@@ -5755,7 +5781,19 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
       const current = server
       server = null
       bound = null
-      await new Promise((resolve) => current.close(() => resolve()))
+      const closed = new Promise((resolve) => current.close(() => resolve()))
+      current.closeIdleConnections?.()
+      // A streaming response keeps close() waiting for as long as the upstream
+      // takes. Give in-flight requests a short grace, then drop the sockets so
+      // shutdown finishes inside the host's 2s budget.
+      const timer = setTimeout(() => {
+        for (const socket of sockets) socket.destroy()
+        current.closeAllConnections?.()
+      }, SHUTDOWN_GRACE_MS)
+      timer.unref?.()
+      await closed
+      clearTimeout(timer)
+      sockets.clear()
     },
     status() {
       const config = configRef()

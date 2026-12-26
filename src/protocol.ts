@@ -599,6 +599,8 @@ export interface ProviderConfig {
     id: string
     description?: string
     pricing?: unknown
+    /** Cost rates in the models.dev / OpenCode shape: USD per million tokens. */
+    cost?: { input?: number; output?: number; cache_read?: number; cache_write?: number; reasoning?: number }
     /** Optional override; otherwise discovery metadata is used. */
     contextWindow?: number
     /** Optional max completion tokens override. */

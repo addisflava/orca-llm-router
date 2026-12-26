@@ -207,10 +207,28 @@ function costFromOverride(pricing, tokens) {
 }
 
 /**
- * Quote one request. `pricing` is the provider's own pricing object and wins
- * over the catalog. Returns { usd, source: 'override' | 'catalog' | null }.
+ * Cost rates from a model entry's `cost` field, which uses the models.dev /
+ * OpenCode shape: `{ input, output, cache_read?, cache_write?, reasoning? }` in
+ * USD per million tokens. Missing cache/reasoning rates count as zero (a
+ * request without cache tokens is still priced) and input/output are required.
  */
-export function quoteCost({ pricing, provider, model, tokens = {} }, catalog) {
+export function modelCostEntry(cost) {
+  if (!cost || typeof cost !== 'object') return null
+  if (!isRate(cost.input) || !isRate(cost.output)) return null
+  const entry = { provider: 'custom', input: cost.input, output: cost.output, cacheRead: 0, cacheWrite: 0, reasoning: 0 }
+  for (const [field, key] of [['cacheRead', 'cache_read'], ['cacheWrite', 'cache_write'], ['reasoning', 'reasoning']]) {
+    if (isRate(cost[key])) entry[field] = cost[key]
+  }
+  return entry
+}
+
+/**
+ * Quote one request. `pricing` is the provider's own pricing object and wins
+ * over everything; `cost` is the model entry's models.dev-shaped cost and wins
+ * over the catalog. Returns
+ * { usd, source: 'override' | 'model' | 'catalog' | null }.
+ */
+export function quoteCost({ pricing, cost, provider, model, tokens = {} }, catalog) {
   // An explicit operator override keeps its historical input/output-only
   // behaviour, so we do not change what those users are charged.
   const override = costFromOverride(pricing, tokens)
@@ -221,6 +239,8 @@ export function quoteCost({ pricing, provider, model, tokens = {} }, catalog) {
   const effective = tokens.inputIncludesCache
     ? { ...tokens, input: Math.max(0, num(tokens.input) - num(tokens.cacheRead) - num(tokens.cacheWrite)) }
     : tokens
+  const modelEntry = modelCostEntry(cost)
+  if (modelEntry) return { usd: entryCostUsd(modelEntry, effective), source: 'model' }
   const usd = estimateCostUsd({ provider, model, ...effective }, catalog)
   return usd === null ? { usd: null, source: null } : { usd, source: 'catalog' }
 }

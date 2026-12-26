@@ -1,7 +1,7 @@
 // Pure pricing tests: no network, no secrets, no live gateway.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { compactModelCost, createPriceCatalog, entryCostUsd, estimateCostUsd, normalizeModelId, priceEntriesFromModelsDev, quoteCost, resolvePriceEntry } from '../worker/pricing.mjs'
+import { compactModelCost, createPriceCatalog, entryCostUsd, estimateCostUsd, modelCostEntry, normalizeModelId, priceEntriesFromModelsDev, quoteCost, resolvePriceEntry } from '../worker/pricing.mjs'
 
 const FIXTURE = [
   { id: 'gpt-4o', provider: 'openai', input: 2.5, output: 10, cacheRead: 1.25, cacheWrite: 2.5 },
@@ -119,6 +119,27 @@ test('operator pricing wins and keeps the old input/output-only behaviour', () =
 
   const unpriced = quoteCost({ provider: 'openai', model: 'nope', tokens: { input: 1000 } }, catalog)
   assert.deepEqual(unpriced, { usd: null, source: null })
+})
+
+test('a model entry cost prices like the catalog, and provider.pricing still wins', () => {
+  const quote = quoteCost({
+    cost: { input: 1, output: 2, cache_read: 0.5, cache_write: 1 },
+    provider: null, model: 'custom-model',
+    tokens: { input: 1000, output: 100, cacheRead: 500, inputIncludesCache: true }
+  }, null)
+  assert.equal(quote.source, 'model')
+  close(quote.usd, (500 * 1 + 100 * 2 + 500 * 0.5) / 1e6)
+
+  const override = quoteCost({
+    pricing: { inputUsdPerMillionTokens: 5, outputUsdPerMillionTokens: 6 },
+    cost: { input: 1, output: 2 },
+    provider: null, model: 'custom-model', tokens: { input: 1000, output: 100 }
+  }, null)
+  assert.equal(override.source, 'override')
+
+  // input/output are both required; missing cache rates count as zero.
+  assert.deepEqual(quoteCost({ cost: { input: 1 }, provider: null, model: 'x', tokens: { input: 10 } }, null), { usd: null, source: null })
+  assert.deepEqual(modelCostEntry({ input: 1, output: 2 }), { provider: 'custom', input: 1, output: 2, cacheRead: 0, cacheWrite: 0, reasoning: 0 })
 })
 
 test('runtime models.dev costs flatten into price entries with tiers', () => {
