@@ -1376,6 +1376,12 @@ let opencodeJsoncWarned = false
 // stale until the next full restart. That is why models used to appear only
 // sporadically.
 function reloadOpenCodeConfig() {
+  // node --test runs with a throwaway HOME. A detached `opencode reload`
+  // spawned there keeps writing into that temp dir (its log, cache, a bun
+  // dylib) after the test removed it — the ENOTEMPTY cleanup race — and would
+  // also talk to the developer's real OpenCode service. Tests never need it.
+  // `orca plugin test` / `orca plugin check` set ORCA_PLUGIN_TEST_ROOT.
+  if (process.env.NODE_TEST_CONTEXT || process.env.ORCA_PLUGIN_TEST_ROOT) return false
   // Fire-and-forget: OpenCode's background service can take many seconds (or
   // never) to answer `reload`. Waiting for it here used to block plugin
   // activation long enough that Orca declared the worker unready and killed it.
@@ -1623,7 +1629,9 @@ function panelSafe(value) {
 }
 
 export function registerPanel(orca, name, handler) {
-  orca.panels.handle(name, async (...args) => panelSafe(await handler(...args)))
+  // `plugin.request(name)` without data hands the handler null; handlers that
+  // destructure their input need an empty object, not null.
+  orca.panels.handle(name, async (...args) => panelSafe(await handler(...(args.length && args[0] == null ? [{}] : args))))
 }
 
 async function hostCall(orca, method, params) {
@@ -2463,7 +2471,7 @@ export default async function activate(orca) {
     clearSavedLogs()
     return { ok: true }
   })
-  registerPanel(orca, 'router.usage', async ({ window }) => sidecar.usage({ window: window ?? 'today' }))
+  registerPanel(orca, 'router.usage', async ({ window } = {}) => sidecar.usage({ window: window ?? 'today' }))
   registerPanel(orca, 'router.presets', async () => ({
     // Web-chat presets are configured from the dedicated Web Chat tab, not the
     // generic preset picker (they have no base URL and need browser login).
@@ -3429,8 +3437,28 @@ async function testProviders(only) {
   return { results }
 }
 
+// Orca SIGKILLs a plugin worker that has not exited within 2s of shutdown.
+// Every await in deactivate() is best-effort inside a shared budget: a hung
+// socket or a slow storage RPC must not hold the exit past it.
+async function shutdownStep(promise, ms) {
+  let timer
+  try {
+    await Promise.race([
+      Promise.resolve(promise).catch(() => {}),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, ms)
+        timer.unref?.()
+      })
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 export async function deactivate() {
-  await restoreGlobalAgentConfig(activeOrca)
+  const deadline = Date.now() + 1200
+  const step = (promise) => shutdownStep(promise, Math.max(0, deadline - Date.now()))
+  await step(restoreGlobalAgentConfig(activeOrca))
   if (storeOwnsConfig) restoreAgentConfigs()
   // Close any web-chat auth browser and remove its throwaway profiles.
   for (const [, session] of authSessions) {
@@ -3443,13 +3471,13 @@ export async function deactivate() {
   authSessions.clear()
   try { removeProfileSafely(join(tmpdir(), 'orca-router-webchat')) } catch { /* noop */ }
   sidecar?.flushRuntime?.()
-  await runtimeWrite.catch(() => {})
+  await step(runtimeWrite)
   if (logFlushTimer != null) {
     clearTimeout(logFlushTimer)
     logFlushTimer = null
   }
   if (logsDirty) persistSavedLogs()
-  await logWrite.catch(() => {})
+  await step(logWrite)
   if (runtimeFlushTimer != null) {
     clearInterval(runtimeFlushTimer)
     runtimeFlushTimer = null
@@ -3462,7 +3490,7 @@ export async function deactivate() {
   modelsDevCatalog = {}
   modelsDevIndexesCache = null
   priceCatalog = createPriceCatalog([])
-  await sidecar?.stop?.().catch(() => {})
+  await step(sidecar?.stop?.())
   boundAddress = null
   activeOrca = null
 }

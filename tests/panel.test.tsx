@@ -1570,6 +1570,97 @@ test('the provider switch lives in the edit form and saves the provider flag', a
   }
 })
 
+test('a config save rereads the worker config instead of a stale panel snapshot', async () => {
+  let saved: RouterConfig | null = null
+  let workerChanged = false
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({
+        config: workerChanged ? { ...config, defaultModel: 'worker-changed/model' } : config
+      }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] },
+      'router.config.save': (input) => {
+        saved = input.config
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    // Changed elsewhere after the panel loaded and before the 60s config poll.
+    workerChanged = true
+    await app.press({ label: 'Edit provider anthropic' })
+    await app.settled()
+    await app.toggle(app.find({ label: 'Enabled' }))
+    await app.press({ text: 'Save' })
+    await app.settled()
+    assert.equal(
+      saved?.defaultModel,
+      'worker-changed/model',
+      'the save starts from the worker config, not the panel snapshot'
+    )
+    assert.equal(saved?.providers?.[0]?.enabled, false, 'the edit is still applied')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('a model line saves window and price columns into the model entry', async () => {
+  let saved: RouterConfig | null = null
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config: saved ?? config }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] },
+      'router.config.save': (input) => {
+        saved = input.config
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    await app.press({ label: 'Edit provider anthropic' })
+    await app.settled()
+    await app.type(
+      { label: 'Model IDs' },
+      'existing-model | 128000 | 16384 | 1 | 2 | 0.5 | 0.5\nglm-5.4',
+      { replace: true }
+    )
+    await app.press({ text: 'Save' })
+    await app.settled()
+    assert.deepEqual(saved?.providers?.[0]?.models, [
+      {
+        id: 'existing-model',
+        contextWindow: 128000,
+        maxOutput: 16384,
+        cost: { input: 1, output: 2, cache_read: 0.5, cache_write: 0.5 }
+      },
+      { id: 'glm-5.4' }
+    ])
+
+    // The editor renders the stored prices back into the line, and clearing
+    // the columns clears the cost.
+    await app.press({ label: 'Edit provider anthropic' })
+    await app.settled()
+    assert.equal(
+      app.valueOf({ label: 'Model IDs' }),
+      'existing-model | 128000 | 16384 | 1 | 2 | 0.5 | 0.5\nglm-5.4'
+    )
+    await app.type({ label: 'Model IDs' }, 'existing-model\nglm-5.4', { replace: true })
+    await app.press({ text: 'Save' })
+    await app.settled()
+    assert.deepEqual(saved?.providers?.[0]?.models, [{ id: 'existing-model' }, { id: 'glm-5.4' }])
+  } finally {
+    await app.unmount()
+  }
+})
+
 test('route cards use compact strategy badges', async () => {
   const host = mockHost({
     requests: {
@@ -2120,6 +2211,64 @@ test('a preset suggests up to eight models and counts the rest', async () => {
     await app.select({ label: 'Preset' }, 'many')
     await app.settled()
     assert.ok(app.find({ text: 'Suggested models: m1, m2, m3, m4, m5, m6, m7, m8 +2 more' }), 'eight ids and a count')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('the preset search narrows the preset list before choosing', async () => {
+  const presets = [
+    {
+      id: 'deepseek',
+      name: 'DeepSeek',
+      baseUrl: 'https://api.deepseek.com',
+      capabilities: ['openai_chat_completions'],
+      defaultModels: ['deepseek-chat']
+    },
+    {
+      id: 'groq',
+      name: 'Groq',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      capabilities: ['openai_chat_completions'],
+      defaultModels: []
+    },
+    {
+      id: 'openrouter',
+      name: 'OpenRouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      capabilities: ['openai_chat_completions'],
+      defaultModels: []
+    }
+  ]
+  const added: { presetId?: string; name?: string }[] = []
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': { config },
+      'router.usage': usage,
+      'router.presets': { presets, templates: [] },
+      'router.keyUsage': { providers: [] },
+      'router.provider.addPreset': (input) => {
+        added.push(input)
+        return { provider: 'groq' }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    await app.press({ text: 'Add provider' })
+    await app.settled()
+    await app.type({ label: 'Search presets' }, 'groq', { replace: true })
+    await app.settled()
+    assert.ok(app.find({ text: '1 of 3 presets match.' }), 'the search narrows the preset list')
+    await app.select({ label: 'Preset' }, 'groq')
+    await app.settled()
+    assert.equal(app.valueOf({ label: 'Preset' }), 'groq', 'the filtered preset can be chosen')
+    await app.press({ text: 'Add' })
+    await app.settled()
+    assert.deepEqual(added, [{ presetId: 'groq', name: 'groq' }], 'the chosen preset is added')
   } finally {
     await app.unmount()
   }

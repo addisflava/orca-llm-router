@@ -658,7 +658,9 @@ test('the preset list is the models.dev catalog plus the local overrides', () =>
 
 test('a preset with no address is not routable and stays out of the picker', () => {
   const catalog = {
+    cohere: { name: 'Cohere', npm: 'cohere-ai', models: { command: {} } },
     groq: { name: 'Groq', npm: '@ai-sdk/groq', models: { 'llama-3.3-70b': {} } },
+    xai: { name: 'xAI', npm: '@ai-sdk/xai', models: {} },
     deepseek: { name: 'DeepSeek', api: 'https://api.deepseek.com', npm: '@ai-sdk/openai-compatible', models: {} },
     openai: { name: 'OpenAI', npm: '@ai-sdk/openai', models: { 'gpt-5': {} } },
     cloudflare: {
@@ -666,13 +668,20 @@ test('a preset with no address is not routable and stays out of the picker', () 
       npm: '@ai-sdk/openai-compatible', models: {}
     }
   }
-  // models.dev carries no `api` for groq and there is no local fallback.
-  assert.equal(presetRoutable(presetFor('groq', catalog), catalog), false)
+  // models.dev carries no `api` for cohere and there is no local fallback.
+  assert.equal(presetRoutable(presetFor('cohere', catalog), catalog), false)
+  // An SDK-only provider whose default URL PRESET_OVERRIDES spells out resolves.
+  assert.equal(presetRoutable(presetFor('groq', catalog), catalog), true)
+  assert.equal(presetRoutable(presetFor('xai', catalog), catalog), true)
+  assert.equal(resolvePresetBaseUrl(presetFor('groq', catalog), catalog), 'https://api.groq.com/openai/v1')
   // A `${VAR}` placeholder from the catalog is not a usable base URL either.
   assert.equal(presetRoutable(presetFor('cloudflare', catalog), catalog), false)
   // A catalog `api` resolves; so does the local fallback when the catalog lacks one.
   assert.equal(presetRoutable(presetFor('deepseek', catalog), catalog), true)
   assert.equal(presetRoutable(presetFor('openai', catalog), catalog), true)
+  // The catalog still wins over the fallback URL when it carries one.
+  catalog.groq.api = 'https://groq.example.test/v1'
+  assert.equal(resolvePresetBaseUrl(presetFor('groq', catalog), catalog), 'https://groq.example.test/v1')
   // Without a catalog no preset has protocols, so none is offered.
   assert.equal(presetRoutable(presetFor('openai', {}), {}), false)
 })
@@ -2053,6 +2062,87 @@ test('a start rejected synchronously does not wedge the next start', async () =>
   }
 })
 
+test('stop() drops sockets that keep an in-flight request open', async () => {
+  let started
+  const requestStarted = new Promise((resolve) => { started = resolve })
+  const sidecar = createSidecar({
+    getConfig: () => testConfig(),
+    getSecret: () => null,
+    fetchImpl: () => {
+      started()
+      return new Promise(() => {}) // an upstream that never answers
+    },
+    onLog: () => {}
+  })
+  const addr = await sidecar.start('127.0.0.1', 0)
+  const pending = fetch(`http://127.0.0.1:${addr.port}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek/deepseek-chat', messages: [{ role: 'user', content: 'hi' }] })
+  }).then((res) => res.text()).catch(() => '')
+  await requestStarted
+  const at = Date.now()
+  await sidecar.stop()
+  assert.ok(Date.now() - at < 1500, `stop() waited ${Date.now() - at}ms for an in-flight request`)
+  assert.equal(sidecar.status().running, false)
+  await pending
+})
+
+test('a server started while an older stop drains keeps its own sockets', async () => {
+  let calls = 0
+  let firstEntered, thirdEntered
+  const firstStarted = new Promise((resolve) => { firstEntered = resolve })
+  const thirdStarted = new Promise((resolve) => { thirdEntered = resolve })
+  const completion = {
+    id: 'chatcmpl-grace', object: 'chat.completion', created: 0, model: 'deepseek-chat',
+    choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+  }
+  const sidecar = createSidecar({
+    getConfig: () => testConfig(),
+    getSecret: () => null,
+    fetchImpl: async () => {
+      calls += 1
+      if (calls === 1) {
+        firstEntered()
+        return new Promise(() => {})
+      }
+      if (calls === 3) {
+        thirdEntered()
+        return new Promise(() => {})
+      }
+      await new Promise((resolve) => setTimeout(resolve, 800))
+      return new Response(JSON.stringify(completion), { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+    onLog: () => {}
+  })
+  const body = JSON.stringify({ model: 'deepseek/deepseek-chat', messages: [{ role: 'user', content: 'hi' }] })
+  const send = (port) => fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body
+  })
+  const a = await sidecar.start('127.0.0.1', 0)
+  const hanging = send(a.port).then((res) => res.text()).catch(() => '')
+  await firstStarted
+  const stopA = sidecar.stop()
+  const b = await sidecar.start('127.0.0.1', 0)
+  const res = await send(b.port)
+  assert.equal(res.status, 200, 'the new server outlives the old stop grace')
+  await res.text()
+  // Hold a request open on the new server so its own stop has to drain, then
+  // a concurrent second stop must wait for that drain, not return at once.
+  const hanging2 = send(b.port).then((r) => r.text()).catch(() => '')
+  await thirdStarted
+  const at = Date.now()
+  const stop1 = sidecar.stop()
+  const stop2 = sidecar.stop()
+  await stop2
+  assert.ok(Date.now() - at >= 400, `a concurrent stop returned after ${Date.now() - at}ms`)
+  assert.equal(sidecar.status().running, false)
+  await Promise.all([stopA, stop1, hanging, hanging2])
+})
+
 test('provider health normalization clamps its bounds', () => {
   assert.deepEqual(normalizeProviderHealth(), { enabled: false, smoothing: 0.3, staleMs: 300_000 })
   assert.deepEqual(normalizeProviderHealth({ enabled: true, smoothing: 5, staleMs: 1 }), { enabled: true, smoothing: 0.9, staleMs: 30_000 })
@@ -2548,6 +2638,48 @@ test('prices preset providers by preset id and never prices custom providers fro
     assert.equal(sidecar.logs[0].priceSource, null)
     assert.equal(sidecar.logs[0].cost, null)
     assert.equal(sidecar.usage().unpricedRequests, 1)
+  })
+})
+
+test('a model entry cost prices a custom provider model and provider.pricing still wins', async () => {
+  const completion = {
+    id: 'chatcmpl-model-cost', object: 'chat.completion', created: 0, model: 'model-cost',
+    choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 }
+  }
+  const reply = () => new Response(JSON.stringify(completion), { status: 200, headers: { 'content-type': 'application/json' } })
+  const send = (base, model) => fetch(`${base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }] })
+  })
+
+  // The model's own cost uses the models.dev / OpenCode shape.
+  const provider = {
+    name: 'local-vendor',
+    baseUrl: 'https://example.test/v1',
+    protocols: ['openai'],
+    keys: [],
+    models: [{ id: 'model-cost', cost: { input: 1, output: 2, cache_read: 0.5 } }]
+  }
+  await withSidecar(testConfig({ providers: [provider] }), reply, async (base, sidecar) => {
+    const res = await send(base, 'local-vendor/model-cost')
+    assert.equal(res.status, 200)
+    assert.equal(sidecar.logs[0].priceSource, 'model')
+    assert.ok(Math.abs(sidecar.logs[0].cost - (1000 * 1 + 100 * 2) / 1e6) < 1e-12)
+    assert.equal(sidecar.usage().unpricedRequests, 0)
+  })
+
+  // An explicit provider.pricing entry still beats the model cost.
+  const override = {
+    ...provider,
+    pricing: { 'model-cost': { inputUsdPerMillionTokens: 5, outputUsdPerMillionTokens: 6 } }
+  }
+  await withSidecar(testConfig({ providers: [override] }), reply, async (base, sidecar) => {
+    const res = await send(base, 'local-vendor/model-cost')
+    assert.equal(res.status, 200)
+    assert.equal(sidecar.logs[0].priceSource, 'override')
+    assert.ok(Math.abs(sidecar.logs[0].cost - (1000 * 5 + 100 * 6) / 1e6) < 1e-12)
   })
 })
 
@@ -5290,6 +5422,17 @@ test('registerPanel strips undefined-valued keys from every handler result', asy
   assert.doesNotThrow(() => JSON.parse(JSON.stringify(result)))
   assert.equal(await registered.get('router.returnsUndefined')(), null)
   await assert.rejects(() => registered.get('router.rejects')(), /boom/)
+})
+
+test('registerPanel hands a null request payload to handlers as an empty object', async () => {
+  const registered = new Map()
+  const orca = { panels: { handle: (name, fn) => registered.set(name, fn) } }
+  registerPanel(orca, 'router.destructures', async ({ window } = {}) => ({ window: window ?? 'default' }))
+  const handler = registered.get('router.destructures')
+  // `plugin.request(name)` without data passes null.
+  assert.deepEqual(await handler(null), { window: 'default' })
+  assert.deepEqual(await handler(), { window: 'default' })
+  assert.deepEqual(await handler({ window: 'today' }), { window: 'today' })
 })
 
 test('router.usageProbe panel handler returns JSON-safe output when no connector matches', async () => {

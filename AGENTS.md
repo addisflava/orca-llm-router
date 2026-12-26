@@ -22,7 +22,7 @@ Core goals:
 - `worker/main.mjs` — plugin entry point, panel handlers, config persistence, sidecar lifecycle, hourly models.dev catalog sync (`router.modelsDevCatalog`), Orca agent launch hooks.
 - `worker/sidecar.mjs` — HTTP gateway, protocol translation, routing, key pools, usage tracking, provider presets and custom templates, legacy config conversion (`docs/routing.md`).
 - `worker/scheduler.mjs` — pure credential scheduler, circuit-breaker normalization, `Retry-After` parsing (`docs/routing.md`).
-- `worker/pricing.mjs` — pure cost estimation from the runtime models.dev catalog; `provider.pricing` wins.
+- `worker/pricing.mjs` — pure cost estimation from the runtime models.dev catalog; a model entry's `cost` (the models.dev/OpenCode shape) and `provider.pricing` win.
 - `worker/transforms.mjs` — pure prompt compression and failover context relay (`docs/request-optimization.md`).
 - `worker/cache.mjs` — canonical cache keys, cosine similarity, the in-memory response cache.
 - `worker/proxy.mjs` — dependency-free HTTP CONNECT / SOCKS5 tunneling for VPN routes.
