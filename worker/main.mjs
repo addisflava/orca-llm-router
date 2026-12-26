@@ -1600,14 +1600,21 @@ async function probeWebChat(transport, creds) {
 // The vault key a web-chat credential lives under. A provider that already
 // exists keeps its own key (the user may have renamed it); otherwise derive it
 // from the provider's transport, then from the transport the caller resolved.
-// Never fall back to another provider's transport when the caller knows which
-// one this is — that would overwrite a different account's stored session.
-// An existing key name is taken at face value: a config already damaged by the
-// old deepseek-web fallback keeps its key until the user reconnects (we do not
-// migrate configs here).
+// Never fall back to another provider's transport — the old `deepseek-web`
+// default is what overwrote a different account's stored session.
+// A default-shaped key (`webchat:<transport>:auth`) naming another transport is
+// that leftover damage, not a user-chosen name, so it is not trusted.
+function isForeignWebChatSecret(secretKey, transport) {
+  const match = /^webchat:([^:]+):auth$/.exec(String(secretKey ?? ''))
+  return Boolean(match && transport && match[1] !== transport)
+}
 export function webchatSecretKey(target, transport = null) {
-  const key = (target?.keys ?? []).find((k) => k.enabled !== false) ?? (target?.keys ?? [])[0]
-  return key?.secretKey || `webchat:${target?.transport || transport || 'deepseek-web'}:auth`
+  const resolved = target?.transport || transport
+  if (!resolved) throw new Error('webchatSecretKey requires a web-chat transport')
+  const keys = target?.keys ?? []
+  const key = keys.find((k) => k.enabled !== false) ?? keys[0]
+  if (key?.secretKey && !isForeignWebChatSecret(key.secretKey, resolved)) return key.secretKey
+  return `webchat:${resolved}:auth`
 }
 
 // Web-chat credentials are stored as a JSON string in the vault. The transports
@@ -2129,12 +2136,13 @@ export default async function activate(orca) {
   registerPanel(orca, 'router.test', async () => testProviders())
   registerPanel(orca, 'router.testProvider', async ({ provider: name }) => testProviders(name))
   registerPanel(orca, 'router.webchat.setup', async ({ transport }) => {
-    if (!authTransportFor(transport).transport) throw new Error(`unknown web-chat transport: ${transport}`)
-    const existing = config.providers.find((item) => item.transport === transport)
-    if (existing) return { ok: true, provider: existing.name, created: false, secretKey: webchatSecretKey(existing, transport) }
-    const secretKey = `webchat:${transport}:auth`
-    const provider = providerFromPreset(transport, { apiKeySecretKey: secretKey })
-    if (!provider) throw new Error(`unknown web-chat preset: ${transport}`)
+    const { transport: resolved } = authTransportFor(transport)
+    if (!resolved) throw new Error(`unknown web-chat transport: ${transport}`)
+    const existing = config.providers.find((item) => item.transport === resolved)
+    if (existing) return { ok: true, provider: existing.name, created: false, secretKey: webchatSecretKey(existing, resolved) }
+    const secretKey = `webchat:${resolved}:auth`
+    const provider = createWebChatProvider(resolved, secretKey)
+    if (!provider) throw new Error(`unknown web-chat preset: ${resolved}`)
     const next = structuredClone(config)
     next.providers.push(provider)
     await persistConfig(orca, next)
@@ -2160,13 +2168,18 @@ export default async function activate(orca) {
   // --- web-chat auth: native Chrome/CDP login capture + paste fallback -------
   const authProfilesRoot = () => join(tmpdir(), 'orca-router-webchat')
   const authTransportFor = (name) => {
-    // The panel addresses a web-chat service by its transport id; a provider
-    // that was renamed keeps that transport, so fall back to it.
-    const target = config.providers.find((item) => item.name === name)
-      ?? (name && isWebChatTransport({ transport: name })
-        ? config.providers.find((item) => item.transport === name)
-        : null)
-    const transport = target?.transport || (name && isWebChatTransport({ transport: name }) ? name : null)
+    // The panel addresses a web-chat service by its transport id, so match on
+    // transport first: a user provider that happens to share that id must not
+    // be mistaken for the web-chat one, and a renamed web-chat provider is
+    // still found by its transport. A provider name only matches a web-chat
+    // provider.
+    const isTransportId = Boolean(name) && isWebChatTransport({ transport: name })
+    const target = isTransportId
+      ? config.providers.find((item) => item.transport === name) ?? null
+      : name
+        ? config.providers.find((item) => item.name === name && isWebChatTransport(item)) ?? null
+        : null
+    const transport = target?.transport || (isTransportId ? name : null)
     return { target, transport }
   }
   const closeAuthBrowser = async (session) => {
@@ -2181,18 +2194,59 @@ export default async function activate(orca) {
     await new Promise((r) => setTimeout(r, 500))
     if (session.profileDir) removeProfileSafely(session.profileDir)
   }
-  const ensureWebChatKey = async (name, secretKey) => {
+  const ensureWebChatKey = async (transport, secretKey) => {
+    // The provider is addressed by transport: a renamed provider (or one that
+    // shares its name with another provider) must still get the key.
+    const provider = config.providers.find((item) => item.transport === transport)
+    if (!provider) return
     // Re-authenticating (capture or paste) replaces the credential, so any mark
-    // from the previous one — usually `auth` — has to go with it.
-    sidecar?.clearKeyBlock?.(name, secretKey)
+    // from the previous one — usually `auth` — has to go with it, including a
+    // stale foreign key name left by the old fallback.
+    sidecar?.clearKeyBlock?.(provider.name, secretKey)
+    for (const key of provider.keys ?? []) {
+      if (isForeignWebChatSecret(key.secretKey, transport)) sidecar?.clearKeyBlock?.(provider.name, key.secretKey)
+    }
     const next = structuredClone(config)
-    const t = next.providers.find((item) => item.name === name)
+    const t = next.providers.find((item) => item.transport === transport)
     if (!t) return
     t.keys = t.keys ?? []
+    let changed = false
+    // Repair keys still pointing at another transport's default secret (the old
+    // deepseek-web fallback's damage): keep one key on this transport's secret
+    // and drop any extra stale references.
+    const stale = t.keys.filter((key) => isForeignWebChatSecret(key.secretKey, transport))
+    if (stale.length) {
+      const kept = t.keys.filter((key) => !stale.includes(key))
+      if (kept.some((key) => key.secretKey === secretKey)) {
+        t.keys = kept
+      } else {
+        stale[0].secretKey = secretKey
+        t.keys = [...kept, stale[0]]
+      }
+      changed = true
+    }
+    for (const key of t.keys) {
+      if (key.secretKey === secretKey && key.enabled === false) {
+        key.enabled = true
+        changed = true
+      }
+    }
     if (!t.keys.some((k) => k.secretKey === secretKey)) {
       t.keys.push({ id: 'auth', secretKey, enabled: true })
-      await persistConfig(orca, next)
+      changed = true
     }
+    if (changed) await persistConfig(orca, next)
+  }
+  // Provider names are identities everywhere else in the config, so a web-chat
+  // provider must not take a name another provider already owns.
+  const createWebChatProvider = (transport, secretKey) => {
+    const first = providerFromPreset(transport, { apiKeySecretKey: secretKey })
+    if (!first) return null
+    let provider = first
+    for (let n = 2; config.providers.some((item) => item.name === provider.name); n += 1) {
+      provider = providerFromPreset(transport, { name: `${first.name}-${n}`, apiKeySecretKey: secretKey })
+    }
+    return provider
   }
   // A web-chat provider is created only AFTER its credentials were captured and
   // verified with a real upstream call — never just because "Add provider" was
@@ -2200,7 +2254,7 @@ export default async function activate(orca) {
   const ensureWebChatProvider = async (transport, secretKey) => {
     const existing = config.providers.find((item) => item.transport === transport)
     if (existing) return existing.name
-    const provider = providerFromPreset(transport, { apiKeySecretKey: secretKey })
+    const provider = createWebChatProvider(transport, secretKey)
     if (!provider) return null
     const next = structuredClone(config)
     next.providers.push(provider)
@@ -2277,7 +2331,7 @@ export default async function activate(orca) {
       // Capture credentials click is an explicit override.
       requireLiveSession: Boolean(silent),
     })
-    const sk = secretKey || webchatSecretKey(target, transport)
+    const sk = secretKey && !isForeignWebChatSecret(secretKey, transport) ? secretKey : webchatSecretKey(target, transport)
     if (!ok || !auth) {
       if (silent) return { ok: false, secretKey: sk, summary: null }
       // A failed capture must not leave the closed/dead CDP object cached —
@@ -2303,7 +2357,7 @@ export default async function activate(orca) {
     await orca.secrets.set(sk, JSON.stringify(auth))
     secretsCache.set(sk, auth)
     await ensureWebChatProvider(transport, sk)
-    if (target) await ensureWebChatKey(target.name, sk)
+    if (target) await ensureWebChatKey(transport, sk)
     if (!silent) {
       // An explicit capture means "I'm done" — close the browser and session.
       await closeAuthBrowser(session).catch(() => {})
@@ -2332,11 +2386,11 @@ export default async function activate(orca) {
     if (!creds.token) throw new Error('credentials contain no token (look for "token", "access_token" or "userToken")')
     const probe = await probeWebChat(transport, creds)
     if (!probe.ok) throw new Error(`credentials could not be verified: ${probe.message}`)
-    const sk = secretKey || webchatSecretKey(target, transport)
+    const sk = secretKey && !isForeignWebChatSecret(secretKey, transport) ? secretKey : webchatSecretKey(target, transport)
     await orca.secrets.set(sk, JSON.stringify(creds))
     secretsCache.set(sk, creds)
     await ensureWebChatProvider(transport, sk)
-    if (target) await ensureWebChatKey(target.name, sk)
+    if (target) await ensureWebChatKey(transport, sk)
     return { ok: true, secretKey: sk, verified: true, summary: summarizeAuth({ ...creds, cookiesCount: creds.cookie ? 1 : 0 }) }
   })
 
