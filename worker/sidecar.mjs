@@ -99,9 +99,9 @@ export const PRESET_OVERRIDES = [
   { id: 'perplexity', baseUrl: 'https://api.perplexity.ai' },
   { id: 'togetherai', baseUrl: 'https://api.together.xyz/v1' },
   { id: 'venice', baseUrl: 'https://api.venice.ai/api/v1' },
-  // `@ai-sdk/gateway` defaults to https://ai-gateway.vercel.sh/v4/ai, but that
-  // is the Anthropic-style path this router cannot speak; the OpenAI-compatible
-  // /v1 endpoint (also what models.dev lists per model) serves chat/completions.
+  // `@ai-sdk/gateway` defaults to https://ai-gateway.vercel.sh/v4/ai (the SDK's
+  // own /language-model protocol, not OpenAI-compatible); this router speaks
+  // the OpenAI-compatible /v1 endpoint (also what models.dev lists per model).
   { id: 'vercel', baseUrl: 'https://ai-gateway.vercel.sh/v1' },
   { id: 'xai', baseUrl: 'https://api.x.ai/v1' },
   { id: 'openrouter', headers: { 'HTTP-Referer': 'https://github.com/addisflava/orca-llm-router', 'X-Title': 'Orca LLM Router' }, usage: { path: '/credits', auth: 'provider-api-key', mapping: { meters: [
@@ -5812,7 +5812,9 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
       pendingStops.push(stopPromise)
       const settle = () => { pendingStops = pendingStops.filter((item) => item !== stopPromise) }
       stopPromise.then(settle, settle)
-      return stopPromise
+      // Wait for every drain in flight, not only this server's: a caller that
+      // is about to deactivate wants no unref timer firing after it returns.
+      return Promise.all(pendingStops)
     },
     status() {
       const config = configRef()
