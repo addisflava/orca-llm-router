@@ -5581,9 +5581,10 @@ function AddProviderPage() {
   // The field shows the chosen label after a pick; that text is not a filter.
   const presetNeedle = presetText === presetChosenLabel ? '' : presetText
   const presetListOpen = read(presetOpen)
-  const presetShowList = presetListOpen || presetNeedle !== ''
-  const presetMatches = presetShowList
-    ? read(presetList).filter((item) => !presetNeedle || matchesFilter(`${item.name} ${item.id}`, presetNeedle))
+  // Match the label the field shows ("Name — id"): a needle that still holds
+  // part of the chosen label (em dash and all) keeps matching after an edit.
+  const presetMatches = presetListOpen
+    ? read(presetList).filter((item) => !presetNeedle || matchesFilter(presetLabel(item), presetNeedle))
     : []
   return (
     <FullPage
@@ -5658,11 +5659,13 @@ function AddProviderPage() {
                     value={read(presetFilter)}
                     onChange={(value) => {
                       set(presetFilter, value)
-                      if (value !== presetChosenLabel) set(presetId, '')
-                      set(presetOpen, true)
+                      if (value.trim() !== presetChosenLabel) {
+                        set(presetId, '')
+                        set(presetOpen, true)
+                      }
                     }}
                     onSubmit={() => {
-                      if (presetMatches.length) choosePreset(presetMatches[0])
+                      if (presetNeedle && presetMatches.length) choosePreset(presetMatches[0])
                     }}
                   />
                 </Box>
@@ -5675,7 +5678,7 @@ function AddProviderPage() {
                   onPress={() => set(presetOpen, !presetListOpen)}
                 />
               </Row>
-              {presetShowList ? (
+              {presetListOpen ? (
                 presetMatches.length ? (
                   <>
                     <Box maxHeight={280} scroll="y">
@@ -5699,7 +5702,7 @@ function AddProviderPage() {
                   </>
                 ) : (
                   <Text muted size="xs">
-                    No presets match "{presetNeedle}".
+                    {presetNeedle ? `No presets match "${presetNeedle}".` : 'No presets are available.'}
                   </Text>
                 )
               ) : null}
