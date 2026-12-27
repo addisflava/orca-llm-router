@@ -4064,7 +4064,7 @@ function KeyBadges({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyProv
           label={markLabel}
           tooltip={markDetail}
           variant="outline"
-          tone={block.reason === 'window' ? undefined : 'danger'}
+          tone={block.reason === 'window' ? 'warning' : 'danger'}
         />
       ) : null}
       {limited ? (
