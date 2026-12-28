@@ -543,7 +543,7 @@ test('each kind of held key gets its own framed icon', async () => {
       assert.equal(mark?.props.variant, 'outline', 'every held key sits in a frame')
     }
     assert.equal(spent?.props.tone, 'danger', 'a spent balance frames red')
-    assert.equal(windowed?.props.tone, undefined, 'a rolling limit keeps the neutral frame')
+    assert.equal(windowed?.props.tone, 'warning', 'a rolling limit frames amber (warning-chip)')
     assert.equal(rejected?.props.tone, 'danger', 'a rejected credential frames red')
     assert.match(String(rejected?.props?.tooltip ?? ''), /until the key is edited/, 'an auth mark has no countdown')
   } finally {
