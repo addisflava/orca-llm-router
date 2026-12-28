@@ -5753,7 +5753,7 @@ function AddProviderPage() {
                 )
               ) : null}
               {chosenPresetAdded ? (
-                <Text muted size="xs" tone="warning">
+                <Text size="xs" tone="warning">
                   This preset is already added. Remove that provider or pick another preset.
                 </Text>
               ) : null}
@@ -5818,7 +5818,7 @@ function AddProviderPage() {
                 </Box>
               </Row>
               {customNameProblem ? (
-                <Text muted size="xs" tone="danger">
+                <Text size="xs" tone="danger">
                   {customNameProblem}
                 </Text>
               ) : null}

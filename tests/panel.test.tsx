@@ -2408,12 +2408,18 @@ test('a custom provider cannot take an existing name or a preset id', async () =
     // The config already has a provider named anthropic.
     await app.type({ label: 'Name' }, 'Anthropic', { replace: true })
     await app.settled()
-    assert.ok(app.find({ text: /A provider named anthropic already exists/ }), 'the clash with an existing provider is named')
+    const exists = app.find({ text: /A provider named anthropic already exists/ })
+    assert.ok(exists, 'the clash with an existing provider is named')
+    assert.equal(exists.props.tone, 'danger', 'the clash is drawn in red')
+    assert.equal(exists.props.muted, undefined, 'muted would override the red tone')
     assert.equal(app.find({ text: 'Add' })?.disabled, true, 'Add is blocked while the name clashes')
     // A preset id is a provider identity too.
     await app.type({ label: 'Name' }, 'groq', { replace: true })
     await app.settled()
-    assert.ok(app.find({ text: /groq is a provider preset id/ }), 'the clash with a preset id is named')
+    const presetClash = app.find({ text: /groq is a provider preset id/ })
+    assert.ok(presetClash, 'the clash with a preset id is named')
+    assert.equal(presetClash.props.tone, 'danger', 'the preset clash is drawn in red')
+    assert.equal(presetClash.props.muted, undefined, 'muted would override the red tone')
     assert.equal(app.find({ text: 'Add' })?.disabled, true, 'Add is blocked for a preset id')
     // A fresh name clears the warning and saves.
     await app.type({ label: 'Name' }, 'gateway', { replace: true })
