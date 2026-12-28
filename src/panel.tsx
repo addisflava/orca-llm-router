@@ -162,7 +162,6 @@ const addMode = atom<'preset' | 'custom' | 'webchat'>('preset')
 const presetId = atom('')
 const presetFilter = atom('')
 const presetOpen = atom(false)
-const presetName = atom('')
 const presetKeys = atom<KeyDraft[]>([blankKeyDraft()])
 
 const customName = atom('')
@@ -173,10 +172,7 @@ const customKeys = atom<KeyDraft[]>([blankKeyDraft()])
 const customUsageDraft = atom<{ endpoint: string; method: string; auth: string; meters: string }>({ endpoint: '', method: 'GET', auth: 'provider-api-key', meters: '' })
 const customTemplate = atom('')
 
-// Naming fields stay quiet: the effective provider name is shown inline and
-// only becomes an input when its edit icon is pressed. `fetchingModels`
-// disables the model-pull buttons while a list is in flight.
-const presetNameEditing = atom(false)
+// `fetchingModels` disables the model-pull buttons while a list is in flight.
 const fetchingModels = atom(false)
 
 function presetLabel(item: ProviderPreset) {
@@ -460,11 +456,11 @@ function uniqueProviderName(base: string, used: Set<string>) {
   return `${base}-${index}`
 }
 
-// The effective provider name for the preset form: the typed override, else the
-// preset id bumped past any provider that already uses it.
+// A preset provider's name is its preset id, fixed: that is the identity the
+// picker and the one-provider-per-preset rule key on. It is still bumped past
+// any provider that already uses the name, for a config written before the
+// rule existed.
 function presetProviderName() {
-  const typed = read(presetName).trim()
-  if (typed) return typed
   return uniqueProviderName(read(presetId) || 'provider', existingProviderNames())
 }
 
@@ -760,9 +756,7 @@ function resetAddProviderDraft() {
   set(presetId, '')
   set(presetFilter, '')
   set(presetOpen, false)
-  set(presetName, '')
   set(presetKeys, [blankKeyDraft()])
-  set(presetNameEditing, false)
   set(customName, '')
   set(customEnabled, true)
   set(customEndpoints, [{ baseUrl: '', protocols: ['openai'] }])
@@ -843,9 +837,7 @@ async function addPresetProvider() {
     }
     flash(`Added provider ${result.provider}${added ? ` with ${added} key${added === 1 ? '' : 's'}` : ''}`)
     set(presetId, '')
-    set(presetName, '')
     set(presetKeys, [blankKeyDraft()])
-    set(presetNameEditing, false)
     set(addProviderOpen, false)
     closeModelPicker()
     await refresh()
@@ -2772,37 +2764,6 @@ function EndpointTile({ label, value }: { label: string; value: string }) {
         </Text>
       </Stack>
     </Box>
-  )
-}
-
-// A quiet naming control: shows the value that will actually be saved, with an
-// edit icon that reveals an input. Used for the optional provider name and key
-// secret name, which default from the preset or provider name.
-function InlineNameField({
-  label,
-  value,
-  placeholder,
-  editing,
-  onEdit,
-  onChange
-}: {
-  label: string
-  value: string
-  placeholder: string
-  editing: boolean
-  onEdit: () => void
-  onChange: (value: string) => void
-}) {
-  if (editing) {
-    return <Input label={label} placeholder={placeholder} value={value} onChange={onChange} />
-  }
-  return (
-    <Row justify="between" align="center" gap="sm">
-      <Text size="sm" muted truncate>
-        {label}: {value}
-      </Text>
-      <IconButton size="xs" icon="edit" label={`Edit ${label.toLowerCase()}`} tooltip={`Edit ${label.toLowerCase()}`} onPress={onEdit} />
-    </Row>
   )
 }
 
@@ -5671,7 +5632,6 @@ function AddProviderPage() {
               tone={read(addMode) === 'custom' ? 'accent' : undefined}
               onPress={() => {
                 switchAddMode('custom')
-                set(presetNameEditing, false)
                 set(presetKeys, [blankKeyDraft()])
               }}
             >
@@ -5766,14 +5726,13 @@ function AddProviderPage() {
                   {preset.defaultModels.length > 8 ? ` +${preset.defaultModels.length - 8} more` : ''}
                 </Text>
               ) : null}
-              <InlineNameField
-                label="Provider name"
-                value={presetProviderName()}
-                placeholder={presetProviderName()}
-                editing={read(presetNameEditing)}
-                onEdit={() => set(presetNameEditing, true)}
-                onChange={(value) => set(presetName, value)}
-              />
+              {preset ? (
+                <Row justify="between" align="center" gap="sm">
+                  <Text size="sm" muted truncate>
+                    Provider name: {presetProviderName()}
+                  </Text>
+                </Row>
+              ) : null}
               <FormGroup title="Keys" description="Stored in Orca's secret store.">
                 <KeyDraftRows
                   drafts={read(presetKeys)}

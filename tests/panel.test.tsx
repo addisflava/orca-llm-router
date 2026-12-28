@@ -2282,6 +2282,8 @@ test('the preset search narrows the preset list before choosing', async () => {
     await app.press({ label: 'Groq' })
     await app.settled()
     assert.equal(app.valueOf({ label: 'Preset' }), 'Groq — groq', 'choosing fills the search field')
+    assert.ok(app.find({ text: 'Provider name: groq' }), 'a preset provider name is the preset id, shown read-only')
+    assert.equal(app.find({ label: 'Edit provider name' }), null, 'the preset name has no edit control')
     // Editing the chosen label (em dash and all) still matches that preset.
     await app.type({ label: 'Preset' }, 'Groq — gro', { replace: true })
     await app.settled()
