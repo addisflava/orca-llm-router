@@ -4176,7 +4176,7 @@ function ProviderEditPage({ name }: { name: string }) {
   }
   return (
     <FullPage
-      title={`Edit provider · ${provider.displayName || provider.name}`}
+      title={provider.displayName || provider.name}
       onBack={() => {
         closeModelPicker()
         set(providerEditFor, '')
