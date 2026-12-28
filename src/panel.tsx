@@ -186,6 +186,7 @@ function presetLabel(item: ProviderPreset) {
 // The preset picker is one search field: choosing a preset puts its label in
 // the field, and editing the text starts a new search (see AddProviderPage).
 function choosePreset(item: ProviderPreset) {
+  if (addedPresetIds().has(item.id)) return
   set(presetId, item.id)
   set(presetFilter, presetLabel(item))
   set(presetOpen, false)
@@ -408,11 +409,40 @@ function configProvider(name: string) {
   return read(config)?.providers.find((provider) => provider.name === name)
 }
 
+// The worker slugs provider names on save (trim, lower-case, runs of other
+// characters to '-'), so two names that slug alike are the same provider.
+function providerNameKey(value: string) {
+  return String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9-_]+/g, '-')
+}
+
 // Naming for the add-key draft rows: resolve the name each row will be saved
 // under, so the form shows the real value and fresh defaults step past names
 // that already exist.
 function existingProviderNames() {
-  return new Set((read(config)?.providers ?? []).map((provider) => provider.name))
+  return new Set((read(config)?.providers ?? []).map((provider) => providerNameKey(provider.name)))
+}
+
+// Preset identity is the preset id a provider was created from, not its name:
+// renaming a preset provider must not make that preset addable again.
+function addedPresetIds() {
+  return new Set(
+    (read(config)?.providers ?? [])
+      .map((provider) => provider.preset)
+      .filter((preset): preset is string => typeof preset === 'string' && preset.length > 0)
+  )
+}
+
+// A custom provider is identified by its name alone (the slug the worker
+// stores), so it cannot take a name already in use or a preset id, the way
+// OpenCode refuses a custom provider ID that already exists.
+function customProviderNameProblem(name: string) {
+  const key = providerNameKey(name)
+  if (!key) return ''
+  if (existingProviderNames().has(key)) return `A provider named ${key} already exists. Pick another name.`
+  if (read(presetList).some((preset) => providerNameKey(preset.id) === key)) {
+    return `${key} is a provider preset id. Add it with From preset, or pick another name.`
+  }
+  return ''
 }
 
 function existingSecretNames() {
@@ -794,6 +824,10 @@ async function addPresetProvider() {
     set(error, 'Choose a preset first')
     return
   }
+  if (addedPresetIds().has(id)) {
+    set(error, `Preset ${id} is already added.`)
+    return
+  }
   set(error, '')
   flash('')
   try {
@@ -830,6 +864,11 @@ async function addCustomProvider() {
     .filter((endpoint) => endpoint.baseUrl)
   if (!name || !endpoints.length) {
     set(error, 'Custom provider needs a name and base URL')
+    return
+  }
+  const nameProblem = customProviderNameProblem(name)
+  if (nameProblem) {
+    set(error, nameProblem)
     return
   }
   if (!endpoints.some((endpoint) => endpoint.protocols.length)) {
@@ -5576,6 +5615,9 @@ function Usage() {
 function AddProviderPage() {
   const mode = read(addMode)
   const preset = findPreset(read(presetId))
+  const addedPresets = addedPresetIds()
+  const chosenPresetAdded = Boolean(read(presetId)) && addedPresets.has(read(presetId))
+  const customNameProblem = read(customName).trim() ? customProviderNameProblem(read(customName)) : ''
   const presetText = read(presetFilter).trim()
   const presetChosenLabel = preset ? presetLabel(preset) : ''
   // The field shows the chosen label after a pick; that text is not a filter.
@@ -5596,7 +5638,7 @@ function AddProviderPage() {
             icon="check"
             label="Add provider"
             short="Add"
-            disabled={!read(presetId)}
+            disabled={!read(presetId) || chosenPresetAdded}
             onPress={() => void addPresetProvider()}
           />
         ) : mode === 'custom' ? (
@@ -5604,6 +5646,7 @@ function AddProviderPage() {
             icon="add"
             label="Add provider"
             short="Add"
+            disabled={Boolean(customNameProblem)}
             onPress={() => void addCustomProvider()}
           />
         ) : null
@@ -5665,7 +5708,8 @@ function AddProviderPage() {
                       }
                     }}
                     onSubmit={() => {
-                      if (presetNeedle && presetMatches.length) choosePreset(presetMatches[0])
+                      const first = presetMatches.find((item) => !addedPresets.has(item.id))
+                      if (presetNeedle && first) choosePreset(first)
                     }}
                   />
                 </Box>
@@ -5687,8 +5731,10 @@ function AddProviderPage() {
                           <ListItem
                             key={item.id}
                             title={item.name}
-                            description={item.id}
+                            description={addedPresets.has(item.id) ? `${item.id} · added` : item.id}
+                            icon={addedPresets.has(item.id) ? 'check' : undefined}
                             current={item.id === read(presetId)}
+                            disabled={addedPresets.has(item.id)}
                             onPress={() => choosePreset(item)}
                           />
                         ))}
@@ -5705,6 +5751,11 @@ function AddProviderPage() {
                     {presetNeedle ? `No presets match "${presetNeedle}".` : 'No presets are available.'}
                   </Text>
                 )
+              ) : null}
+              {chosenPresetAdded ? (
+                <Text muted size="xs" tone="warning">
+                  This preset is already added. Remove that provider or pick another preset.
+                </Text>
               ) : null}
               <Text muted size="xs">
                 {presetDescription(preset)}
@@ -5766,6 +5817,11 @@ function AddProviderPage() {
                   <Input label="Name" labelHidden placeholder="my-provider" value={read(customName)} onChange={(value) => set(customName, value)} />
                 </Box>
               </Row>
+              {customNameProblem ? (
+                <Text muted size="xs" tone="danger">
+                  {customNameProblem}
+                </Text>
+              ) : null}
               <Switch
                 label="Enabled"
                 checked={read(customEnabled)}

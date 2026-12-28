@@ -8111,6 +8111,37 @@ test('a preset added after a sync gets its windows at once from the stored catal
     const codex = buildCodexModelCatalog(live, { lookup: modelsDevLimitsForProvider })
     assert.equal(codex.document.models.find((item) => item.slug === 'deepseek/deepseek-chat')?.context_window, 128_000)
 
+    // The same preset cannot be added twice, even under another provider name.
+    await assert.rejects(
+      () => call('router.provider.addPreset', { presetId: 'deepseek', name: 'deepseek-again' }),
+      /preset already added: deepseek/
+    )
+    // A config save that would duplicate a preset or a slugged name is refused.
+    await assert.rejects(
+      () => call('router.config.save', {
+        config: {
+          ...live,
+          providers: [
+            ...live.providers,
+            { name: 'deepseek-copy', type: 'preset', preset: 'deepseek', protocols: ['openai'], models: [], keys: [] }
+          ]
+        }
+      }),
+      /preset deepseek is added more than once/
+    )
+    await assert.rejects(
+      () => call('router.config.save', {
+        config: {
+          ...live,
+          providers: [
+            ...live.providers,
+            { name: 'DeepSeek', type: 'custom', baseUrl: 'https://copy.example/v1', protocols: ['openai'], models: [], keys: [] }
+          ]
+        }
+      }),
+      /provider deepseek appears more than once/
+    )
+
     // A later sync writes a new generation and sweeps the previous parts, so
     // the 5-part catalog cannot pile up across refreshes.
     await new Promise((resolve) => setTimeout(resolve, 5))
