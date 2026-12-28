@@ -93,7 +93,9 @@ test('model picker filters fetched models and adds only the selected ones', asyn
   await new Promise((resolve) => setTimeout(resolve, 20))
   await app.settled()
 
-  await app.press(app.findAll({ text: 'Fetch models' })[0])
+  await app.press({ label: 'Edit provider anthropic' })
+  assert.ok(app.find({ label: 'Base URL' }), 'the provider editor opens')
+  await app.press({ text: 'Fetch models' })
   assert.ok(app.find({ label: 'Filter models' }), 'picker opens after fetching')
 
   assert.equal(app.valueOf({ label: 'existing-model' }), true, 'saved models start selected')
@@ -118,6 +120,9 @@ test('model picker filters fetched models and adds only the selected ones', asyn
   await app.press({ text: 'Select shown' })
   assert.equal(app.valueOf({ label: 'new-alpha' }), true, 'select shown checks filtered models')
   await app.press({ text: 'Apply' })
+  assert.ok(app.find({ label: 'Base URL' }), 'Apply returns to the provider editor')
+  assert.equal(app.find({ label: 'Filter models' }), null, 'picker closes after applying')
+  await app.press({ text: 'Save' })
 
   assert.ok(saved, 'config saved')
   const models = saved.providers[0].models ?? []
@@ -126,7 +131,6 @@ test('model picker filters fetched models and adds only the selected ones', asyn
     ['custom-extra', 'new-alpha'],
     'only selected fetched models are saved and unseen extras are kept'
   )
-  assert.equal(app.find({ label: 'Filter models' }), null, 'picker closes after saving')
   await app.unmount()
 })
 
@@ -1462,7 +1466,7 @@ test('a failed provider test is shown as an error, not a success message', async
   const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
   try {
     await app.settled()
-    await app.press({ text: 'Test' })
+    await app.press({ label: 'Test provider anthropic' })
     await app.settled()
     const callouts = app.findAll({ type: 'Callout' })
     assert.ok(callouts.some((callout) => callout.props.title === 'Something went wrong'), 'a failed test uses the error callout')
@@ -1488,7 +1492,7 @@ test('the status poll leaves a failure message in place', async () => {
   const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
   try {
     await app.settled()
-    await app.press({ text: 'Test' })
+    await app.press({ label: 'Test provider anthropic' })
     await app.settled()
     assert.ok(app.find({ text: /anthropic failed/ }), 'the failure is shown before the poll')
     await new Promise((resolve) => setTimeout(resolve, 5_500))
@@ -1554,7 +1558,7 @@ test('the provider switch lives in the edit form and saves the provider flag', a
     assert.equal(saved?.providers?.[0]?.enabled, false, 'saving writes the provider flag')
     assert.ok(app.find({ text: 'off' }), 'the list marks a switched-off provider')
     assert.equal(app.findAll({ text: 'Keys' }).length, 0, 'a switched-off provider collapses to its title row')
-    assert.equal(app.findAll({ text: 'Fetch models' }).length, 0, 'a collapsed row hides its actions')
+    assert.equal(app.findAll({ label: 'Test provider anthropic' }).length, 0, 'a collapsed row hides its actions')
     await app.press({ label: 'Edit provider anthropic' })
     await app.settled()
     const reopen = app.find({ label: 'Enabled' })
@@ -2208,7 +2212,9 @@ test('a preset suggests up to eight models and counts the rest', async () => {
   try {
     await app.press({ text: 'Add provider' })
     await app.settled()
-    await app.select({ label: 'Preset' }, 'many')
+    await app.type({ label: 'Preset' }, 'many', { replace: true })
+    await app.settled()
+    await app.press({ label: 'Many Models' })
     await app.settled()
     assert.ok(app.find({ text: 'Suggested models: m1, m2, m3, m4, m5, m6, m7, m8 +2 more' }), 'eight ids and a count')
   } finally {
@@ -2260,15 +2266,174 @@ test('the preset search narrows the preset list before choosing', async () => {
   try {
     await app.press({ text: 'Add provider' })
     await app.settled()
-    await app.type({ label: 'Search presets' }, 'groq', { replace: true })
+    // The toggle opens the full list without typing anything.
+    await app.press({ label: 'Show presets' })
     await app.settled()
-    assert.ok(app.find({ text: '1 of 3 presets match.' }), 'the search narrows the preset list')
-    await app.select({ label: 'Preset' }, 'groq')
+    assert.ok(app.find({ label: 'DeepSeek' }), 'the toggle lists every preset')
+    assert.ok(app.find({ label: 'OpenRouter' }), 'no typing needed')
+    await app.press({ label: 'Hide presets' })
     await app.settled()
-    assert.equal(app.valueOf({ label: 'Preset' }), 'groq', 'the filtered preset can be chosen')
+    assert.equal(app.find({ label: 'DeepSeek' }), null, 'Hide closes the list')
+    await app.type({ label: 'Preset' }, 'groq', { replace: true })
+    await app.settled()
+    assert.ok(app.find({ label: 'Groq' }), 'typing lists the matching preset')
+    assert.equal(app.findAll({ label: 'DeepSeek' }).length, 0, 'non-matching presets are hidden')
+    await app.press({ label: 'Hide presets' })
+    await app.settled()
+    assert.equal(app.find({ label: 'Groq' }), null, 'Hide closes a filtered list too')
+    await app.type({ label: 'Preset' }, 'gro', { replace: true })
+    await app.settled()
+    await app.press({ label: 'Groq' })
+    await app.settled()
+    assert.equal(app.valueOf({ label: 'Preset' }), 'Groq — groq', 'choosing fills the search field')
+    assert.ok(app.find({ text: 'Provider name: groq' }), 'a preset provider name is the preset id, shown read-only')
+    assert.equal(app.find({ label: 'Edit provider name' }), null, 'the preset name has no edit control')
+    // Editing the chosen label (em dash and all) still matches that preset.
+    await app.type({ label: 'Preset' }, 'Groq — gro', { replace: true })
+    await app.settled()
+    assert.ok(app.find({ label: 'Groq' }), 'editing the chosen label still matches it')
+    await app.press({ label: 'Groq' })
+    await app.settled()
     await app.press({ text: 'Add' })
     await app.settled()
     assert.deepEqual(added, [{ presetId: 'groq', name: 'groq' }], 'the chosen preset is added')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('an already added preset is marked and cannot be picked again', async () => {
+  const presets = [
+    {
+      id: 'gap',
+      name: 'Gap',
+      baseUrl: 'https://gap.example/v1',
+      capabilities: ['openai_chat_completions'],
+      defaultModels: []
+    },
+    {
+      id: 'groq',
+      name: 'Groq',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      capabilities: ['openai_chat_completions'],
+      defaultModels: []
+    }
+  ]
+  const presetConfig: RouterConfig = {
+    ...config,
+    providers: [
+      {
+        name: 'my-gap',
+        displayName: 'Gap',
+        type: 'preset',
+        preset: 'gap',
+        baseUrl: 'https://gap.example/v1',
+        protocols: ['openai'],
+        models: [{ id: 'gap-1' }],
+        keys: []
+      }
+    ]
+  }
+  const added: { presetId?: string; name?: string }[] = []
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': { config: presetConfig },
+      'router.usage': usage,
+      'router.presets': { presets, templates: [] },
+      'router.keyUsage': { providers: [] },
+      'router.provider.addPreset': (input) => {
+        added.push(input)
+        return { provider: 'groq' }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    await app.press({ text: 'Add provider' })
+    await app.settled()
+    await app.press({ label: 'Show presets' })
+    await app.settled()
+    const gap = app.find({ label: 'Gap' })
+    assert.ok(gap, 'the added preset stays in the list')
+    assert.equal(gap.disabled, true, 'the added preset cannot be chosen')
+    assert.equal(gap.props.icon, 'check', 'the row is marked as added')
+    assert.match(gap.text, /already|added/i)
+    // Typing the added id and pressing Enter does not select it.
+    await app.type({ label: 'Preset' }, 'gap', { replace: true, submit: true })
+    await app.settled()
+    assert.equal(app.valueOf({ label: 'Preset' }), 'gap', 'the field still holds the typed id')
+    assert.equal(app.find({ text: 'This preset is already added. Remove that provider or pick another preset.' }), null)
+    // A preset that is not added remains selectable.
+    await app.type({ label: 'Preset' }, 'groq', { replace: true })
+    await app.settled()
+    await app.press({ label: 'Groq' })
+    await app.settled()
+    await app.press({ text: 'Add' })
+    await app.settled()
+    assert.deepEqual(added, [{ presetId: 'groq', name: 'groq' }], 'the other preset is added')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('a custom provider cannot take an existing name or a preset id', async () => {
+  const presets = [
+    {
+      id: 'groq',
+      name: 'Groq',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      capabilities: ['openai_chat_completions'],
+      defaultModels: []
+    }
+  ]
+  let saves = 0
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': { config },
+      'router.usage': usage,
+      'router.presets': { presets, templates: [] },
+      'router.keyUsage': { providers: [] },
+      'router.config.save': () => {
+        saves += 1
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    await app.press({ text: 'Add provider' })
+    await app.press({ text: 'Custom provider' })
+    await app.settled()
+    await app.type({ label: 'Base URL' }, 'https://one.test/v1', { replace: true })
+    // The config already has a provider named anthropic.
+    await app.type({ label: 'Name' }, 'Anthropic', { replace: true })
+    await app.settled()
+    const exists = app.find({ text: /A provider named anthropic already exists/ })
+    assert.ok(exists, 'the clash with an existing provider is named')
+    assert.equal(exists.props.tone, 'danger', 'the clash is drawn in red')
+    assert.equal(exists.props.muted, undefined, 'muted would override the red tone')
+    assert.equal(app.find({ text: 'Add' })?.disabled, true, 'Add is blocked while the name clashes')
+    // A preset id is a provider identity too.
+    await app.type({ label: 'Name' }, 'groq', { replace: true })
+    await app.settled()
+    const presetClash = app.find({ text: /groq is a provider preset id/ })
+    assert.ok(presetClash, 'the clash with a preset id is named')
+    assert.equal(presetClash.props.tone, 'danger', 'the preset clash is drawn in red')
+    assert.equal(presetClash.props.muted, undefined, 'muted would override the red tone')
+    assert.equal(app.find({ text: 'Add' })?.disabled, true, 'Add is blocked for a preset id')
+    // A fresh name clears the warning and saves.
+    await app.type({ label: 'Name' }, 'gateway', { replace: true })
+    await app.settled()
+    assert.equal(app.find({ text: /already exists|preset id/ }), null, 'a fresh name has no warning')
+    await app.press({ text: 'Add' })
+    await app.settled()
+    assert.equal(saves, 1, 'the fresh custom provider is saved')
   } finally {
     await app.unmount()
   }

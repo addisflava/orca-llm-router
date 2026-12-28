@@ -2,6 +2,7 @@
 
 - 状态：已实现（2026-12-06）；待提交。
 - 2026-12-10：移除 Providers 顶部的全局 **Fetch all models**；保留每个 provider 的 **Fetch models** 和 Route 目标里的 **Fetch all models from all providers**。
+- 2026-12-28：再移除 provider 列表行上的 **Fetch models**；模型发现只留在 Add provider（Custom）与 Edit provider 的 Models 区，以及 Route 目标里的 **Fetch all models from all providers**。
 - 起草：2026-12-06，worktree `panel-fullpage`（分支 `feat/panel-fullpage`，基于 `diag/fetch-observability` / `b543559`）。
 - 范围：主体是 `src/panel.tsx` 的面板呈现与页面状态。2026-12-24 同 PR 另含两项：provider 独立开关（含配置 `version` 5 迁移）与 DashScope 429 / 403 判定修正；其余协议、路由与调度行为不改。
 
@@ -257,7 +258,7 @@ model picker
 
 ### 5.9 GlobalModelPicker（#8，已移除）
 
-Providers 顶部的全局模型搜索已移除。批量发现只保留在 Route 目标编辑器里；每个 provider 的模型仍通过该 provider 卡片上的 **Fetch models** 管理。
+Providers 顶部的全局模型搜索已移除。批量发现只保留在 Route 目标编辑器里；单个 provider 的模型发现只通过 Add provider（Custom）/ Edit provider 的 Models 区里的 **Fetch models** 管理。
 
 ## 6. 保持内联的界面
 

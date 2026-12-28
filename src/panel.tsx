@@ -161,7 +161,7 @@ const addProviderOpen = atom(false)
 const addMode = atom<'preset' | 'custom' | 'webchat'>('preset')
 const presetId = atom('')
 const presetFilter = atom('')
-const presetName = atom('')
+const presetOpen = atom(false)
 const presetKeys = atom<KeyDraft[]>([blankKeyDraft()])
 
 const customName = atom('')
@@ -172,32 +172,20 @@ const customKeys = atom<KeyDraft[]>([blankKeyDraft()])
 const customUsageDraft = atom<{ endpoint: string; method: string; auth: string; meters: string }>({ endpoint: '', method: 'GET', auth: 'provider-api-key', meters: '' })
 const customTemplate = atom('')
 
-// Naming fields stay quiet: the effective provider name is shown inline and
-// only becomes an input when its edit icon is pressed. `fetchingModels`
-// disables the model-pull buttons while a list is in flight.
-const presetNameEditing = atom(false)
+// `fetchingModels` disables the model-pull buttons while a list is in flight.
 const fetchingModels = atom(false)
 
-// Orca's derived() recomputes on every read, so keep the last options array
-// for the same (search text, catalog) pair: an unrelated re-render (a log
-// line, a usage tick) then hands the Select the same array, and the open list
-// keeps its scroll position.
-let presetOptionsMemo: { needle: string; list: ProviderPreset[]; options: { value: string; label: string }[] } | null = null
-function presetOptionsList() {
-  const needle = read(presetFilter).trim()
-  const list = read(presetList)
-  if (presetOptionsMemo && presetOptionsMemo.needle === needle && presetOptionsMemo.list === list) {
-    return presetOptionsMemo.options
-  }
-  const shown = needle ? list.filter((item) => matchesFilter(`${item.name} ${item.id}`, needle)) : list
-  const options = shown.map((item) => ({ value: item.id, label: `${item.name} — ${item.id}` }))
-  presetOptionsMemo = { needle, list, options }
-  return options
+function presetLabel(item: ProviderPreset) {
+  return `${item.name} — ${item.id}`
 }
 
-function choosePreset(value: string) {
-  set(presetId, value)
-  set(presetFilter, '')
+// The preset picker is one search field: choosing a preset puts its label in
+// the field, and editing the text starts a new search (see AddProviderPage).
+function choosePreset(item: ProviderPreset) {
+  if (addedPresetIds().has(item.id)) return
+  set(presetId, item.id)
+  set(presetFilter, presetLabel(item))
+  set(presetOpen, false)
 }
 
 // Model discovery picker. Fetching a provider's models no longer writes the
@@ -417,11 +405,40 @@ function configProvider(name: string) {
   return read(config)?.providers.find((provider) => provider.name === name)
 }
 
+// The worker slugs provider names on save (trim, lower-case, runs of other
+// characters to '-'), so two names that slug alike are the same provider.
+function providerNameKey(value: string) {
+  return String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9-_]+/g, '-')
+}
+
 // Naming for the add-key draft rows: resolve the name each row will be saved
 // under, so the form shows the real value and fresh defaults step past names
 // that already exist.
 function existingProviderNames() {
-  return new Set((read(config)?.providers ?? []).map((provider) => provider.name))
+  return new Set((read(config)?.providers ?? []).map((provider) => providerNameKey(provider.name)))
+}
+
+// Preset identity is the preset id a provider was created from, not its name:
+// renaming a preset provider must not make that preset addable again.
+function addedPresetIds() {
+  return new Set(
+    (read(config)?.providers ?? [])
+      .map((provider) => provider.preset)
+      .filter((preset): preset is string => typeof preset === 'string' && preset.length > 0)
+  )
+}
+
+// A custom provider is identified by its name alone (the slug the worker
+// stores), so it cannot take a name already in use or a preset id, the way
+// OpenCode refuses a custom provider ID that already exists.
+function customProviderNameProblem(name: string) {
+  const key = providerNameKey(name)
+  if (!key) return ''
+  if (existingProviderNames().has(key)) return `A provider named ${key} already exists. Pick another name.`
+  if (read(presetList).some((preset) => providerNameKey(preset.id) === key)) {
+    return `${key} is a provider preset id. Add it with From preset, or pick another name.`
+  }
+  return ''
 }
 
 function existingSecretNames() {
@@ -439,11 +456,11 @@ function uniqueProviderName(base: string, used: Set<string>) {
   return `${base}-${index}`
 }
 
-// The effective provider name for the preset form: the typed override, else the
-// preset id bumped past any provider that already uses it.
+// A preset provider's name is its preset id, fixed: that is the identity the
+// picker and the one-provider-per-preset rule key on. It is still bumped past
+// any provider that already uses the name, for a config written before the
+// rule existed.
 function presetProviderName() {
-  const typed = read(presetName).trim()
-  if (typed) return typed
   return uniqueProviderName(read(presetId) || 'provider', existingProviderNames())
 }
 
@@ -738,9 +755,8 @@ function resetAddProviderDraft() {
   set(addMode, 'preset')
   set(presetId, '')
   set(presetFilter, '')
-  set(presetName, '')
+  set(presetOpen, false)
   set(presetKeys, [blankKeyDraft()])
-  set(presetNameEditing, false)
   set(customName, '')
   set(customEnabled, true)
   set(customEndpoints, [{ baseUrl: '', protocols: ['openai'] }])
@@ -802,6 +818,10 @@ async function addPresetProvider() {
     set(error, 'Choose a preset first')
     return
   }
+  if (addedPresetIds().has(id)) {
+    set(error, `Preset ${id} is already added.`)
+    return
+  }
   set(error, '')
   flash('')
   try {
@@ -817,9 +837,7 @@ async function addPresetProvider() {
     }
     flash(`Added provider ${result.provider}${added ? ` with ${added} key${added === 1 ? '' : 's'}` : ''}`)
     set(presetId, '')
-    set(presetName, '')
     set(presetKeys, [blankKeyDraft()])
-    set(presetNameEditing, false)
     set(addProviderOpen, false)
     closeModelPicker()
     await refresh()
@@ -838,6 +856,11 @@ async function addCustomProvider() {
     .filter((endpoint) => endpoint.baseUrl)
   if (!name || !endpoints.length) {
     set(error, 'Custom provider needs a name and base URL')
+    return
+  }
+  const nameProblem = customProviderNameProblem(name)
+  if (nameProblem) {
+    set(error, nameProblem)
     return
   }
   if (!endpoints.some((endpoint) => endpoint.protocols.length)) {
@@ -1158,22 +1181,6 @@ async function copyProviderKey(secretKey: string) {
     flash(`Copied ${secretKey} to the clipboard.`)
   } catch (cause) {
     set(error, `Copy key failed: ${(cause as Error).message}`)
-  }
-}
-
-async function discover(name: string) {
-  set(error, '')
-  flash('')
-  set(fetchingModels, true)
-  try {
-    const result = await plugin.request('router.discoverModels', { provider: name })
-    const knownIds = (configProvider(name)?.models ?? []).map((model) => model.id)
-    openModelPicker(`provider:${name}`, result.models, knownIds)
-    flash(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to save.`)
-  } catch (cause) {
-    set(error, `Fetch models failed: ${(cause as Error).message}`)
-  } finally {
-    set(fetchingModels, false)
   }
 }
 
@@ -2744,37 +2751,6 @@ function EndpointTile({ label, value }: { label: string; value: string }) {
   )
 }
 
-// A quiet naming control: shows the value that will actually be saved, with an
-// edit icon that reveals an input. Used for the optional provider name and key
-// secret name, which default from the preset or provider name.
-function InlineNameField({
-  label,
-  value,
-  placeholder,
-  editing,
-  onEdit,
-  onChange
-}: {
-  label: string
-  value: string
-  placeholder: string
-  editing: boolean
-  onEdit: () => void
-  onChange: (value: string) => void
-}) {
-  if (editing) {
-    return <Input label={label} placeholder={placeholder} value={value} onChange={onChange} />
-  }
-  return (
-    <Row justify="between" align="center" gap="sm">
-      <Text size="sm" muted truncate>
-        {label}: {value}
-      </Text>
-      <IconButton size="xs" icon="edit" label={`Edit ${label.toLowerCase()}`} tooltip={`Edit ${label.toLowerCase()}`} onPress={onEdit} />
-    </Row>
-  )
-}
-
 // A repeatable key row for the add-provider forms. Mirrors the provider card's
 // pool editor: paste a key, see what it will be saved as, and open Options to
 // name it or set priority/limits.
@@ -4184,7 +4160,7 @@ function ProviderEditPage({ name }: { name: string }) {
   }
   return (
     <FullPage
-      title={`Edit provider · ${provider.displayName || provider.name}`}
+      title={provider.displayName || provider.name}
       onBack={() => {
         closeModelPicker()
         set(providerEditFor, '')
@@ -4418,6 +4394,15 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
             </Box>
             <Box shrink={false}>
               <Row gap="xs" align="center">
+                {enabled ? (
+                  <IconButton
+                    size="xs"
+                    icon="activity"
+                    label={`Test provider ${provider.name}`}
+                    tooltip="Test provider"
+                    onPress={() => void testProvider(provider.name)}
+                  />
+                ) : null}
                 <IconButton
                   size="xs"
                   icon="edit"
@@ -4495,35 +4480,22 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
           ) : null}
         </Stack>
 
-        {enabled ? (
-          <>
-            <Row gap="xs" wrap align="center">
-              <Button size="xs" variant="outline" icon="activity" onPress={() => void testProvider(provider.name)}>
-                Test
+        {enabled && note?.provider === provider.name ? (
+          <Row gap="xs" align="center" wrap>
+            <Text size="xs" tone={note.tone} muted={note.tone === 'neutral'}>
+              {note.text}
+            </Text>
+            {detected?.provider === provider.name ? (
+              <Button size="xs" variant="ghost" onPress={() => void saveDetectedUsage(provider.name)}>
+                Save usage source
               </Button>
-              <Button size="xs" variant="ghost" icon="search" disabled={read(fetchingModels)} onPress={() => void discover(provider.name)}>
-                Fetch models
-              </Button>
-            </Row>
-
-            {note?.provider === provider.name ? (
-              <Row gap="xs" align="center" wrap>
-                <Text size="xs" tone={note.tone} muted={note.tone === 'neutral'}>
-                  {note.text}
-                </Text>
-                {detected?.provider === provider.name ? (
-                  <Button size="xs" variant="ghost" onPress={() => void saveDetectedUsage(provider.name)}>
-                    Save usage source
-                  </Button>
-                ) : null}
-                {note.action === 'configure' ? (
-                  <Button size="xs" variant="ghost" onPress={() => startEditProvider(provider)}>
-                    Set up
-                  </Button>
-                ) : null}
-              </Row>
             ) : null}
-          </>
+            {note.action === 'configure' ? (
+              <Button size="xs" variant="ghost" onPress={() => startEditProvider(provider)}>
+                Set up
+              </Button>
+            ) : null}
+          </Row>
         ) : null}
 
         {read(confirmTarget) === `provider:${provider.name}` ? (
@@ -5584,6 +5556,19 @@ function Usage() {
 function AddProviderPage() {
   const mode = read(addMode)
   const preset = findPreset(read(presetId))
+  const addedPresets = addedPresetIds()
+  const chosenPresetAdded = Boolean(read(presetId)) && addedPresets.has(read(presetId))
+  const customNameProblem = read(customName).trim() ? customProviderNameProblem(read(customName)) : ''
+  const presetText = read(presetFilter).trim()
+  const presetChosenLabel = preset ? presetLabel(preset) : ''
+  // The field shows the chosen label after a pick; that text is not a filter.
+  const presetNeedle = presetText === presetChosenLabel ? '' : presetText
+  const presetListOpen = read(presetOpen)
+  // Match the label the field shows ("Name — id"): a needle that still holds
+  // part of the chosen label (em dash and all) keeps matching after an edit.
+  const presetMatches = presetListOpen
+    ? read(presetList).filter((item) => !presetNeedle || matchesFilter(presetLabel(item), presetNeedle))
+    : []
   return (
     <FullPage
       title="Add provider"
@@ -5594,7 +5579,7 @@ function AddProviderPage() {
             icon="check"
             label="Add provider"
             short="Add"
-            disabled={!read(presetId)}
+            disabled={!read(presetId) || chosenPresetAdded}
             onPress={() => void addPresetProvider()}
           />
         ) : mode === 'custom' ? (
@@ -5602,6 +5587,7 @@ function AddProviderPage() {
             icon="add"
             label="Add provider"
             short="Add"
+            disabled={Boolean(customNameProblem)}
             onPress={() => void addCustomProvider()}
           />
         ) : null
@@ -5626,7 +5612,6 @@ function AddProviderPage() {
               tone={read(addMode) === 'custom' ? 'accent' : undefined}
               onPress={() => {
                 switchAddMode('custom')
-                set(presetNameEditing, false)
                 set(presetKeys, [blankKeyDraft()])
               }}
             >
@@ -5647,26 +5632,69 @@ function AddProviderPage() {
 
           {read(addMode) === 'preset' ? (
             <Stack gap="sm">
-              <Input
-                label="Search presets"
-                labelHidden
-                type="search"
-                placeholder="Search presets by name or id"
-                value={read(presetFilter)}
-                onChange={(value) => set(presetFilter, value)}
-              />
-              <Select
-                label="Preset"
-                value={read(presetId)}
-                placeholder="Choose a provider preset"
-                options={presetOptionsList()}
-                onChange={choosePreset}
-              />
-              {read(presetFilter).trim() ? (
-                <Text muted size="xs">
-                  {presetOptionsList().length
-                    ? `${presetOptionsList().length} of ${read(presetList).length} presets match.`
-                    : 'No presets match the search.'}
+              <Row gap="xs" align="center">
+                <Box grow>
+                  <Input
+                    label="Preset"
+                    labelHidden
+                    type="search"
+                    placeholder="Search a provider preset by name or id"
+                    value={read(presetFilter)}
+                    onChange={(value) => {
+                      set(presetFilter, value)
+                      if (value.trim() !== presetChosenLabel) {
+                        set(presetId, '')
+                        set(presetOpen, true)
+                      }
+                    }}
+                    onSubmit={() => {
+                      const first = presetMatches.find((item) => !addedPresets.has(item.id))
+                      if (presetNeedle && first) choosePreset(first)
+                    }}
+                  />
+                </Box>
+                <IconButton
+                  size="xs"
+                  variant="ghost"
+                  icon={presetListOpen ? 'collapse' : 'expand'}
+                  label={presetListOpen ? 'Hide presets' : 'Show presets'}
+                  tooltip={presetListOpen ? 'Hide presets' : 'Show presets'}
+                  onPress={() => set(presetOpen, !presetListOpen)}
+                />
+              </Row>
+              {presetListOpen ? (
+                presetMatches.length ? (
+                  <>
+                    <Box maxHeight={280} scroll="y">
+                      <List>
+                        {presetMatches.slice(0, 80).map((item) => (
+                          <ListItem
+                            key={item.id}
+                            title={item.name}
+                            description={addedPresets.has(item.id) ? `${item.id} · added` : item.id}
+                            icon={addedPresets.has(item.id) ? 'check' : undefined}
+                            current={item.id === read(presetId)}
+                            disabled={addedPresets.has(item.id)}
+                            onPress={() => choosePreset(item)}
+                          />
+                        ))}
+                      </List>
+                    </Box>
+                    {presetMatches.length > 80 ? (
+                      <Text muted size="xs">
+                        Showing 80 of {presetMatches.length} matches — keep typing to narrow them.
+                      </Text>
+                    ) : null}
+                  </>
+                ) : (
+                  <Text muted size="xs">
+                    {presetNeedle ? `No presets match "${presetNeedle}".` : 'No presets are available.'}
+                  </Text>
+                )
+              ) : null}
+              {chosenPresetAdded ? (
+                <Text size="xs" tone="warning">
+                  This preset is already added. Remove that provider or pick another preset.
                 </Text>
               ) : null}
               <Text muted size="xs">
@@ -5678,14 +5706,13 @@ function AddProviderPage() {
                   {preset.defaultModels.length > 8 ? ` +${preset.defaultModels.length - 8} more` : ''}
                 </Text>
               ) : null}
-              <InlineNameField
-                label="Provider name"
-                value={presetProviderName()}
-                placeholder={presetProviderName()}
-                editing={read(presetNameEditing)}
-                onEdit={() => set(presetNameEditing, true)}
-                onChange={(value) => set(presetName, value)}
-              />
+              {preset ? (
+                <Row justify="between" align="center" gap="sm">
+                  <Text size="sm" muted truncate>
+                    Provider name: {presetProviderName()}
+                  </Text>
+                </Row>
+              ) : null}
               <FormGroup title="Keys" description="Stored in Orca's secret store.">
                 <KeyDraftRows
                   drafts={read(presetKeys)}
@@ -5729,6 +5756,11 @@ function AddProviderPage() {
                   <Input label="Name" labelHidden placeholder="my-provider" value={read(customName)} onChange={(value) => set(customName, value)} />
                 </Box>
               </Row>
+              {customNameProblem ? (
+                <Text size="xs" tone="danger">
+                  {customNameProblem}
+                </Text>
+              ) : null}
               <Switch
                 label="Enabled"
                 checked={read(customEnabled)}
@@ -5880,8 +5912,8 @@ function Providers() {
           Providers are the model services your agents reach through the gateway — OpenAI, Anthropic, Gemini, a local
           server, a free web-chat account, or any compatible endpoint. Each owns its endpoints, protocols, model list
           and key pool. Keys are rotated by priority and weight, stored only as names in Orca's secret store, and a
-          provider is skipped while its circuit is open. Use <Code>Test all</Code> to check connectivity and{' '}
-          a provider's <Code>Fetch models</Code> button to pick which models it offers.
+          provider is skipped while its circuit is open. Use <Code>Test all</Code> to check connectivity; open a
+          provider's editor to pick which models it offers.
         </Text>
       </InfoBanner>
 

@@ -1930,8 +1930,19 @@ function validateConfig(next) {
   // Without a synced catalog every catalog-only preset id looks unknown, so
   // only a loaded catalog can tell a removed preset from a valid one.
   const catalogLoaded = Object.keys(modelsDevCatalog).length > 0
+  const names = new Set()
+  const presets = new Set()
   for (const provider of next.providers) {
     if (!provider?.name) return 'each provider needs a name'
+    const name = String(provider.name).trim().toLowerCase().replace(/[^a-z0-9-_]+/g, '-')
+    if (names.has(name)) return `provider ${name} appears more than once`
+    names.add(name)
+    // A preset is one provider per preset id, regardless of the display name
+    // picked when it was added (OpenCode's existing-provider-ID rule).
+    if (provider.type === 'preset' && provider.preset) {
+      if (presets.has(provider.preset)) return `preset ${provider.preset} is added more than once`
+      presets.add(provider.preset)
+    }
     if (provider.preset && catalogLoaded && !presetFor(provider.preset, modelsDevCatalog)) {
       return `provider ${provider.name} names unknown preset ${provider.preset}`
     }
@@ -2644,6 +2655,13 @@ export default async function activate(orca) {
     if (!provider) {
       const error = new Error(`unknown preset: ${presetId}`)
       error.code = 'invalid_params'
+      throw error
+    }
+    // Preset identity is the preset id, not the provider name: renaming a
+    // preset provider must not make the same preset addable a second time.
+    if (provider.type === 'preset' && config.providers.some((item) => item.preset === provider.preset)) {
+      const error = new Error(`preset already added: ${provider.preset}`)
+      error.code = 'conflict'
       throw error
     }
     if (config.providers.some((item) => item.name === provider.name)) {
