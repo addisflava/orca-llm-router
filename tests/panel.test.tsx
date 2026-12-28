@@ -1466,7 +1466,7 @@ test('a failed provider test is shown as an error, not a success message', async
   const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
   try {
     await app.settled()
-    await app.press({ text: 'Test' })
+    await app.press({ label: 'Test provider anthropic' })
     await app.settled()
     const callouts = app.findAll({ type: 'Callout' })
     assert.ok(callouts.some((callout) => callout.props.title === 'Something went wrong'), 'a failed test uses the error callout')
@@ -1492,7 +1492,7 @@ test('the status poll leaves a failure message in place', async () => {
   const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
   try {
     await app.settled()
-    await app.press({ text: 'Test' })
+    await app.press({ label: 'Test provider anthropic' })
     await app.settled()
     assert.ok(app.find({ text: /anthropic failed/ }), 'the failure is shown before the poll')
     await new Promise((resolve) => setTimeout(resolve, 5_500))
@@ -1558,7 +1558,7 @@ test('the provider switch lives in the edit form and saves the provider flag', a
     assert.equal(saved?.providers?.[0]?.enabled, false, 'saving writes the provider flag')
     assert.ok(app.find({ text: 'off' }), 'the list marks a switched-off provider')
     assert.equal(app.findAll({ text: 'Keys' }).length, 0, 'a switched-off provider collapses to its title row')
-    assert.equal(app.findAll({ text: 'Test' }).length, 0, 'a collapsed row hides its actions')
+    assert.equal(app.findAll({ label: 'Test provider anthropic' }).length, 0, 'a collapsed row hides its actions')
     await app.press({ label: 'Edit provider anthropic' })
     await app.settled()
     const reopen = app.find({ label: 'Enabled' })

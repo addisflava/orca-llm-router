@@ -4394,6 +4394,15 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
             </Box>
             <Box shrink={false}>
               <Row gap="xs" align="center">
+                {enabled ? (
+                  <IconButton
+                    size="xs"
+                    icon="activity"
+                    label={`Test provider ${provider.name}`}
+                    tooltip="Test provider"
+                    onPress={() => void testProvider(provider.name)}
+                  />
+                ) : null}
                 <IconButton
                   size="xs"
                   icon="edit"
@@ -4471,32 +4480,22 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
           ) : null}
         </Stack>
 
-        {enabled ? (
-          <>
-            <Row gap="xs" wrap align="center">
-              <Button size="xs" variant="outline" icon="activity" onPress={() => void testProvider(provider.name)}>
-                Test
+        {enabled && note?.provider === provider.name ? (
+          <Row gap="xs" align="center" wrap>
+            <Text size="xs" tone={note.tone} muted={note.tone === 'neutral'}>
+              {note.text}
+            </Text>
+            {detected?.provider === provider.name ? (
+              <Button size="xs" variant="ghost" onPress={() => void saveDetectedUsage(provider.name)}>
+                Save usage source
               </Button>
-            </Row>
-
-            {note?.provider === provider.name ? (
-              <Row gap="xs" align="center" wrap>
-                <Text size="xs" tone={note.tone} muted={note.tone === 'neutral'}>
-                  {note.text}
-                </Text>
-                {detected?.provider === provider.name ? (
-                  <Button size="xs" variant="ghost" onPress={() => void saveDetectedUsage(provider.name)}>
-                    Save usage source
-                  </Button>
-                ) : null}
-                {note.action === 'configure' ? (
-                  <Button size="xs" variant="ghost" onPress={() => startEditProvider(provider)}>
-                    Set up
-                  </Button>
-                ) : null}
-              </Row>
             ) : null}
-          </>
+            {note.action === 'configure' ? (
+              <Button size="xs" variant="ghost" onPress={() => startEditProvider(provider)}>
+                Set up
+              </Button>
+            ) : null}
+          </Row>
         ) : null}
 
         {read(confirmTarget) === `provider:${provider.name}` ? (
