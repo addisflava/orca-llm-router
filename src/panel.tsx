@@ -1184,22 +1184,6 @@ async function copyProviderKey(secretKey: string) {
   }
 }
 
-async function discover(name: string) {
-  set(error, '')
-  flash('')
-  set(fetchingModels, true)
-  try {
-    const result = await plugin.request('router.discoverModels', { provider: name })
-    const knownIds = (configProvider(name)?.models ?? []).map((model) => model.id)
-    openModelPicker(`provider:${name}`, result.models, knownIds)
-    flash(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to save.`)
-  } catch (cause) {
-    set(error, `Fetch models failed: ${(cause as Error).message}`)
-  } finally {
-    set(fetchingModels, false)
-  }
-}
-
 // The picker is global so only one fetched list is open at a time: a list on
 // another provider (or in the add/edit form) closes when a new fetch lands.
 function openModelPicker(token: string, fetched: string[], existingIds: string[]) {
@@ -4493,9 +4477,6 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
               <Button size="xs" variant="outline" icon="activity" onPress={() => void testProvider(provider.name)}>
                 Test
               </Button>
-              <Button size="xs" variant="ghost" icon="search" disabled={read(fetchingModels)} onPress={() => void discover(provider.name)}>
-                Fetch models
-              </Button>
             </Row>
 
             {note?.provider === provider.name ? (
@@ -5932,8 +5913,8 @@ function Providers() {
           Providers are the model services your agents reach through the gateway — OpenAI, Anthropic, Gemini, a local
           server, a free web-chat account, or any compatible endpoint. Each owns its endpoints, protocols, model list
           and key pool. Keys are rotated by priority and weight, stored only as names in Orca's secret store, and a
-          provider is skipped while its circuit is open. Use <Code>Test all</Code> to check connectivity and{' '}
-          a provider's <Code>Fetch models</Code> button to pick which models it offers.
+          provider is skipped while its circuit is open. Use <Code>Test all</Code> to check connectivity; open a
+          provider's editor to pick which models it offers.
         </Text>
       </InfoBanner>
 

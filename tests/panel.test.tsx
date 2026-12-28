@@ -93,7 +93,9 @@ test('model picker filters fetched models and adds only the selected ones', asyn
   await new Promise((resolve) => setTimeout(resolve, 20))
   await app.settled()
 
-  await app.press(app.findAll({ text: 'Fetch models' })[0])
+  await app.press({ label: 'Edit provider anthropic' })
+  assert.ok(app.find({ label: 'Base URL' }), 'the provider editor opens')
+  await app.press({ text: 'Fetch models' })
   assert.ok(app.find({ label: 'Filter models' }), 'picker opens after fetching')
 
   assert.equal(app.valueOf({ label: 'existing-model' }), true, 'saved models start selected')
@@ -118,6 +120,9 @@ test('model picker filters fetched models and adds only the selected ones', asyn
   await app.press({ text: 'Select shown' })
   assert.equal(app.valueOf({ label: 'new-alpha' }), true, 'select shown checks filtered models')
   await app.press({ text: 'Apply' })
+  assert.ok(app.find({ label: 'Base URL' }), 'Apply returns to the provider editor')
+  assert.equal(app.find({ label: 'Filter models' }), null, 'picker closes after applying')
+  await app.press({ text: 'Save' })
 
   assert.ok(saved, 'config saved')
   const models = saved.providers[0].models ?? []
@@ -126,7 +131,6 @@ test('model picker filters fetched models and adds only the selected ones', asyn
     ['custom-extra', 'new-alpha'],
     'only selected fetched models are saved and unseen extras are kept'
   )
-  assert.equal(app.find({ label: 'Filter models' }), null, 'picker closes after saving')
   await app.unmount()
 })
 
@@ -1554,7 +1558,7 @@ test('the provider switch lives in the edit form and saves the provider flag', a
     assert.equal(saved?.providers?.[0]?.enabled, false, 'saving writes the provider flag')
     assert.ok(app.find({ text: 'off' }), 'the list marks a switched-off provider')
     assert.equal(app.findAll({ text: 'Keys' }).length, 0, 'a switched-off provider collapses to its title row')
-    assert.equal(app.findAll({ text: 'Fetch models' }).length, 0, 'a collapsed row hides its actions')
+    assert.equal(app.findAll({ text: 'Test' }).length, 0, 'a collapsed row hides its actions')
     await app.press({ label: 'Edit provider anthropic' })
     await app.settled()
     const reopen = app.find({ label: 'Enabled' })
