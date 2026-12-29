@@ -59,8 +59,11 @@ import {
   mergeOpenCodeConfig,
   agentProfileFor,
   providerFromPreset,
+  presetSupported,
   resolvedPreset,
   catalogModelsForPreset,
+  catalogModeName,
+  protocolsFromNpm,
   stripPresetUrls,
   isWebChatTransport,
   webchatCatalog,
@@ -2145,6 +2148,8 @@ export default async function activate(orca) {
     getPriceCatalog: () => priceCatalog,
     getModelLimits: modelsDevLimitsForProvider,
     getModelName: modelsDevNameForProvider,
+    getModelProtocols: modelsDevProtocolsForProvider,
+    getModelRoute: modelsDevRouteForProvider,
     fetchImpl: observedFetch.fetch,
     observeFetch: observedFetch.observe,
     initialState: storedRuntime.ok ? storedRuntime.value : null,
@@ -2491,7 +2496,7 @@ export default async function activate(orca) {
     // baseUrl and defaultModels come from the synced models.dev catalog where
     // the preset follows it, else from the local preset.
     presets: allPresets(modelsDevCatalog)
-      .filter((preset) => !preset.transport && presetRoutable(preset, modelsDevCatalog))
+      .filter((preset) => !preset.transport && presetSupported(preset) && presetRoutable(preset, modelsDevCatalog))
       .map((preset) => resolvedPreset(preset, modelsDevCatalog)),
     // Custom provider templates prefill the Custom provider form; they are
     // not presets and never touch models.dev.
@@ -2658,6 +2663,11 @@ export default async function activate(orca) {
     }
   })
   registerPanel(orca, 'router.provider.addPreset', async ({ presetId, name, secretKey, value }) => {
+    if (!presetSupported({ id: presetId })) {
+      const error = new Error(`preset is not supported by this router: ${presetId}`)
+      error.code = 'invalid_params'
+      throw error
+    }
     const provider = providerFromPreset(presetId, { name, apiKeySecretKey: secretKey, catalog: modelsDevCatalog })
     if (!provider) {
       const error = new Error(`unknown preset: ${presetId}`)
@@ -3263,9 +3273,15 @@ function modelLimitsIndex(provider) {
   for (const [id, model] of Object.entries(provider?.models ?? {})) {
     const limits = modelsDevLimits(model)
     if (!limits.contextWindow && !limits.maxOutput) continue
-    index.set(String(id).trim().toLowerCase(), limits)
+    const keys = [String(id).trim().toLowerCase()]
     const canonical = String(model?.canonical_model_id ?? model?.canonical_id ?? '').trim().toLowerCase()
-    if (canonical && !index.has(canonical)) index.set(canonical, limits)
+    if (canonical) keys.push(canonical)
+    for (const mode of Object.keys(model?.experimental?.modes ?? {})) {
+      if (mode) keys.push(`${String(id)}-${mode}`.toLowerCase())
+    }
+    for (const key of keys) {
+      if (key && !index.has(key)) index.set(key, limits)
+    }
   }
   return index
 }
@@ -3285,8 +3301,65 @@ function modelNameIndex(provider) {
     index.set(String(id).trim().toLowerCase(), name)
     const canonical = String(model?.canonical_model_id ?? model?.canonical_id ?? '').trim().toLowerCase()
     if (canonical && !index.has(canonical)) index.set(canonical, name)
+    for (const mode of Object.keys(model?.experimental?.modes ?? {})) {
+      if (!mode) continue
+      const modeId = `${String(id)}-${mode}`.toLowerCase()
+      if (!index.has(modeId)) index.set(modeId, catalogModeName(name, mode))
+    }
   }
   return index
+}
+
+function modelProtocolsIndex(provider) {
+  const index = new Map()
+  const defaultNpm = provider?.npm
+  for (const [id, model] of Object.entries(provider?.models ?? {})) {
+    const protocols = protocolsFromNpm(model?.provider?.npm ?? defaultNpm)
+    if (!protocols.length) continue
+    const keys = [String(id).trim().toLowerCase()]
+    const canonical = String(model?.canonical_model_id ?? model?.canonical_id ?? '').trim().toLowerCase()
+    if (canonical) keys.push(canonical)
+    for (const mode of Object.keys(model?.experimental?.modes ?? {})) {
+      if (mode) keys.push(`${String(id)}-${mode}`.toLowerCase())
+    }
+    for (const key of keys) {
+      if (key && !index.has(key)) index.set(key, protocols)
+    }
+  }
+  return index
+}
+
+// Experimental mode models share a base catalog model but may add request
+// body fields or headers (`experimental.modes.<mode>.provider`). The synthetic
+// model id is local; the upstream model id is the base model's id.
+function modelRoutesIndex(provider) {
+  const index = new Map()
+  for (const [id, model] of Object.entries(provider?.models ?? {})) {
+    for (const [mode, options] of Object.entries(model?.experimental?.modes ?? {})) {
+      if (!mode) continue
+      const headers = {}
+      for (const [key, value] of Object.entries(options?.provider?.headers ?? {})) {
+        if (typeof value === 'string' || typeof value === 'number') headers[key] = String(value)
+      }
+      const body = options?.provider?.body && typeof options.provider.body === 'object' && !Array.isArray(options.provider.body)
+        ? structuredClone(options.provider.body)
+        : {}
+      const route = { upstreamId: String(model?.id ?? id), headers, body }
+      index.set(`${String(id)}-${mode}`.toLowerCase(), route)
+    }
+  }
+  return index
+}
+
+function modelsDevProviderIndex(catalog, build) {
+  const result = new Map()
+  for (const [providerId, provider] of Object.entries(catalog ?? {})) {
+    const index = build(provider)
+    if (!index.size) continue
+    const id = String(providerId).trim().toLowerCase()
+    if (id) result.set(id, index)
+  }
+  return result
 }
 
 function modelsDevNamesByIndex(catalog, key) {
@@ -3338,9 +3411,37 @@ function modelsDevIndexes(catalog) {
     byApi: modelsDevIndex(catalog),
     byId: modelsDevLimitsById(catalog),
     namesByApi: modelsDevNamesByIndex(catalog, 'api'),
-    namesById: modelsDevNamesByIndex(catalog, 'id')
+    namesById: modelsDevNamesByIndex(catalog, 'id'),
+    protocolsById: modelsDevProviderIndex(catalog, modelProtocolsIndex),
+    routesById: modelsDevProviderIndex(catalog, modelRoutesIndex)
   }
   return modelsDevIndexesCache
+}
+
+function modelsDevProviderModelIndex(provider, modelId, catalog, field) {
+  if (!provider || !modelId || isWebChatTransport(provider)) return null
+  const presetId = typeof provider.preset === 'string' ? provider.preset.trim().toLowerCase() : ''
+  if (!presetId) return null
+  const { [field]: byId } = modelsDevIndexes(catalog)
+  const index = byId?.get(presetId)
+  if (!index) return null
+  for (const candidate of modelsDevCandidates(modelId)) {
+    const hit = index.get(candidate)
+    if (hit) return hit
+  }
+  return null
+}
+
+// The models.dev protocol package list for one preset model (including
+// per-model SDK overrides such as opencode-go's Anthropic models).
+export function modelsDevProtocolsForProvider(provider, modelId, catalog = modelsDevCatalog) {
+  return modelsDevProviderModelIndex(provider, modelId, catalog, 'protocolsById')
+}
+
+// Request body/header overrides and upstream model id for a synthetic
+// experimental-mode model (`<model>-<mode>`); null for ordinary models.
+export function modelsDevRouteForProvider(provider, modelId, catalog = modelsDevCatalog) {
+  return modelsDevProviderModelIndex(provider, modelId, catalog, 'routesById')
 }
 
 // The models.dev limit for one configured provider/model, read the way

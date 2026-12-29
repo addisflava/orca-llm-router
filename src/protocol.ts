@@ -276,6 +276,8 @@ export interface ProviderPreset {
   capabilities: string[]
   defaultModels: string[]
   websiteUrl?: string
+  /** Environment variable names the upstream SDK reads for this provider. */
+  env?: string[]
   /** Native web-chat transport id (deepseek-web | qwen-web), when the preset drives a web subscription. */
   transport?: 'deepseek-web' | 'qwen-web'
   /** Usage scraper path, relative to the preset's base URL (or to `base` when it differs). */
@@ -613,6 +615,9 @@ export interface ProviderConfig {
     /** Display name; falls back to models.dev/catalog name, then the model id. */
     name?: string
     description?: string
+    /** Extra headers and request-body fields applied to outbound requests for this model. */
+    headers?: Record<string, string>
+    body?: Record<string, unknown>
     pricing?: unknown
     /** Cost rates in the models.dev / OpenCode shape: USD per million tokens. */
     cost?: { input?: number; output?: number; cache_read?: number; cache_write?: number; reasoning?: number }

@@ -102,15 +102,37 @@ export function compactModelCost(cost) {
  * — the same shape OpenCode caches — and the rates are normalized the way
  * `compactModelCost` does at sync time.
  */
+function mergeModelsDevCost(base, override) {
+  if (!override || typeof override !== 'object') return base
+  const result = { ...(base && typeof base === 'object' ? base : {}) }
+  for (const [key, value] of Object.entries(override)) {
+    const current = result[key]
+    if (
+      value && typeof value === 'object' && !Array.isArray(value)
+      && current && typeof current === 'object' && !Array.isArray(current)
+    ) {
+      result[key] = mergeModelsDevCost(current, value)
+    } else {
+      result[key] = value
+    }
+  }
+  return result
+}
+
 export function priceEntriesFromModelsDev(catalog) {
   const entries = []
   for (const [provider, entry] of Object.entries(catalog ?? {})) {
     const models = entry?.models
     if (!models || typeof models !== 'object') continue
     for (const [id, model] of Object.entries(models)) {
-      const rates = compactModelCost(model?.cost)
-      if (!rates) continue
-      entries.push({ provider, id, ...rates })
+      const baseCost = model?.cost
+      const rates = compactModelCost(baseCost)
+      if (rates) entries.push({ provider, id, ...rates })
+      for (const [mode, options] of Object.entries(model?.experimental?.modes ?? {})) {
+        if (!mode) continue
+        const modeRates = compactModelCost(mergeModelsDevCost(baseCost, options?.cost))
+        if (modeRates) entries.push({ provider, id: `${id}-${mode}`, ...modeRates })
+      }
     }
   }
   return entries

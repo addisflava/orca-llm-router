@@ -40,6 +40,8 @@ const {
   modelsDevLimitsForProvider,
   modelsDevName,
   modelsDevNameForProvider,
+  modelsDevProtocolsForProvider,
+  modelsDevRouteForProvider,
   extractModelName,
   fetchModels,
   restoreCodexGlobal,
@@ -53,6 +55,8 @@ import {
   DEFAULT_CONFIG,
   MODELS_DEV_URL_ALIASES,
   PRESET_OVERRIDES,
+  UNSUPPORTED_PRESET_IDS,
+  presetSupported,
   CUSTOM_PROVIDER_TEMPLATES,
   allPresets,
   presetFor,
@@ -74,6 +78,8 @@ import {
   detectAndConvertConfig,
   createSidecar,
   deriveAffinityKey,
+  requestSessionId,
+  isOpenCodeUpstream,
   fetchProviderUsage,
   probeProviderUsage,
   resolveUsageFetch,
@@ -90,6 +96,9 @@ import {
   normalizeConfig,
   resolveModelName,
   catalogModelsForPreset,
+  catalogModelProtocols,
+  catalogModelApis,
+  catalogModeName,
   normalizeResponsesCustomTools,
   openAIResponseToResponses,
   openAIResponseToAnthropic,
@@ -662,9 +671,35 @@ test('the preset list is the models.dev catalog plus the local overrides', () =>
   assert.deepEqual(allPresets({}).map((preset) => preset.id).sort(), PRESET_OVERRIDES.map((preset) => preset.id).sort())
 })
 
+test('special-auth presets stay in the catalog but out of the picker', () => {
+  const catalog = {
+    azure: { name: 'Azure', npm: '@ai-sdk/azure', models: { 'gpt-5': { name: 'GPT-5' } } },
+    'github-copilot': { name: 'GitHub Copilot', api: 'https://api.githubcopilot.com', npm: '@ai-sdk/openai-compatible', models: { 'gpt-5': { name: 'GPT-5' } } },
+    'cloudflare-workers-ai': {
+      name: 'Cloudflare Workers AI',
+      api: 'https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1',
+      npm: '@ai-sdk/openai-compatible',
+      models: { '@cf/meta/llama': { name: 'Llama' } }
+    }
+  }
+  for (const id of ['azure', 'github-copilot']) {
+    const preset = presetFor(id, catalog)
+    assert.ok(preset, `${id} stays in allPresets`)
+    assert.equal(presetSupported(preset), false, `${id} is explicitly unsupported`)
+  }
+  assert.ok(UNSUPPORTED_PRESET_IDS.includes('amazon-bedrock'))
+  assert.ok(UNSUPPORTED_PRESET_IDS.includes('gitlab'))
+  assert.ok(UNSUPPORTED_PRESET_IDS.includes('sap-ai-core'))
+  // A placeholder-only preset is still routable=false and not shown; a normal
+  // provider remains supported.
+  assert.equal(presetRoutable(presetFor('cloudflare-workers-ai', catalog), catalog), false)
+  assert.equal(presetSupported(presetFor('cloudflare-workers-ai', catalog)), true)
+  assert.equal(presetSupported(presetFor('openai', catalog)), true)
+})
+
 test('a preset with no address is not routable and stays out of the picker', () => {
   const catalog = {
-    cohere: { name: 'Cohere', npm: 'cohere-ai', models: { command: {} } },
+    'sap-ai-core': { name: 'SAP AI Core', npm: 'sap-ai-provider', models: { command: {} } },
     groq: { name: 'Groq', npm: '@ai-sdk/groq', models: { 'llama-3.3-70b': {} } },
     xai: { name: 'xAI', npm: '@ai-sdk/xai', models: {} },
     deepseek: { name: 'DeepSeek', api: 'https://api.deepseek.com', npm: '@ai-sdk/openai-compatible', models: {} },
@@ -674,8 +709,8 @@ test('a preset with no address is not routable and stays out of the picker', () 
       npm: '@ai-sdk/openai-compatible', models: {}
     }
   }
-  // models.dev carries no `api` for cohere and there is no local fallback.
-  assert.equal(presetRoutable(presetFor('cohere', catalog), catalog), false)
+  // models.dev carries no `api` for sap-ai-core and there is no local fallback.
+  assert.equal(presetRoutable(presetFor('sap-ai-core', catalog), catalog), false)
   // An SDK-only provider whose default URL PRESET_OVERRIDES spells out resolves.
   assert.equal(presetRoutable(presetFor('groq', catalog), catalog), true)
   assert.equal(presetRoutable(presetFor('xai', catalog), catalog), true)
@@ -769,6 +804,133 @@ test('a preset endpoint follows the catalog per-model API (opencode-go Anthropic
   const hydrated = applyPresetUrls({ providers: [providerFromPreset('opencode-go', { name: 'opencode-go', catalog })] }, catalog).providers[0]
   assert.equal(hydrated.baseUrl, 'https://opencode.ai/inference/go/openai/v1')
   assert.deepEqual(hydrated.endpoints, endpoints)
+})
+
+test('preset protocols follow per-model provider.npm overrides without a per-model api', () => {
+  const catalog = {
+    opencode: {
+      name: 'OpenCode Zen',
+      api: 'https://opencode.ai/zen/v1',
+      npm: '@ai-sdk/openai-compatible',
+      models: {
+        'claude-sonnet-4': { name: 'Claude Sonnet 4', provider: { npm: '@ai-sdk/anthropic' } },
+        'gemini-3-flash': { name: 'Gemini 3 Flash', provider: { npm: '@ai-sdk/google' } },
+        'gpt-5': { name: 'GPT-5', provider: { npm: '@ai-sdk/openai' } },
+        'deepseek-v4-flash': { name: 'DeepSeek V4 Flash' }
+      }
+    }
+  }
+  const preset = presetFor('opencode', catalog)
+  assert.deepEqual([...preset.capabilities].sort(), [
+    'anthropic_messages',
+    'gemini_generate_content',
+    'openai_chat_completions',
+    'openai_responses'
+  ])
+  // All protocols share the provider base URL when models only override npm.
+  assert.deepEqual(resolvePresetEndpoints(preset, catalog), [
+    { baseUrl: 'https://opencode.ai/zen/v1', protocols: ['openai', 'anthropic', 'gemini', 'responses'] }
+  ])
+  assert.deepEqual(catalogModelProtocols(catalog.opencode)['claude-sonnet-4'], ['anthropic'])
+  assert.deepEqual(catalogModelProtocols(catalog.opencode)['gpt-5'], ['openai', 'responses'])
+})
+
+test('catalogModelApis inherits the provider SDK package for a per-model API override', () => {
+  const entry = {
+    api: 'https://api.example.test/v1',
+    npm: '@ai-sdk/anthropic',
+    models: {
+      inherits: { provider: { api: 'https://alt.example.test/v1' } },
+      overrides: { provider: { api: 'https://openai.example.test/v1', npm: '@ai-sdk/openai-compatible' } },
+      same: { provider: { api: 'https://api.example.test/v1', npm: '@ai-sdk/openai' } }
+    }
+  }
+  assert.deepEqual(catalogModelApis(entry), {
+    inherits: { api: 'https://alt.example.test/v1', protocol: 'anthropic' },
+    overrides: { api: 'https://openai.example.test/v1', protocol: 'openai' }
+  })
+})
+
+test('preset model lists filter status, disabled aliases and include experimental modes', () => {
+  const catalog = {
+    openai: {
+      name: 'OpenAI',
+      api: 'https://api.openai.com/v1',
+      npm: '@ai-sdk/openai',
+      models: {
+        'gpt-5.6': {
+          name: 'GPT-5.6',
+          status: 'active',
+          experimental: {
+            modes: {
+              fast: { cost: { input: 10, output: 60 }, provider: { body: { service_tier: 'priority' } } },
+              pro: { provider: { body: { reasoning: { mode: 'pro' } }, headers: { 'x-pro': '1' } } }
+            }
+          }
+        },
+        'old-model': { name: 'Old', status: 'deprecated' },
+        'alpha-model': { name: 'Alpha', status: 'alpha' },
+        'beta-model': { name: 'Beta', status: 'beta' },
+        'gpt-5-chat-latest': { name: 'Chat alias' }
+      }
+    },
+    openrouter: {
+      name: 'OpenRouter',
+      api: 'https://openrouter.ai/api/v1',
+      npm: '@openrouter/ai-sdk-provider',
+      models: {
+        'gpt-5-chat-latest': { name: 'Chat alias' },
+        'openai/gpt-5-chat': { name: 'Chat alias 2' },
+        keep: { name: 'Keep' }
+      }
+    }
+  }
+  assert.deepEqual(resolvePresetDefaultModels(presetFor('openai', catalog), catalog), [
+    'gpt-5.6',
+    'gpt-5.6-fast',
+    'gpt-5.6-pro',
+    'beta-model'
+  ])
+  assert.deepEqual(catalogModelsForPreset('openai', catalog), {
+    models: ['beta-model', 'gpt-5.6', 'gpt-5.6-fast', 'gpt-5.6-pro'],
+    names: {
+      'beta-model': 'Beta',
+      'gpt-5.6': 'GPT-5.6',
+      'gpt-5.6-fast': 'GPT-5.6 Fast',
+      'gpt-5.6-pro': 'GPT-5.6 Pro'
+    }
+  })
+  assert.deepEqual(catalogModelsForPreset('openrouter', catalog).models, ['keep'])
+  assert.equal(catalogModeName('GPT-5.6', 'fast'), 'GPT-5.6 Fast')
+})
+
+test('SDK-only preset fallbacks cover v0, merge-gateway and cohere', () => {
+  const catalog = {
+    v0: { name: 'v0', npm: '@ai-sdk/vercel', env: ['V0_API_KEY'], doc: 'https://sdk.vercel.ai/providers/ai-sdk-providers/vercel', models: { 'v0-1.0-md': { name: 'v0-1.0-md' } } },
+    'merge-gateway': { name: 'Merge Gateway', npm: 'merge-gateway-ai-sdk-provider', env: ['MERGE_GATEWAY_API_KEY'], doc: 'https://docs.merge.dev/merge-gateway', models: { 'openai/gpt-5.6-sol': { name: 'GPT-5.6 Sol' } } },
+    cohere: { name: 'Cohere', npm: '@ai-sdk/cohere', env: ['COHERE_API_KEY'], doc: 'https://docs.cohere.com/docs/models', models: { 'command-a-03-2025': { name: 'Command A' } } }
+  }
+  const expected = {
+    v0: 'https://api.v0.dev/v1',
+    'merge-gateway': 'https://api-gateway.merge.dev/v1/ai-sdk',
+    cohere: 'https://api.cohere.ai/compatibility/v1'
+  }
+  for (const [id, url] of Object.entries(expected)) {
+    const preset = presetFor(id, catalog)
+    assert.equal(resolvePresetBaseUrl(preset, catalog), url, `${id} base URL`)
+    assert.equal(presetRoutable(preset, catalog), true, `${id} is routable`)
+    assert.deepEqual(preset.env, catalog[id].env)
+    assert.equal(preset.websiteUrl, catalog[id].doc)
+  }
+})
+
+test('provider integration headers are present for the matching presets', () => {
+  const headersFor = (id) => PRESET_OVERRIDES.find((preset) => preset.id === id)?.headers ?? {}
+  assert.match(headersFor('anthropic')['anthropic-beta'], /interleaved-thinking/)
+  assert.equal(headersFor('cerebras')['X-Cerebras-3rd-Party-Integration'], 'orca-llm-router')
+  for (const id of ['kilo', 'llmgateway', 'nvidia', 'vercel', 'zenmux']) {
+    assert.ok(Object.keys(headersFor(id)).length, `${id} has default headers`)
+  }
 })
 
 test('preset suggested models follow the catalog', () => {
@@ -3940,6 +4102,29 @@ test('deriveAffinityKey prefers explicit headers, then body ids, then a stable p
   assert.equal(deriveAffinityKey({}, { model: 'm' }), '')
 })
 
+test('requestSessionId picks native agent session headers and metadata', () => {
+  const body = { prompt_cache_key: 'pc-1', metadata: { session_id: 'meta-1' } }
+  assert.equal(requestSessionId({ 'x-opencode-session': 'oc-1', session_id: 'codex-1' }, body), 'oc-1')
+  assert.equal(requestSessionId({ 'session-id': 'codex-dash' }, body), 'codex-dash')
+  assert.equal(requestSessionId({ session_id: 'codex-under' }, body), 'codex-under')
+  assert.equal(requestSessionId({ 'x-session-affinity': 'oc-ses' }, body), 'oc-ses')
+  assert.equal(requestSessionId({ 'x-claude-code-session-id': 'claude-ses' }, body), 'claude-ses')
+  assert.equal(requestSessionId({}, body), 'pc-1')
+  assert.equal(requestSessionId({}, { metadata: { session_id: 'meta-1' } }), 'meta-1')
+  assert.equal(requestSessionId({}, { model: 'm' }), '')
+  assert.equal(deriveAffinityKey({ session_id: 'codex-1' }, body), 'header:session_id:codex-1')
+  assert.equal(deriveAffinityKey({ 'x-session-affinity': 'oc-1' }, body), 'header:x-session-affinity:oc-1')
+  assert.equal(deriveAffinityKey({}, body), 'body:pc-1')
+})
+
+test('isOpenCodeUpstream recognizes presets and OpenCode hosts', () => {
+  assert.equal(isOpenCodeUpstream({ preset: 'opencode' }), true)
+  assert.equal(isOpenCodeUpstream({ preset: 'opencode-go' }), true)
+  assert.equal(isOpenCodeUpstream({ type: 'custom', baseUrl: 'https://opencode.ai/inference/go/openai/v1' }), true)
+  assert.equal(isOpenCodeUpstream({ type: 'custom', endpoints: [{ baseUrl: 'https://api.opencode.ai/v1' }] }), true)
+  assert.equal(isOpenCodeUpstream({ type: 'custom', baseUrl: 'https://api.example.test/v1' }), false)
+})
+
 test('dayKey buckets timestamps into local calendar days', () => {
   const date = new Date(2026, 10, 20, 23, 59, 59)
   assert.equal(dayKey(date.getTime()), '2026-11-20')
@@ -3960,6 +4145,236 @@ test('circuit breaker normalization is bounded', () => {
   assert.equal(normalizeCircuitBreaker({ failureThreshold: 0 }).failureThreshold, 1)
   assert.equal(normalizeCircuitBreaker({ cooldownMs: 10 }).cooldownMs, 1000)
   assert.equal(normalizeCircuitBreaker({ enabled: false }).enabled, false)
+})
+
+test('OpenCode Go upstream gets x-opencode-session from the agent session header', async () => {
+  const config = testConfig({
+    providers: [{
+      name: 'opencode-go',
+      type: 'preset',
+      preset: 'opencode-go',
+      baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+      protocols: ['openai'],
+      models: [{ id: 'glm-5.4' }],
+      keys: [{ id: 'k1', secretKey: 'opencode-key', enabled: true }]
+    }]
+  })
+  const seen = []
+  await withSidecar(
+    config,
+    async (url, init) => {
+      seen.push({ url, headers: init.headers })
+      return new Response(JSON.stringify({ id: 'r', choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    },
+    async (base) => {
+      const send = (headers, body = {}) => fetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({
+          model: 'opencode-go/glm-5.4',
+          messages: [{ role: 'user', content: 'hi' }],
+          ...body
+        })
+      })
+      assert.equal((await send({ session_id: 'codex-session-1', 'user-agent': 'codex_cli_rs/0.180.0' })).status, 200)
+      assert.equal((await send({ 'x-session-affinity': 'opencode-session-2' })).status, 200)
+      assert.equal((await send({ 'x-opencode-session': 'explicit-3' })).status, 200)
+      assert.equal((await send({ session_id: 'codex-session-4' }, { prompt_cache_key: 'pc-4' })).status, 200)
+      assert.equal(seen[0].headers['x-opencode-session'], 'codex-session-1')
+      assert.equal(seen[0].headers['user-agent'], 'codex_cli_rs/0.180.0')
+      assert.equal(seen[1].headers['x-opencode-session'], 'opencode-session-2')
+      assert.equal(seen[2].headers['x-opencode-session'], 'explicit-3')
+      assert.equal(seen[3].headers['x-opencode-session'], 'codex-session-4')
+    },
+    { 'opencode-key': 'oc_sk_test' }
+  )
+})
+
+test('preset per-model protocols route a model to its native upstream protocol', async () => {
+  const config = testConfig({
+    providers: [{
+      name: 'opencode-go',
+      type: 'preset',
+      preset: 'opencode-go',
+      baseUrl: 'https://opencode.ai/zen/go/v1',
+      endpoints: [{ baseUrl: 'https://opencode.ai/zen/go/v1', protocols: ['openai', 'anthropic'] }],
+      protocols: ['openai', 'anthropic'],
+      models: [{ id: 'minimax-m2.5' }, { id: 'deepseek-v4-flash' }],
+      keys: [{ id: 'k1', secretKey: 'opencode-key', enabled: true }]
+    }]
+  })
+  const seen = []
+  await withSidecar(
+    config,
+    async (url, init) => {
+      seen.push({ url, body: JSON.parse(init.body) })
+      if (url.endsWith('/messages')) {
+        return new Response(JSON.stringify({
+          id: 'msg', type: 'message', role: 'assistant', model: 'minimax-m2.5',
+          content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn',
+          usage: { input_tokens: 1, output_tokens: 1 }
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        id: 'r', choices: [{ message: { role: 'assistant', content: 'ok' } }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 }
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+    async (base) => {
+      const send = (model) => fetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }] })
+      })
+      assert.equal((await send('opencode-go/minimax-m2.5')).status, 200)
+      assert.equal((await send('opencode-go/deepseek-v4-flash')).status, 200)
+      assert.match(seen[0].url, /\/zen\/go\/v1\/messages$/)
+      assert.equal(seen[0].body.model, 'minimax-m2.5')
+      assert.match(seen[1].url, /\/zen\/go\/v1\/chat\/completions$/)
+      assert.equal(seen[1].body.model, 'deepseek-v4-flash')
+    },
+    { 'opencode-key': 'oc_sk_test' },
+    { getModelProtocols: (provider, modelId) => modelId === 'minimax-m2.5' ? ['anthropic'] : ['openai'] }
+  )
+})
+
+test('experimental mode models send the base upstream id with mode headers and body', async () => {
+  const config = testConfig({
+    providers: [{
+      name: 'openai',
+      type: 'preset',
+      preset: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      protocols: ['openai', 'responses'],
+      models: [{ id: 'gpt-5.6-fast' }],
+      keys: [{ id: 'k1', secretKey: 'openai-key', enabled: true }]
+    }]
+  })
+  const seen = []
+  await withSidecar(
+    config,
+    async (url, init) => {
+      seen.push({ url, headers: init.headers, body: JSON.parse(init.body) })
+      return new Response(JSON.stringify({
+        id: 'r', choices: [{ message: { role: 'assistant', content: 'ok' } }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 }
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+    async (base) => {
+      const res = await fetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'openai/gpt-5.6-fast',
+          reasoning: { effort: 'low' },
+          messages: [{ role: 'user', content: 'hi' }]
+        })
+      })
+      assert.equal(res.status, 200)
+      assert.equal(seen[0].body.model, 'gpt-5.6')
+      assert.equal(seen[0].body.service_tier, 'priority')
+      assert.deepEqual(seen[0].body.reasoning, { effort: 'low', mode: 'pro' })
+      assert.equal(seen[0].headers['x-mode'], 'fast')
+      assert.match(seen[0].url, /\/v1\/chat\/completions$/)
+    },
+    { 'openai-key': 'sk-test' },
+    {
+      getModelRoute: (provider, modelId) => modelId === 'gpt-5.6-fast'
+        ? { upstreamId: 'gpt-5.6', headers: { 'x-mode': 'fast' }, body: { service_tier: 'priority', reasoning: { mode: 'pro' } } }
+        : null
+    }
+  )
+})
+
+test('configured model headers and body apply to outbound requests', async () => {
+  const config = testConfig({
+    providers: [{
+      name: 'openai',
+      type: 'preset',
+      preset: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      protocols: ['openai', 'responses'],
+      models: [{
+        id: 'gpt-4o',
+        headers: { 'X-Config': 'yes' },
+        body: { service_tier: 'flex', metadata: { tag: 'a' } }
+      }],
+      keys: [{ id: 'k1', secretKey: 'openai-key', enabled: true }]
+    }]
+  })
+  const seen = []
+  await withSidecar(
+    config,
+    async (url, init) => {
+      seen.push({ headers: init.headers, body: JSON.parse(init.body) })
+      return new Response(JSON.stringify({
+        id: 'r', choices: [{ message: { role: 'assistant', content: 'ok' } }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 }
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+    async (base) => {
+      const res = await fetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'openai/gpt-4o',
+          messages: [{ role: 'user', content: 'hi' }],
+          bodyModeIgnored: true
+        })
+      })
+      assert.equal(res.status, 200)
+    },
+    { 'openai-key': 'sk-test' }
+  )
+  assert.equal(seen[0].headers['x-config'], 'yes')
+  assert.equal(seen[0].body.service_tier, 'flex')
+  assert.deepEqual(seen[0].body.metadata, { tag: 'a' })
+})
+
+test('preset default headers reach the upstream', async () => {
+  const config = testConfig({
+    providers: [{
+      name: 'anthropic',
+      type: 'preset',
+      preset: 'anthropic',
+      baseUrl: 'https://api.anthropic.com/v1',
+      protocols: ['anthropic'],
+      models: [{ id: 'claude-sonnet-4-5' }],
+      keys: [{ id: 'k1', secretKey: 'anthropic-key', enabled: true }]
+    }]
+  })
+  let seenHeaders = null
+  await withSidecar(
+    config,
+    async (url, init) => {
+      seenHeaders = init.headers
+      return new Response(JSON.stringify({
+        id: 'msg', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5',
+        content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 }
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+    async (base) => {
+      const res = await fetch(`${base}/v1/messages`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4-5',
+          max_tokens: 10,
+          messages: [{ role: 'user', content: 'hi' }]
+        })
+      })
+      assert.equal(res.status, 200)
+    },
+    { 'anthropic-key': 'sk-ant-test' }
+  )
+  assert.equal(
+    seenHeaders['anthropic-beta'],
+    'interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14'
+  )
 })
 
 test('cache affinity keeps a session on the same key, then rebinds a new session', async () => {
@@ -7615,6 +8030,30 @@ test('model display names resolve explicit, discovered, catalog, then selector',
   assert.equal(codex.get('fast').display_name, 'fast')
 })
 
+test('normalizeConfig keeps per-model header and body overrides', () => {
+  const config = normalizeConfig({
+    version: 5,
+    providers: [{
+      name: 'cloud',
+      baseUrl: 'https://cloud.example.test/v1',
+      protocols: ['openai'],
+      keys: [],
+      models: [
+        {
+          id: 'm',
+          headers: { 'X-Foo': '1', bad: null },
+          body: { service_tier: 'priority', nested: { a: 1 } }
+        },
+        { id: 'bad-headers', headers: ['nope'], body: [] }
+      ]
+    }]
+  })
+  assert.deepEqual(config.providers[0].models[0].headers, { 'X-Foo': '1' })
+  assert.deepEqual(config.providers[0].models[0].body, { service_tier: 'priority', nested: { a: 1 } })
+  assert.equal(config.providers[0].models[1].headers, undefined)
+  assert.equal(config.providers[0].models[1].body, undefined)
+})
+
 test('normalizeConfig keeps explicit model names and the discovery name cache', () => {
   const config = normalizeConfig({
     version: 5,
@@ -7884,6 +8323,56 @@ test('modelsDevLimitsById indexes by provider id, including providers with no ap
   assert.deepEqual(byId.get('openai').get('gpt-4.1'), { contextWindow: 1_047_576, maxOutput: 32_768 })
   // The URL index still skips a row with no api (it only serves custom providers).
   assert.equal(modelsDevIndex(catalog).has('https://api.openai.com/v1'), false)
+})
+
+test('modelsDevProtocols and modes resolve per model like OpenCode', () => {
+  const catalog = {
+    'opencode-go': {
+      api: 'https://opencode.ai/zen/go/v1',
+      npm: '@ai-sdk/openai-compatible',
+      models: {
+        'minimax-m2.5': { id: 'minimax-m2.5', name: 'MiniMax M2.5', provider: { npm: '@ai-sdk/anthropic' }, limit: { context: 200_000, output: 64_000 } },
+        'deepseek-v4-flash': { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', limit: { context: 128_000, output: 8_192 } }
+      }
+    },
+    openai: {
+      api: 'https://api.openai.com/v1',
+      npm: '@ai-sdk/openai',
+      models: {
+        'gpt-5.6': {
+          id: 'gpt-5.6',
+          name: 'GPT-5.6',
+          limit: { context: 400_000, output: 128_000 },
+          experimental: {
+            modes: {
+              fast: { provider: { body: { service_tier: 'priority' } } },
+              pro: { provider: { body: { reasoning: { mode: 'pro' } }, headers: { 'x-pro': '1' } } }
+            }
+          }
+        }
+      }
+    }
+  }
+  const go = { name: 'opencode-go', type: 'preset', preset: 'opencode-go', protocols: ['openai'], keys: [], models: [] }
+  assert.deepEqual(modelsDevProtocolsForProvider(go, 'minimax-m2.5', catalog), ['anthropic'])
+  assert.deepEqual(modelsDevProtocolsForProvider(go, 'deepseek-v4-flash', catalog), ['openai'])
+  assert.equal(modelsDevProtocolsForProvider({ name: 'custom', type: 'custom', baseUrl: 'https://opencode.ai/zen/go/v1' }, 'minimax-m2.5', catalog), null)
+
+  const openai = { name: 'openai', type: 'preset', preset: 'openai', protocols: ['openai', 'responses'], keys: [], models: [] }
+  assert.equal(modelsDevNameForProvider(openai, 'gpt-5.6-fast', catalog), 'GPT-5.6 Fast')
+  assert.deepEqual(modelsDevLimitsForProvider(openai, 'gpt-5.6-fast', catalog), { contextWindow: 400_000, maxOutput: 128_000 })
+  assert.deepEqual(modelsDevProtocolsForProvider(openai, 'gpt-5.6-fast', catalog), ['openai', 'responses'])
+  assert.deepEqual(modelsDevRouteForProvider(openai, 'gpt-5.6-fast', catalog), {
+    upstreamId: 'gpt-5.6',
+    headers: {},
+    body: { service_tier: 'priority' }
+  })
+  assert.deepEqual(modelsDevRouteForProvider(openai, 'gpt-5.6-pro', catalog), {
+    upstreamId: 'gpt-5.6',
+    headers: { 'x-pro': '1' },
+    body: { reasoning: { mode: 'pro' } }
+  })
+  assert.equal(modelsDevRouteForProvider(openai, 'gpt-5.6', catalog), null)
 })
 
 test('modelsDevNameForProvider resolves catalog names by preset id, URL alias and dated id', () => {

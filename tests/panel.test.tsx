@@ -2516,7 +2516,9 @@ test('a preset suggests up to eight models and counts the rest', async () => {
             name: 'Many Models',
             baseUrl: 'https://many.example/v1',
             capabilities: ['openai_chat_completions'],
-            defaultModels: many
+            defaultModels: many,
+            env: ['MANY_API_KEY'],
+            websiteUrl: 'https://many.example/docs'
           }
         ],
         templates: []
@@ -2535,6 +2537,8 @@ test('a preset suggests up to eight models and counts the rest', async () => {
     await app.press({ label: 'Many Models' })
     await app.settled()
     assert.ok(app.find({ text: 'Suggested models: m1, m2, m3, m4, m5, m6, m7, m8 +2 more' }), 'eight ids and a count')
+    assert.ok(app.find({ text: /Environment variables: MANY_API_KEY/ }), 'the preset shows its env hint')
+    assert.ok(app.find({ text: /Docs: https:\/\/many\.example\/docs/ }), 'the preset shows its docs link')
   } finally {
     await app.unmount()
   }

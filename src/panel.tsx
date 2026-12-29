@@ -5852,6 +5852,16 @@ function AddProviderPage() {
               <Text muted size="xs">
                 {presetDescription(preset)}
               </Text>
+              {preset?.env?.length ? (
+                <Text muted size="xs">
+                  Environment variables: {preset.env.join(', ')}. Keys entered here are stored in Orca's secret store.
+                </Text>
+              ) : null}
+              {preset?.websiteUrl ? (
+                <Text muted size="xs">
+                  Docs: {preset.websiteUrl}
+                </Text>
+              ) : null}
               {preset?.defaultModels.length ? (
                 <Text muted size="xs">
                   Suggested models: {preset.defaultModels.slice(0, 8).join(', ')}
