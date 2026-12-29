@@ -835,7 +835,7 @@ test('preset protocols follow per-model provider.npm overrides without a per-mod
   assert.deepEqual(catalogModelProtocols(catalog.opencode)['gpt-5'], ['openai', 'responses'])
 })
 
-test('catalogModelApis inherits the provider SDK package for a per-model API override', () => {
+test('catalogModelApis only uses a per-model api when the model names its protocol', () => {
   const entry = {
     api: 'https://api.example.test/v1',
     npm: '@ai-sdk/anthropic',
@@ -846,9 +846,36 @@ test('catalogModelApis inherits the provider SDK package for a per-model API ove
     }
   }
   assert.deepEqual(catalogModelApis(entry), {
-    inherits: { api: 'https://alt.example.test/v1', protocol: 'anthropic' },
     overrides: { api: 'https://openai.example.test/v1', protocol: 'openai' }
   })
+})
+
+test('alibaba-token-plan-cn keeps its compatible-mode endpoint when image models carry /api/v1', () => {
+  const catalog = {
+    'alibaba-token-plan-cn': {
+      name: 'Alibaba Token Plan (China)',
+      api: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1',
+      npm: '@ai-sdk/openai-compatible',
+      models: {
+        'deepseek-v4.1-flash': { name: 'DeepSeek V4.1 Flash' },
+        'qwen-image-2.0': {
+          name: 'Qwen Image 2.0',
+          provider: { api: 'https://token-plan.maas.qianwenaiapi.com/api/v1' }
+        },
+        'wan2.7-image': {
+          name: 'Wan 2.7 Image',
+          provider: { api: 'https://token-plan.maas.qianwenaiapi.com/api/v1' }
+        }
+      }
+    }
+  }
+  const preset = presetFor('alibaba-token-plan-cn', catalog)
+  assert.deepEqual(resolvePresetEndpoints(preset, catalog), [
+    {
+      baseUrl: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1',
+      protocols: ['openai']
+    }
+  ])
 })
 
 test('preset model lists filter status, disabled aliases and include experimental modes', () => {

@@ -218,19 +218,18 @@ function usageFetchFor(preset, baseUrl) {
 
 // Per-model API rows the catalog names: a model whose `provider.api` differs
 // from the provider-level `api` (opencode-go's Anthropic and Google models)
-// carries its own base URL, and `provider.npm` names the protocol to speak
-// there. OpenCode resolves models the same way (`model.provider?.api ??
-// provider.api`). `entry` is a models.dev provider row, kept verbatim.
+// carries its own base URL, and its own `provider.npm` names the protocol to
+// speak there. A model that only overrides `provider.api` without naming a
+// protocol is a model-specific host (e.g. an image endpoint under /api/v1)
+// and must not replace the provider's protocol-level endpoint. `entry` is a
+// models.dev provider row, kept verbatim.
 export function catalogModelApis(entry) {
   const providerApi = String(entry?.api ?? '').trim().replace(/\/+$/, '')
   const apis = {}
   for (const [id, model] of Object.entries(entry?.models ?? {})) {
     const api = String(model?.provider?.api ?? '').trim().replace(/\/+$/, '')
     if (!api || api === providerApi) continue
-    // A model may override only the API host and inherit the provider's SDK
-    // package, or override the package too (OpenCode resolves
-    // `model.provider?.npm ?? provider.npm`).
-    const protocol = protocolFromNpm(model?.provider?.npm ?? entry?.npm)
+    const protocol = protocolFromNpm(model?.provider?.npm)
     if (protocol) apis[id] = { api, protocol }
   }
   return apis
