@@ -483,7 +483,7 @@ test('a held key shows why it is out and can be cleared from the row', async () 
   }
 })
 
-test('each kind of held key gets its own framed icon', async () => {
+test('each kind of held key gets its own coloured ghost icon', async () => {
   const threeKeys: RouterConfig = {
     ...config,
     providers: [{
@@ -540,11 +540,11 @@ test('each kind of held key gets its own framed icon', async () => {
     const rejected = app.find({ label: /key rejected/ })
     assert.equal(rejected?.props.icon, 'plug', 'a rejected credential is the plug glyph')
     for (const mark of [spent, windowed, rejected]) {
-      assert.equal(mark?.props.variant, 'outline', 'every held key sits in a frame')
+      assert.equal(mark?.props.variant, 'ghost', 'every held key uses a borderless ghost marker')
     }
-    assert.equal(spent?.props.tone, 'danger', 'a spent balance frames red')
-    assert.equal(windowed?.props.tone, 'warning', 'a rolling limit frames amber (warning-chip)')
-    assert.equal(rejected?.props.tone, 'danger', 'a rejected credential frames red')
+    assert.equal(spent?.props.tone, 'danger', 'a spent balance colours the marker red')
+    assert.equal(windowed?.props.tone, 'warning', 'a rolling limit colours the marker amber')
+    assert.equal(rejected?.props.tone, 'danger', 'a rejected credential colours the marker red')
     assert.match(String(rejected?.props?.tooltip ?? ''), /until the key is edited/, 'an auth mark has no countdown')
   } finally {
     await app.unmount()

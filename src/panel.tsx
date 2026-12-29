@@ -4192,12 +4192,12 @@ function KeyBadges({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyProv
           icon={block.reason === 'quota' ? 'error' : block.reason === 'window' ? 'warning' : 'plug'}
           label={markLabel}
           tooltip={markDetail}
-          variant="outline"
+          variant="ghost"
           tone={block.reason === 'window' ? 'warning' : 'danger'}
         />
       ) : null}
       {limited ? (
-        <IconButton size="xs" icon="warning" label="at limit" tooltip="at limit" variant="outline" tone="danger" />
+        <IconButton size="xs" icon="warning" label="at limit" tooltip="at limit" variant="ghost" tone="danger" />
       ) : null}
       {quotaUnavailable ? (
         <IconButton
@@ -4205,7 +4205,7 @@ function KeyBadges({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyProv
           icon="info"
           label="quota unavailable"
           tooltip="quota unavailable"
-          variant="outline"
+          variant="ghost"
         />
       ) : null}
     </Row>
