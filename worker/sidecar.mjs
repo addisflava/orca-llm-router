@@ -90,20 +90,43 @@ export const PRESET_OVERRIDES = [
   // models.dev `api`, each is an SDK base that includes the version, and a
   // catalog `api` wins once models.dev adds one (resolvePresetBaseUrl).
   { id: 'openai', baseUrl: 'https://api.openai.com/v1' },
-  { id: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' },
+  { id: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', headers: {
+    'anthropic-beta': 'interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14'
+  } },
   { id: 'google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' },
   { id: 'aihubmix', baseUrl: 'https://aihubmix.com/v1' },
-  { id: 'cerebras', baseUrl: 'https://api.cerebras.ai/v1' },
+  { id: 'cerebras', baseUrl: 'https://api.cerebras.ai/v1', headers: { 'X-Cerebras-3rd-Party-Integration': 'orca-llm-router' } },
+  { id: 'cohere', baseUrl: 'https://api.cohere.ai/compatibility/v1' },
   { id: 'deepinfra', baseUrl: 'https://api.deepinfra.com/v1/openai' },
   { id: 'groq', baseUrl: 'https://api.groq.com/openai/v1' },
+  { id: 'kilo', headers: { 'HTTP-Referer': 'https://github.com/addisflava/orca-llm-router', 'X-Title': 'Orca LLM Router' } },
+  { id: 'llmgateway', headers: {
+    'HTTP-Referer': 'https://github.com/addisflava/orca-llm-router',
+    'X-Title': 'Orca LLM Router',
+    'X-Source': 'orca-llm-router'
+  } },
+  { id: 'merge-gateway', baseUrl: 'https://api-gateway.merge.dev/v1/ai-sdk' },
+  { id: 'nvidia', headers: {
+    'HTTP-Referer': 'https://github.com/addisflava/orca-llm-router',
+    'X-Title': 'Orca LLM Router',
+    'X-BILLING-INVOKE-ORIGIN': 'Orca LLM Router'
+  } },
   { id: 'perplexity', baseUrl: 'https://api.perplexity.ai' },
   { id: 'togetherai', baseUrl: 'https://api.together.xyz/v1' },
+  { id: 'v0', baseUrl: 'https://api.v0.dev/v1' },
   { id: 'venice', baseUrl: 'https://api.venice.ai/api/v1' },
   // `@ai-sdk/gateway` defaults to https://ai-gateway.vercel.sh/v4/ai (the SDK's
   // own /language-model protocol, not OpenAI-compatible); this router speaks
   // the OpenAI-compatible /v1 endpoint (also what models.dev lists per model).
-  { id: 'vercel', baseUrl: 'https://ai-gateway.vercel.sh/v1' },
+  { id: 'vercel', baseUrl: 'https://ai-gateway.vercel.sh/v1', headers: {
+    'http-referer': 'https://github.com/addisflava/orca-llm-router',
+    'x-title': 'Orca LLM Router'
+  } },
   { id: 'xai', baseUrl: 'https://api.x.ai/v1' },
+  { id: 'zenmux', headers: {
+    'HTTP-Referer': 'https://github.com/addisflava/orca-llm-router',
+    'X-Title': 'Orca LLM Router'
+  } },
   { id: 'openrouter', headers: { 'HTTP-Referer': 'https://github.com/addisflava/orca-llm-router', 'X-Title': 'Orca LLM Router' }, usage: { path: '/credits', auth: 'provider-api-key', mapping: { meters: [
     { id: 'balance', kind: 'balance', label: 'Balance', limit: '$.data.total_credits', used: '$.data.total_usage', unit: 'USD' }
   ] } } },
@@ -132,6 +155,19 @@ export const PRESET_OVERRIDES = [
   ] } } }
 ]
 
+// The protocols a models.dev SDK package speaks. `@ai-sdk/openai` talks both
+// the Chat Completions and Responses protocols; matching OpenCode, every
+// other OpenAI package is Chat Completions, Anthropic is Messages and Google
+// is Gemini. Unknown packages return [] so callers can keep their default.
+export function protocolsFromNpm(npm) {
+  const value = String(npm ?? '')
+  if (value.includes('anthropic')) return ['anthropic']
+  if (value.includes('google')) return ['gemini']
+  if (value === '@ai-sdk/openai') return ['openai', 'responses']
+  if (value.includes('openai')) return ['openai']
+  return []
+}
+
 // The capability name for a protocol.
 const PROTOCOL_CAPABILITY = Object.freeze({
   openai: 'openai_chat_completions',
@@ -140,24 +176,14 @@ const PROTOCOL_CAPABILITY = Object.freeze({
   gemini: 'gemini_generate_content'
 })
 
-// The protocol a models.dev provider speaks, from the SDK package it names
-// (OpenCode picks its client package the same way). An unrecognised package is
-// null so a per-model api never invents a protocol.
 export function protocolFromNpm(npm) {
-  const value = String(npm ?? '')
-  if (value.includes('anthropic')) return 'anthropic'
-  if (value.includes('google')) return 'gemini'
-  if (value.includes('openai')) return 'openai'
-  return null
+  return protocolsFromNpm(npm)[0] ?? null
 }
 
 export function capabilitiesFromNpm(npm) {
-  const protocol = protocolFromNpm(npm)
-  if (protocol === 'anthropic') return [PROTOCOL_CAPABILITY.anthropic]
-  if (protocol === 'gemini') return [PROTOCOL_CAPABILITY.gemini]
-  // @ai-sdk/openai is the one SDK that also speaks the Responses API.
-  if (String(npm ?? '') === '@ai-sdk/openai') return [PROTOCOL_CAPABILITY.openai, PROTOCOL_CAPABILITY.responses]
-  return [PROTOCOL_CAPABILITY.openai]
+  const protocols = protocolsFromNpm(npm)
+  if (!protocols.length) return [PROTOCOL_CAPABILITY.openai]
+  return protocols.map((protocol) => PROTOCOL_CAPABILITY[protocol]).filter(Boolean)
 }
 
 const PRESET_OVERRIDE_BY_ID = new Map(PRESET_OVERRIDES.map((preset) => [preset.id, preset]))
@@ -192,9 +218,11 @@ function usageFetchFor(preset, baseUrl) {
 
 // Per-model API rows the catalog names: a model whose `provider.api` differs
 // from the provider-level `api` (opencode-go's Anthropic and Google models)
-// carries its own base URL, and `provider.npm` names the protocol to speak
-// there. OpenCode resolves models the same way (`model.provider?.api ??
-// provider.api`). `entry` is a models.dev provider row, kept verbatim.
+// carries its own base URL, and its own `provider.npm` names the protocol to
+// speak there. A model that only overrides `provider.api` without naming a
+// protocol is a model-specific host (e.g. an image endpoint under /api/v1)
+// and must not replace the provider's protocol-level endpoint. `entry` is a
+// models.dev provider row, kept verbatim.
 export function catalogModelApis(entry) {
   const providerApi = String(entry?.api ?? '').trim().replace(/\/+$/, '')
   const apis = {}
@@ -205,6 +233,66 @@ export function catalogModelApis(entry) {
     if (protocol) apis[id] = { api, protocol }
   }
   return apis
+}
+
+// Each catalog model's protocol list, resolved the way OpenCode resolves its
+// SDK package (`model.provider?.npm ?? provider.npm`). Includes experimental
+// mode ids because they speak the same model's protocol.
+export function catalogModelProtocols(entry) {
+  const result = {}
+  const defaultNpm = entry?.npm
+  for (const [id, model] of Object.entries(entry?.models ?? {})) {
+    const protocols = protocolsFromNpm(model?.provider?.npm ?? defaultNpm)
+    if (protocols.length) result[id] = protocols
+    for (const mode of Object.keys(model?.experimental?.modes ?? {})) {
+      if (!mode) continue
+      if (protocols.length) result[`${id}-${mode}`] = protocols
+    }
+  }
+  return result
+}
+
+export function catalogModeName(name, mode) {
+  const base = String(name ?? '').trim()
+  const key = String(mode ?? '').trim()
+  if (!base || !key) return base
+  return `${base} ${key[0].toUpperCase()}${key.slice(1)}`
+}
+
+const DISABLED_CATALOG_MODELS = Object.freeze({
+  openai: new Set(['gpt-5-chat-latest']),
+  'github-copilot': new Set(['gpt-5-chat-latest']),
+  openrouter: new Set(['gpt-5-chat-latest', 'openai/gpt-5-chat'])
+})
+
+// A model the catalog exposes to a preset. OpenCode drops deprecated models,
+// hides alpha models without its experimental flag, and disables a few chat
+// aliases that conflict with the provider's native path.
+export function catalogModelVisible(presetId, modelId, model, entry = null) {
+  const status = String(model?.status ?? '').toLowerCase()
+  if (status === 'deprecated' || status === 'alpha') return false
+  const providerId = String(presetId ?? '').trim().toLowerCase()
+  if (DISABLED_CATALOG_MODELS[providerId]?.has(modelId)) return false
+  if (modelId === 'gpt-5-chat-latest' && String(entry?.npm ?? '') === '@ai-sdk/openai') return false
+  return true
+}
+
+// Visible catalog rows for a preset, including the synthetic experimental
+// mode models (`<id>-<mode>`), with display names when the catalog carries one.
+export function catalogModelList(presetId, catalog) {
+  const id = String(presetId ?? '').trim().toLowerCase()
+  const entry = catalog?.[id]
+  const rows = []
+  for (const [modelId, model] of Object.entries(entry?.models ?? {})) {
+    if (!catalogModelVisible(id, modelId, model, entry)) continue
+    const modelName = typeof model?.name === 'string' ? model.name.trim() : ''
+    rows.push({ id: modelId, name: modelName })
+    for (const mode of Object.keys(model?.experimental?.modes ?? {})) {
+      if (!mode) continue
+      rows.push({ id: `${modelId}-${mode}`, name: catalogModeName(modelName, mode) })
+    }
+  }
+  return rows
 }
 
 // A preset as the router uses it: the catalog row for the models.dev provider
@@ -219,12 +307,19 @@ export function presetFor(presetId, catalog) {
   let capabilities = override?.capabilities ?? []
   if (entry) {
     const caps = new Set(capabilitiesFromNpm(entry.npm))
+    for (const protocols of Object.values(catalogModelProtocols(entry))) {
+      for (const protocol of protocols ?? []) {
+        const capability = PROTOCOL_CAPABILITY[protocol]
+        if (capability) caps.add(capability)
+      }
+    }
     for (const info of Object.values(catalogModelApis(entry))) {
       const capability = PROTOCOL_CAPABILITY[info?.protocol]
       if (capability) caps.add(capability)
     }
     capabilities = [...caps]
   }
+  const env = override?.env ?? entry?.env
   return {
     id: presetId,
     name: override?.name ?? entry?.name ?? presetId,
@@ -232,6 +327,8 @@ export function presetFor(presetId, catalog) {
     capabilities,
     // Web-chat presets have no models.dev row: their list is the web-chat catalog.
     defaultModels: override?.transport ? webchatCatalog(override).map((model) => model.id) : [],
+    ...(Array.isArray(env) && env.length ? { env: [...env] } : {}),
+    ...(override?.websiteUrl || entry?.doc ? { websiteUrl: override?.websiteUrl ?? entry?.doc } : {}),
     ...(override?.usage ? { usage: override.usage } : {}),
     ...(override?.transport ? { transport: override.transport } : {})
   }
@@ -248,6 +345,28 @@ export function allPresets(catalog) {
 }
 
 export const PROVIDER_TYPES = Object.freeze(['preset', 'custom', 'webchat'])
+
+// Presets whose upstream needs an auth/protocol layer this dependency-free
+// gateway does not implement yet. They stay in the models.dev catalog for
+// model names/limits/prices, but the Add-provider preset picker omits them
+// (Custom provider remains the escape hatch).
+export const UNSUPPORTED_PRESET_IDS = Object.freeze([
+  'amazon-bedrock',
+  'azure',
+  'azure-cognitive-services',
+  'cloudflare-ai-gateway',
+  'github-copilot',
+  'gitlab',
+  'google-vertex',
+  'google-vertex-anthropic',
+  'sap-ai-core'
+])
+const UNSUPPORTED_PRESET_SET = new Set(UNSUPPORTED_PRESET_IDS)
+
+export function presetSupported(preset) {
+  const id = String(preset?.id ?? '').trim().toLowerCase()
+  return Boolean(id) && !UNSUPPORTED_PRESET_SET.has(id)
+}
 
 // Third-party relay gateways that models.dev does not list. They are not
 // presets: there is no models.dev id, the URL belongs to the user, and no
@@ -364,7 +483,9 @@ export function presetRoutable(preset, catalog) {
 export function resolvePresetDefaultModels(preset, catalog) {
   const local = preset?.defaultModels ?? []
   const models = catalogEntryForPreset(preset, catalog)?.models
-  const known = models && typeof models === 'object' && !Array.isArray(models) ? Object.keys(models) : []
+  const known = models && typeof models === 'object' && !Array.isArray(models)
+    ? catalogModelList(preset?.id, catalog).map((model) => model.id)
+    : []
   if (!known.length) return local
   // Without a curated list the catalog's own models are the suggestion (as
   // OpenCode lists a provider's catalog models directly).
@@ -836,10 +957,55 @@ function normalizeModelWindows(input) {
   return result
 }
 
+function normalizeModelNames(input) {
+  const result = {}
+  if (!input || typeof input !== 'object') return result
+  for (const [key, value] of Object.entries(input)) {
+    if (!key || typeof value !== 'string') continue
+    const name = value.trim()
+    if (!name) continue
+    const text = String(key)
+    const canonical = canonicalModelWindowKey(text)
+    // Keep the canonical lower-case URL key when both spellings are present.
+    if (result[canonical] && text !== canonical) continue
+    result[canonical] = name
+  }
+  return result
+}
+
+function normalizeModelHeaders(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const headers = {}
+  for (const [key, raw] of Object.entries(value)) {
+    if (!key || (typeof raw !== 'string' && typeof raw !== 'number')) continue
+    headers[key] = String(raw)
+  }
+  return Object.keys(headers).length ? headers : null
+}
+
+function normalizeModelBody(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  try {
+    const copy = structuredClone(value)
+    return Object.keys(copy).length ? copy : null
+  } catch {
+    return null
+  }
+}
+
 function normalizeModelEntry(model) {
   if (typeof model === 'string') return { id: model }
   if (!model || typeof model !== 'object' || !model.id) return null
   const entry = { ...model, id: String(model.id) }
+  const name = typeof model.name === 'string' ? model.name.trim() : ''
+  if (name) entry.name = name
+  else delete entry.name
+  const headers = normalizeModelHeaders(model.headers)
+  if (headers) entry.headers = headers
+  else delete entry.headers
+  const body = normalizeModelBody(model.body)
+  if (body) entry.body = body
+  else delete entry.body
   const limits = normalizeModelLimits(model)
   if (limits?.contextWindow) entry.contextWindow = limits.contextWindow
   else delete entry.contextWindow
@@ -1060,6 +1226,9 @@ export function normalizeConfig(input) {
     // and `url:<baseUrl>\u0000model`. Kept separate from provider.models so
     // re-selecting a model in the panel cannot erase what we learned.
     modelWindows: normalizeModelWindows(source.modelWindows),
+    // Display names captured from provider /models responses, keyed the same
+    // way as modelWindows. An explicit model entry `name` still wins.
+    modelNames: normalizeModelNames(source.modelNames),
     logBodyCapture: ['all', 'errors', 'none'].includes(source.logBodyCapture) ? source.logBodyCapture : 'errors',
     persistLogs: source.persistLogs === true,
     allowUnauthenticatedRemote: source.allowUnauthenticatedRemote === true,
@@ -1104,6 +1273,60 @@ export function resolveModelLimits(config, providerName, modelId, lookup = null)
   }
   const merged = { ...(learned ?? {}), ...(explicit ?? {}) }
   return Object.keys(merged).length ? merged : null
+}
+
+function configProviderByName(config, providerName) {
+  return (config?.providers ?? []).find(
+    (item) => item.name === providerName || slug(item.name) === slug(providerName)
+  )
+}
+
+function modelLookupKeys(config, provider, providerName, modelId) {
+  const keys = []
+  if (providerName) keys.push(`${providerName}\u0000${modelId}`)
+  const baseUrl = String(provider?.baseUrl ?? provider?.endpoints?.[0]?.baseUrl ?? '').replace(/\/+$/, '')
+  if (baseUrl) {
+    const lower = baseUrl.toLowerCase()
+    // Discovery keys the URL in lower case; an older cased key is only a
+    // fallback when the canonical one is absent.
+    if (baseUrl !== lower) keys.push(`url:${baseUrl}\u0000${modelId}`)
+    keys.push(`url:${lower}\u0000${modelId}`)
+  }
+  return keys
+}
+
+// Resolve the human display name for one provider model. An explicit
+// `model.name` wins, then a name learned during discovery, then the
+// models.dev catalog name (`lookupName(provider, modelId)`), and finally '' so
+// callers can fall back to the model id or selector.
+export function resolveModelName(config, providerName, modelId, lookupName = null) {
+  if (!modelId) return ''
+  const provider = configProviderByName(config, providerName)
+  const entry = (provider?.models ?? []).find((model) => model.id === modelId)
+  const explicit = typeof entry?.name === 'string' ? entry.name.trim() : ''
+  if (explicit) return explicit
+  const cache = config?.modelNames ?? {}
+  for (const key of modelLookupKeys(config, provider, providerName, modelId)) {
+    const hit = cache[key]
+    if (typeof hit === 'string' && hit.trim()) return hit.trim()
+  }
+  if (typeof lookupName === 'function') {
+    const learned = lookupName(provider, modelId)
+    if (typeof learned === 'string' && learned.trim()) return learned.trim()
+  }
+  return ''
+}
+
+// The models.dev catalog rows for one preset (id + display name), used by the
+// panel's catalog browser without changing a provider's saved curated list.
+export function catalogModelsForPreset(presetId, catalog) {
+  const rows = catalogModelList(presetId, catalog)
+  const names = {}
+  for (const row of rows) {
+    if (row.name) names[row.id] = row.name
+  }
+  rows.sort((left, right) => left.id.localeCompare(right.id))
+  return { models: rows.map((row) => row.id), names }
 }
 
 // Resolve a routable selector: `provider/model`, route name, alias, or a bare
@@ -2808,17 +3031,27 @@ function routableSelector(normalized, candidate, selectors = null) {
 // The gateway's routable selectors: each enabled provider's models in order,
 // followed by aliases. OpenCode and Codex publish this same list so their
 // pickers stay in sync with the gateway's /v1/models response.
-function routerModelEntries(normalized, agentId) {
+//
+// `name` is the agent-visible label: because every upstream collapses into one
+// synthetic `orca-router` provider, a resolved model name is prefixed with the
+// provider's label ("OpenCode Go · DeepSeek V4.1 Flash 1214"). Without a
+// resolved name the caller falls back to the selector.
+function routerModelEntries(normalized, agentId, lookupName = null) {
   const profile = agentProfileFor(normalized, agentId)
   const entries = []
   const seen = new Set()
-  const add = (selector, description = '') => {
+  const add = (selector, description = '', name = '') => {
     if (seen.has(selector)) return
     seen.add(selector)
-    entries.push({ selector, description })
+    entries.push({ selector, description, name })
   }
   for (const provider of providersFor(normalized)) {
-    for (const model of provider.models ?? []) add(`${provider.name}/${model.id}`, model.description ?? '')
+    const label = String(provider.displayName || provider.name || '').trim()
+    for (const model of provider.models ?? []) {
+      const modelName = resolveModelName(normalized, provider.name, model.id, lookupName)
+      const name = modelName ? (label ? `${label} · ${modelName}` : modelName) : ''
+      add(`${provider.name}/${model.id}`, model.description ?? '', name)
+    }
   }
   for (const route of normalized.routes ?? []) {
     if (route.enabled !== false) add(route.name, 'Route')
@@ -2891,14 +3124,14 @@ export function routerModelState(config, candidate) {
 // providers are omitted, exactly like the gateway's /v1/models response.
 // The document pins `model`/`small_model` only when an agent profile explicitly
 // carries one; otherwise OpenCode starts on its last-used model.
-export function buildOpenCodeConfig(config, { base, token, agentId = '', lookup = null } = {}) {
+export function buildOpenCodeConfig(config, { base, token, agentId = '', lookup = null, lookupName = null } = {}) {
   const normalized = normalizeConfig(config)
-  const { entries, model } = routerModelEntries(normalized, agentId)
+  const { entries, model } = routerModelEntries(normalized, agentId, lookupName)
   const models = {}
-  for (const { selector, description } of entries) {
+  for (const { selector, description, name } of entries) {
     const limits = resolveSelectorLimits(normalized, selector, lookup)
     models[selector] = {
-      name: description ? `${selector} — ${description}` : selector,
+      name: name || (description ? `${selector} — ${description}` : selector),
       // OpenCode v1 refuses a model whose limit omits `output` (it prints
       // "Missing key ...limit.output" and drops it from the picker), so every
       // entry needs both fields even when the upstream window is unknown.
@@ -2991,16 +3224,16 @@ const CODEX_CATALOG_TEMPLATE = {
 // template above is spread into each entry rather than emitted as a bare list
 // of ids. Aliases are included because the gateway resolves them too, and the
 // default model uses the same profile/default fallback as OpenCode.
-export function buildCodexModelCatalog(config, { agentId = '', lookup = null } = {}) {
+export function buildCodexModelCatalog(config, { agentId = '', lookup = null, lookupName = null } = {}) {
   const normalized = normalizeConfig(config)
-  const { entries, model } = routerModelEntries(normalized, agentId)
-  const models = entries.map(({ selector, description }, index) => {
+  const { entries, model } = routerModelEntries(normalized, agentId, lookupName)
+  const models = entries.map(({ selector, description, name }, index) => {
     const limits = resolveSelectorLimits(normalized, selector, lookup)
     const contextWindow = limits?.contextWindow ?? CODEX_CATALOG_TEMPLATE.context_window
     return {
       ...CODEX_CATALOG_TEMPLATE,
       slug: selector,
-      display_name: selector,
+      display_name: name || selector,
       description: description || `Orca LLM Router model ${selector}`,
       context_window: contextWindow,
       max_context_window: contextWindow,
@@ -3413,14 +3646,21 @@ function isChatPath(path) {
 
 // Session headers are checked in priority order. `x-orca-session-id` is the
 // explicit contract; the others let common agents keep cache affinity without
-// any client changes.
+// any client changes. OpenCode sends `x-session-affinity` / `x-session-id` when
+// routing through a custom gateway, Codex sends `session-id` / `session_id`,
+// and Claude Code sends its own session header.
 const AFFINITY_HEADERS = [
   'x-orca-session-id',
+  'x-opencode-session',
   'x-session-id',
+  'x-session-affinity',
+  'session-id',
+  'session_id',
   'x-claude-session-id',
   'x-claude-code-session-id',
   'x-opencode-session-id',
   'x-codex-session-id',
+  'thread-id',
   'x-agent-session-id'
 ]
 
@@ -3428,6 +3668,28 @@ function headerValue(headers, name) {
   if (!headers || typeof headers !== 'object') return undefined
   const value = headers[name] ?? headers[name.toLowerCase()] ?? headers[name.toUpperCase()]
   return Array.isArray(value) ? value[0] : value
+}
+
+// A stable per-conversation id from common agent headers or request metadata.
+// Used for cache affinity and, toward OpenCode Go/Console, as x-opencode-session.
+export function requestSessionId(headers = {}, body = null) {
+  for (const name of AFFINITY_HEADERS) {
+    const value = headerValue(headers, name)
+    if (value != null && String(value).trim()) return String(value).trim()
+  }
+  const identifiers = [
+    body?.prompt_cache_key,
+    body?.metadata?.session_id,
+    body?.metadata?.sessionId,
+    body?.conversation_id,
+    body?.conversationId,
+    body?.thread_id,
+    body?.threadId
+  ]
+  for (const value of identifiers) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return ''
 }
 
 // Local calendar day for a timestamp, used by the daily usage buckets.
@@ -3468,6 +3730,35 @@ export function identifyAgent(headers = {}, body = null) {
   return null
 }
 
+export function isOpenCodeUpstream(provider) {
+  if (!provider) return false
+  const preset = typeof provider.preset === 'string' ? provider.preset.trim().toLowerCase() : ''
+  if (preset === 'opencode' || preset === 'opencode-go') return true
+  const urls = [provider.baseUrl, ...(provider.endpoints ?? []).map((endpoint) => endpoint?.baseUrl)]
+  return urls.some((value) => {
+    if (!value) return false
+    try {
+      const host = new URL(value).hostname.toLowerCase()
+      return host === 'opencode.ai' || host.endsWith('.opencode.ai')
+    } catch {
+      return false
+    }
+  })
+}
+
+// Returns the session header alias another agent already sent, or a value from
+// request metadata. Codex uses `session-id`/`session_id`, OpenCode sends
+// `x-session-affinity`/`x-session-id` through custom gateways, while an
+// `x-opencode-session` from the caller is preserved as-is.
+function sessionHeaderFor(provider, incoming, sessionId) {
+  if (!isOpenCodeUpstream(provider)) return null
+  const direct = headerValue(incoming?.headers, 'x-opencode-session')
+  const value = direct != null && String(direct).trim()
+    ? String(direct).trim()
+    : String(sessionId ?? '').trim()
+  return value || null
+}
+
 // Resolve the stable cache-affinity token for a request. Explicit session
 // headers win, then body identifiers, then a hash of the stable prompt prefix.
 // The caller combines this with provider/model so a different model never
@@ -3478,12 +3769,17 @@ export function deriveAffinityKey(headers = {}, body = null) {
     if (value != null && String(value).trim()) return `header:${name}:${String(value).trim()}`
   }
   const identifiers = [
+    body?.prompt_cache_key,
+    body?.metadata?.session_id,
+    body?.metadata?.sessionId,
     body?.metadata?.user_id,
     body?.metadata?.userId,
-    body?.metadata?.session_id,
     body?.user,
     body?.user_id,
-    body?.conversation_id
+    body?.conversation_id,
+    body?.conversationId,
+    body?.thread_id,
+    body?.threadId
   ]
   for (const value of identifiers) {
     if (typeof value === 'string' && value.trim()) return `body:${value.trim()}`
@@ -3499,7 +3795,7 @@ export function deriveAffinityKey(headers = {}, body = null) {
   return `prompt:${createHash('sha256').update(stableStringify(prompt)).digest('hex')}`
 }
 
-export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = null, onLog, now = Date.now, solvePOW = solvePOWFn, initialState = null, persistState = null, getPriceCatalog = () => null, getModelLimits = null }) {
+export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = null, onLog, now = Date.now, solvePOW = solvePOWFn, initialState = null, persistState = null, getPriceCatalog = () => null, getModelLimits = null, getModelName = null, getModelProtocols = null, getModelRoute = null }) {
   const baseFetch = fetchImpl ?? globalThis.fetch
   const proxyFetch = createProxyFetch({ getSecret, baseFetch })
   // Routes opt in to a VPN server by id. Every upstream call made while that
@@ -4104,10 +4400,20 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     markRuntimeDirty()
   }
 
-  const buildHeaders = (provider, key, incoming, protocol, extraHeaders = {}) => {
+  const buildHeaders = (provider, key, incoming, protocol, extraHeaders = {}, sessionId = '', modelHeaders = null) => {
     // A preset may name headers the provider expects (OpenRouter's app title).
     const presetHeaders = provider?.preset ? presetOverride(provider.preset)?.headers : null
     const headers = { ...extraHeaders, ...(presetHeaders ?? {}) }
+    // OpenCode Go requires a stable per-conversation session header on
+    // inference requests. Preserve the caller's x-opencode-session or map the
+    // agent's native session header (Codex `session-id`, OpenCode
+    // `x-session-affinity`, Claude Code etc.) to x-opencode-session.
+    const opencodeSession = sessionHeaderFor(provider, incoming, sessionId)
+    if (opencodeSession) headers['x-opencode-session'] = opencodeSession
+    if (isOpenCodeUpstream(provider)) {
+      const userAgent = headerValue(incoming?.headers, 'user-agent')
+      if (userAgent && String(userAgent).trim()) headers['user-agent'] = String(userAgent).trim()
+    }
     // Provider auth is explicit: never forward the caller's gateway credentials
     // to an upstream provider. Opt in per key with `forwardClientAuth` only for
     // providers that intentionally trust the client's own credential.
@@ -4129,6 +4435,13 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
       if (protocol === 'anthropic') {
         headers['anthropic-version'] = incoming.headers['anthropic-version'] ?? '2023-06-01'
         if (incoming.headers['anthropic-beta']) headers['anthropic-beta'] = incoming.headers['anthropic-beta']
+      }
+    }
+    // Per-model headers (an experimental mode's provider.headers) win over the
+    // provider defaults above.
+    if (modelHeaders && typeof modelHeaders === 'object') {
+      for (const [key, value] of Object.entries(modelHeaders)) {
+        if (typeof value === 'string' || typeof value === 'number') headers[String(key).toLowerCase()] = String(value)
       }
     }
     headers['content-type'] = incoming.headers['content-type'] ?? 'application/json'
@@ -4211,8 +4524,13 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     }
   }
 
-  const targetProtocol = (provider, pathProtocol) => {
-    const protocols = provider.protocols ?? []
+  const targetProtocol = (provider, pathProtocol, modelId = '') => {
+    const modelProtocols = typeof getModelProtocols === 'function' && modelId
+      ? getModelProtocols(provider, modelId)
+      : null
+    const protocols = Array.isArray(modelProtocols) && modelProtocols.length
+      ? modelProtocols
+      : (provider.protocols ?? [])
     if (protocols.includes(pathProtocol)) return pathProtocol
     // Cross-protocol via OpenAI chat as the common denominator.
     if (protocols.includes('openai') || protocols.includes('passthrough')) return 'openai'
@@ -4221,6 +4539,24 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     // A provider that only speaks native Gemini gets the Gemini translation.
     if (protocols.includes('gemini')) return 'gemini'
     return 'openai'
+  }
+
+  // Merge an experimental mode's provider.body onto the final outbound body.
+  // Plain objects merge recursively; arrays and scalars replace.
+  const applyModelBody = (target, patch) => {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !target || typeof target !== 'object') return target
+    for (const [key, value] of Object.entries(patch)) {
+      const current = target[key]
+      if (
+        value && typeof value === 'object' && !Array.isArray(value)
+        && current && typeof current === 'object' && !Array.isArray(current)
+      ) {
+        applyModelBody(current, value)
+      } else {
+        target[key] = value && typeof value === 'object' ? structuredClone(value) : value
+      }
+    }
+    return target
   }
 
   const canonicalPath = (protocol, originalPath) => {
@@ -4533,7 +4869,14 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
   async function forwardOnce(target, clientProtocol, path, body, incoming, { rawBody, wantsStreamHint, exclude = null, affinityKey = '', config: passedConfig } = {}) {
     const config = passedConfig ?? configRef()
     const provider = target.provider
-    const responseProtocol = targetProtocol(provider, clientProtocol)
+    const modelRoute = typeof getModelRoute === 'function' ? getModelRoute(provider, target.model) : null
+    const configuredModel = (provider.models ?? []).find((model) => model.id === target.model)
+    const modelHeaders = {
+      ...(modelRoute?.headers ?? {}),
+      ...(configuredModel?.headers ?? {})
+    }
+    const upstreamModel = modelRoute?.upstreamId || target.model
+    const responseProtocol = targetProtocol(provider, clientProtocol, target.model)
     const baseUrl = endpointFor(provider, responseProtocol)
     const chat = isChatPath(path)
     const wantsStream = wantsStreamHint ?? body?.stream === true
@@ -4542,7 +4885,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     }
     const geminiStreamUpstream = responseProtocol === 'gemini' && clientProtocol === 'gemini' && wantsStream === true
     let targetPath = path
-    if (responseProtocol === 'gemini' && chat) targetPath = geminiPath(target.model, geminiStreamUpstream)
+    if (responseProtocol === 'gemini' && chat) targetPath = geminiPath(upstreamModel, geminiStreamUpstream)
     else if (responseProtocol !== clientProtocol && chat) targetPath = canonicalPath(responseProtocol, path)
     else if (responseProtocol !== clientProtocol && !chat) targetPath = path
     // A preset's base URL is the models.dev SDK base: the endpoint path is
@@ -4566,11 +4909,13 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     }
     // The chain has already resolved the client selector (provider/model or an
     // alias) to a provider + bare upstream model. Providers expect their own
-    // model id, so never leak the routing prefix or alias upstream.
-    if (upstreamBody && target.model) upstreamBody.model = target.model
+    // model id, so never leak the routing prefix or alias upstream. A synthetic
+    // experimental-mode id maps back to its base model.
+    if (upstreamBody && upstreamModel) upstreamBody.model = upstreamModel
     let bufferForStream = false
     let payload = null
     if (upstreamBody != null && chat) {
+      let outbound
       if (responseProtocol !== clientProtocol) {
         const translated = translateRequest(upstreamBody, clientProtocol, responseProtocol)
         // An Anthropic client can consume a translated OpenAI/Responses stream
@@ -4587,18 +4932,22 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
         if (incrementalTranslation && responseProtocol === 'openai') {
           translated.stream_options = { ...(translated.stream_options ?? {}), include_usage: true }
         }
-        payload = JSON.stringify(translated)
+        outbound = translated
         bufferForStream = wantsStream && clientProtocol !== 'gemini'
       } else {
+        outbound = structuredClone(upstreamBody)
         if (responseProtocol === 'gemini' && wantsStream) {
-          const translated = structuredClone(upstreamBody)
-          delete translated.stream
-          payload = JSON.stringify(translated)
+          delete outbound.stream
           bufferForStream = false
-        } else {
-          payload = JSON.stringify(upstreamBody)
         }
       }
+      if (modelRoute?.body && outbound && typeof outbound === 'object') {
+        applyModelBody(outbound, modelRoute.body)
+      }
+      if (configuredModel?.body && outbound && typeof outbound === 'object') {
+        applyModelBody(outbound, configuredModel.body)
+      }
+      payload = JSON.stringify(outbound)
     } else if (upstreamBody != null) {
       payload = JSON.stringify(upstreamBody)
     } else if (rawBody != null && rawBody.length) {
@@ -4608,7 +4957,8 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
     const imageCount = countImages(upstreamBody)
     const selection = pickKey(provider, config, estimated, imageCount, { exclude, model: target.model, affinity: affinityKey })
     const key = selection.key
-    const headers = buildHeaders(provider, key, incoming, responseProtocol)
+    const sessionId = requestSessionId(incoming.headers, body)
+    const headers = buildHeaders(provider, key, incoming, responseProtocol, {}, sessionId, Object.keys(modelHeaders).length ? modelHeaders : null)
     // Never leak the client's gateway auth to providers.
     delete headers['x-auth-api-key']
     const hasConfiguredSecrets = (provider.keys ?? []).some((k) => k.enabled !== false && getSecret(k.secretKey))
@@ -5704,10 +6054,12 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
         if (seen.has(id)) continue
         seen.add(id)
         const limits = resolveModelLimits(config, provider.name, model.id, getModelLimits)
+        const name = resolveModelName(config, provider.name, model.id, getModelName)
         data.push({
           id,
           object: 'model',
           owned_by: provider.name,
+          ...(name ? { name } : {}),
           ...(model.description ? { description: model.description } : {}),
           ...(limits?.contextWindow ? { context_length: limits.contextWindow } : {}),
           ...(limits?.maxOutput ? { max_output_tokens: limits.maxOutput } : {})
@@ -5823,37 +6175,45 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
         running: Boolean(server && bound),
         host: bound?.host ?? config.bindHost ?? '127.0.0.1',
         port: bound?.port ?? config.port ?? 18080,
-        providers: config.providers.map((p) => ({
-          name: p.name,
-          displayName: p.displayName,
-          type: p.type,
-          baseUrl: p.baseUrl,
-          protocols: p.protocols ?? [],
-          models: (p.models ?? []).map((m) => m.id),
-          keyCount: (p.keys ?? []).length,
-          // The Add-provider dialog's Web chat mode finds its provider by this
-          // field; without it the UI looks unchanged after setup().
-          transport: p.transport,
-          health: providerHealthView(p.name, timestamp, config),
-          usageSource: Boolean((resolveUsageFetch(p)?.connectors ?? []).length),
-          keyUsage: (p.keys ?? []).map((key) => {
-            const usage = keyUsageSnapshot(key, keyStates.get(keyIdentity(key)), timestamp)
-            const enabled = key.enabled !== false
-            const limited = usage.meters.some((meter) => meter.used >= meter.limit)
-            const block = keyBlockFor(keyIdentity(key), timestamp)
-            const blockState = block
-              ? (block.reason === 'quota' ? 'quota-exhausted' : block.reason === 'window' ? 'window-limited' : 'auth-invalid')
-              : null
-            return {
-              id: key.id,
-              secretKey: key.secretKey,
-              enabled,
-              state: !enabled ? 'disabled' : blockState ?? (limited ? 'limited' : 'ready'),
-              ...(block ? { block } : {}),
-              ...usage
-            }
-          })
-        })),
+        providers: config.providers.map((p) => {
+          const modelNames = Object.fromEntries(
+            (p.models ?? [])
+              .map((m) => [m.id, resolveModelName(config, p.name, m.id, getModelName)])
+              .filter(([, name]) => Boolean(name))
+          )
+          return {
+            name: p.name,
+            displayName: p.displayName,
+            type: p.type,
+            baseUrl: p.baseUrl,
+            protocols: p.protocols ?? [],
+            models: (p.models ?? []).map((m) => m.id),
+            ...(Object.keys(modelNames).length ? { modelNames } : {}),
+            keyCount: (p.keys ?? []).length,
+            // The Add-provider dialog's Web chat mode finds its provider by this
+            // field; without it the UI looks unchanged after setup().
+            transport: p.transport,
+            health: providerHealthView(p.name, timestamp, config),
+            usageSource: Boolean((resolveUsageFetch(p)?.connectors ?? []).length),
+            keyUsage: (p.keys ?? []).map((key) => {
+              const usage = keyUsageSnapshot(key, keyStates.get(keyIdentity(key)), timestamp)
+              const enabled = key.enabled !== false
+              const limited = usage.meters.some((meter) => meter.used >= meter.limit)
+              const block = keyBlockFor(keyIdentity(key), timestamp)
+              const blockState = block
+                ? (block.reason === 'quota' ? 'quota-exhausted' : block.reason === 'window' ? 'window-limited' : 'auth-invalid')
+                : null
+              return {
+                id: key.id,
+                secretKey: key.secretKey,
+                enabled,
+                state: !enabled ? 'disabled' : blockState ?? (limited ? 'limited' : 'ready'),
+                ...(block ? { block } : {}),
+                ...usage
+              }
+            })
+          }
+        }),
         upstreams: config.providers.map((p) => ({
           name: p.name,
           baseUrl: p.baseUrl,

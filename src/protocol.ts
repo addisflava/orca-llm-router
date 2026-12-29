@@ -133,13 +133,22 @@ declare module 'orca' {
       output: {
         ok: true
         models: string[]
+        /** Display names reported by the upstream /models response, keyed by model id. */
+        names?: Record<string, string>
         limits?: Record<string, { contextWindow?: number; maxOutput?: number }>
         provider: string | null
       }
     }
     'router.discoverAllModels': {
       input: Record<string, never>
-      output: { ok: true; providers: { provider: string; models: string[]; error?: string }[] }
+      output: {
+        ok: true
+        providers: { provider: string; models: string[]; names?: Record<string, string>; error?: string }[]
+      }
+    }
+    'router.presetModels': {
+      input: { preset: string }
+      output: { ok: true; models: string[]; names: Record<string, string> }
     }
     'router.testUsage': {
       input: { provider: string; secretKey?: string }
@@ -267,6 +276,8 @@ export interface ProviderPreset {
   capabilities: string[]
   defaultModels: string[]
   websiteUrl?: string
+  /** Environment variable names the upstream SDK reads for this provider. */
+  env?: string[]
   /** Native web-chat transport id (deepseek-web | qwen-web), when the preset drives a web subscription. */
   transport?: 'deepseek-web' | 'qwen-web'
   /** Usage scraper path, relative to the preset's base URL (or to `base` when it differs). */
@@ -360,6 +371,8 @@ export interface ProviderView {
   baseUrl: string
   protocols: string[]
   models?: string[]
+  /** Resolved display names for `models`, keyed by model id. */
+  modelNames?: Record<string, string>
   keyCount: number
   keyUsage?: ProviderKeyUsage[]
   health?: ProviderHealthView
@@ -537,6 +550,8 @@ export interface RouterConfig {
   responseCache?: ResponseCacheConfig
   /** Context/output windows learned from provider /v1/models responses. */
   modelWindows?: Record<string, { contextWindow?: number; maxOutput?: number; source?: string; at?: number }>
+  /** Display names learned from provider /models responses. */
+  modelNames?: Record<string, string>
   /** Legacy custom chains converted into routes. */
   migration?: MigrationEntry[]
   timeoutMs?: number
@@ -597,7 +612,12 @@ export interface ProviderConfig {
   protocols: string[]
   models: {
     id: string
+    /** Display name; falls back to models.dev/catalog name, then the model id. */
+    name?: string
     description?: string
+    /** Extra headers and request-body fields applied to outbound requests for this model. */
+    headers?: Record<string, string>
+    body?: Record<string, unknown>
     pricing?: unknown
     /** Cost rates in the models.dev / OpenCode shape: USD per million tokens. */
     cost?: { input?: number; output?: number; cache_read?: number; cache_write?: number; reasoning?: number }

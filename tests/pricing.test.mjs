@@ -165,6 +165,30 @@ test('runtime models.dev costs flatten into price entries with tiers', () => {
   assert.deepEqual(quoteCost({ provider: 'openai', model: 'gpt4', tokens: { input: 10 } }, null), { usd: null, source: null })
 })
 
+test('experimental mode models get merged cost entries', () => {
+  const providers = {
+    openai: {
+      models: {
+        base: {
+          cost: { input: 1, output: 2, cache_read: 0.1 },
+          experimental: {
+            modes: {
+              fast: { cost: { input: 5, output: 10 } },
+              pro: { provider: { body: { reasoning: { mode: 'pro' } } } }
+            }
+          }
+        }
+      }
+    }
+  }
+  const entries = priceEntriesFromModelsDev(providers)
+  assert.deepEqual(entries.map((entry) => `${entry.provider}/${entry.id}`), ['openai/base', 'openai/base-fast', 'openai/base-pro'])
+  const runtime = createPriceCatalog(entries)
+  close(estimateCostUsd({ provider: 'openai', model: 'base-fast', input: 1_000_000, output: 1_000_000 }, runtime), 15)
+  // A mode without its own cost inherits the base model's rate.
+  close(estimateCostUsd({ provider: 'openai', model: 'base-pro', input: 1_000_000, output: 1_000_000 }, runtime), 3)
+})
+
 test('compactModelCost normalizes models.dev costs and skips unpriced models', () => {
   assert.deepEqual(compactModelCost({
     input: 1, output: 2, cache_read: 0.5, cache_write: 1, reasoning: 2,

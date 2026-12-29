@@ -191,7 +191,9 @@ function choosePreset(item: ProviderPreset) {
 // Model discovery picker. Fetching a provider's models no longer writes the
 // whole endpoint list into the config: the fetched ids are offered with
 // checkboxes, a name filter and bulk select, and only chosen models are kept.
-type ModelChoice = { id: string; checked: boolean; existing: boolean }
+// Display names reported by the endpoint or the catalog are shown, while the
+// id stays the value that is saved.
+type ModelChoice = { id: string; name?: string; checked: boolean; existing: boolean }
 const modelPickerFor = atom('')
 const modelPickerChoices = atom<ModelChoice[]>([])
 const modelPickerFilter = atom('')
@@ -251,6 +253,8 @@ const routeTargetsOpen = atom(false)
 // their provider yet. Picking one adds it as a target; saving the route also
 // writes it into that provider's model list.
 const routeFetchedModels = atom<ModelTarget[]>('routeFetchedModels', [])
+// Display names reported when those models were fetched, keyed by targetIdentity.
+const routeFetchedNames = atom<Record<string, string>>('routeFetchedNames', {})
 // A route's optional VPN/proxy server id. Empty means direct.
 const routeVpn = atom('')
 
@@ -403,6 +407,47 @@ function friendlyProtocol(capability: string) {
 
 function configProvider(name: string) {
   return read(config)?.providers.find((provider) => provider.name === name)
+}
+
+// Resolve the display name of one provider model from the status metadata,
+// the config's explicit model entry, or the discovery cache. Falls back to the
+// model id so existing configs and mocks without names render unchanged.
+function providerModelName(provider: ProviderView, modelId: string): string {
+  const fromStatus = provider.modelNames?.[modelId]
+  if (typeof fromStatus === 'string' && fromStatus.trim()) return fromStatus.trim()
+  const cfg = configProvider(provider.name)
+  const explicit = cfg?.models?.find((model) => model.id === modelId)?.name
+  if (typeof explicit === 'string' && explicit.trim()) return explicit.trim()
+  const cache = read(config)?.modelNames ?? {}
+  const keys = [`${provider.name}\u0000${modelId}`]
+  const baseUrl = String(provider.baseUrl ?? cfg?.baseUrl ?? '').replace(/\/+$/, '')
+  if (baseUrl) {
+    const lower = baseUrl.toLowerCase()
+    if (baseUrl !== lower) keys.push(`url:${baseUrl}\u0000${modelId}`)
+    keys.push(`url:${lower}\u0000${modelId}`)
+  }
+  for (const key of keys) {
+    const hit = cache[key]
+    if (typeof hit === 'string' && hit.trim()) return hit.trim()
+  }
+  return modelId
+}
+
+// Map a provider's model ids to resolved display names for pickers/tooltips.
+function providerModelNames(provider: ProviderView): Record<string, string> {
+  const names: Record<string, string> = {}
+  for (const id of provider.models ?? []) {
+    const name = providerModelName(provider, id)
+    if (name && name !== id) names[id] = name
+  }
+  return names
+}
+
+// Cross-provider target label: `provider/model` stays recognizable while the
+// model segment shows the resolved display name; unnamed models keep the id.
+function providerModelLabel(provider: ProviderView, modelId: string, names?: Record<string, string>): string {
+  const name = names?.[modelId]?.trim() || providerModelName(provider, modelId)
+  return `${provider.name}/${name || modelId}`
 }
 
 // The worker slugs provider names on save (trim, lower-case, runs of other
@@ -686,15 +731,17 @@ function parseMaybe(value: string) {
   }
 }
 
-// `modelWindows` is populated by the worker (model discovery and the models.dev
-// sync), never edited here, and re-merged from the worker's live copy on save.
-// It grows with every discovered model, so round-tripping the whole cache
-// through the panel can exceed Orca's panel-message size limit (64 KB) and make
-// every save fail with "Message exceeds the size limit." Send everything the
-// panel actually owns, but leave that cache out of the wire payload.
+// `modelWindows` and `modelNames` are populated by the worker (model discovery
+// and the models.dev sync), never edited here, and re-merged from the worker's
+// live copy on save. They grow with every discovered model, so round-tripping
+// the whole cache through the panel can exceed Orca's panel-message size limit
+// (64 KB) and make every save fail with "Message exceeds the size limit." Send
+// everything the panel actually owns, but leave those caches out of the wire
+// payload.
 function configSavePayload(next: RouterConfig): RouterConfig {
-  const payload = { ...next } as RouterConfig & { modelWindows?: unknown }
+  const payload = { ...next } as RouterConfig & { modelWindows?: unknown; modelNames?: unknown }
   delete payload.modelWindows
+  delete payload.modelNames
   return payload
 }
 
@@ -868,8 +915,9 @@ async function addCustomProvider() {
     return
   }
   const protocols = [...new Set(endpoints.flatMap((endpoint) => endpoint.protocols))]
-  const models = parseModelLines(read(customModels)).map(({ id, contextWindow, maxOutput, cost }) => ({
+  const models = parseModelLines(read(customModels)).map(({ id, name, contextWindow, maxOutput, cost }) => ({
     id,
+    ...(name ? { name } : {}),
     ...(contextWindow ? { contextWindow } : {}),
     ...(maxOutput ? { maxOutput } : {}),
     ...(cost ? { cost } : {})
@@ -1186,7 +1234,7 @@ async function copyProviderKey(secretKey: string) {
 
 // The picker is global so only one fetched list is open at a time: a list on
 // another provider (or in the add/edit form) closes when a new fetch lands.
-function openModelPicker(token: string, fetched: string[], existingIds: string[]) {
+function openModelPicker(token: string, fetched: string[], existingIds: string[], names: Record<string, string> = {}) {
   const known = new Set(existingIds)
   const seen = new Set<string>()
   const choices: ModelChoice[] = []
@@ -1194,7 +1242,13 @@ function openModelPicker(token: string, fetched: string[], existingIds: string[]
     const trimmed = id.trim()
     if (!trimmed || seen.has(trimmed)) continue
     seen.add(trimmed)
-    choices.push({ id: trimmed, checked: known.has(trimmed), existing: known.has(trimmed) })
+    const name = typeof names[trimmed] === 'string' ? names[trimmed].trim() : ''
+    choices.push({
+      id: trimmed,
+      ...(name && name !== trimmed ? { name } : {}),
+      checked: known.has(trimmed),
+      existing: known.has(trimmed)
+    })
   }
   set(modelPickerFor, token)
   set(modelPickerFilter, '')
@@ -1300,6 +1354,7 @@ async function fetchRouteModels() {
       for (const model of provider.models ?? []) existing.add(`${provider.name}\u0000${model}`)
     }
     const fetched: ModelTarget[] = []
+    const discoveredNames: Record<string, string> = {}
     const seen = new Set<string>()
     let total = 0
     let failed = 0
@@ -1312,11 +1367,14 @@ async function fetchRouteModels() {
         if (seen.has(key)) continue
         seen.add(key)
         total++
+        const name = entry.names?.[id]
+        if (typeof name === 'string' && name.trim()) discoveredNames[targetIdentity({ provider: entry.provider, model: id })] = name.trim()
         if (existing.has(key)) continue
         fetched.push({ provider: entry.provider, model: id })
       }
     }
     set(routeFetchedModels, fetched)
+    set(routeFetchedNames, discoveredNames)
     flash(fetched.length
       ? `Found ${total} models; ${fetched.length} not saved yet — tick them to add and save.`
       : `Found ${total} models, all already available${failed ? ` (${failed} provider(s) unreachable)` : ''}.`)
@@ -1328,7 +1386,7 @@ async function fetchRouteModels() {
 }
 
 type ModelCost = { input?: number; output?: number; cache_read?: number; cache_write?: number; reasoning?: number }
-type ParsedModelLine = { id: string; contextWindow?: number; maxOutput?: number; cost?: ModelCost }
+type ParsedModelLine = { id: string; name?: string; contextWindow?: number; maxOutput?: number; cost?: ModelCost }
 
 const MODEL_COST_COLUMNS = ['input', 'output', 'cache_read', 'cache_write'] as const
 
@@ -1363,8 +1421,10 @@ function parseModelLines(text: string): ParsedModelLine[] {
     const contextWindow = Number.parseInt(contextPart ?? '', 10)
     const maxOutput = Number.parseInt(outputPart ?? '', 10)
     const cost = parseModelCost(costParts)
+    const name = (costParts[4] ?? '').trim()
     entries.push({
       id,
+      ...(name ? { name } : {}),
       ...(Number.isFinite(contextWindow) && contextWindow > 0 ? { contextWindow } : {}),
       ...(Number.isFinite(maxOutput) && maxOutput > 0 ? { maxOutput } : {}),
       ...(cost ? { cost } : {})
@@ -1378,7 +1438,7 @@ function modelTextIds(text: string) {
 }
 
 function formatModelLines(
-  models: { id: string; contextWindow?: number; maxOutput?: number; cost?: ModelCost }[] | undefined
+  models: { id: string; name?: string; contextWindow?: number; maxOutput?: number; cost?: ModelCost }[] | undefined
 ) {
   return (models ?? [])
     .map((model) => {
@@ -1390,7 +1450,8 @@ function formatModelLines(
         rates.input ?? '',
         rates.output ?? '',
         rates.cache_read ?? '',
-        rates.cache_write ?? ''
+        rates.cache_write ?? '',
+        model.name ?? ''
       ]
       while (cells.length > 1 && cells[cells.length - 1] === '') cells.pop()
       return cells.join(' | ')
@@ -1428,7 +1489,7 @@ async function fetchCustomModels() {
       protocols,
       ...(keyValue ? { value: keyValue } : {})
     })
-    openModelPicker('custom', result.models, modelTextIds(read(customModels)))
+    openModelPicker('custom', result.models, modelTextIds(read(customModels)), result.names ?? {})
     flash(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'}. Pick which to save.`)
   } catch (cause) {
     set(error, `Fetch models failed: ${(cause as Error).message}`)
@@ -1445,10 +1506,61 @@ async function fetchEditModels(name: string) {
   set(fetchingModels, true)
   try {
     const result = await plugin.request('router.discoverModels', { provider: name })
-    openModelPicker(`edit:${name}`, result.models, modelTextIds(read(providerEditModels)))
+    openModelPicker(`edit:${name}`, result.models, modelTextIds(read(providerEditModels)), result.names ?? {})
     flash(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to save.`)
   } catch (cause) {
     set(error, `Fetch models failed: ${(cause as Error).message}`)
+  } finally {
+    set(fetchingModels, false)
+  }
+}
+
+// Preset providers keep a curated saved list; browsing the models.dev catalog
+// lets the person search by display name or id and add individual models
+// without importing the whole catalog.
+async function fetchCatalogModels(name: string) {
+  const cfg = configProvider(name)
+  if (!cfg?.preset) {
+    set(error, `Provider ${name} is not a preset`)
+    return
+  }
+  set(error, '')
+  flash('')
+  set(fetchingModels, true)
+  try {
+    const result = await plugin.request('router.presetModels', { preset: cfg.preset })
+    openModelPicker(`catalog:${name}`, result.models, modelTextIds(read(providerEditModels)), result.names ?? {})
+    flash(`Found ${result.models.length} catalog model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to add.`)
+  } catch (cause) {
+    set(error, `Browse catalog failed: ${(cause as Error).message}`)
+  } finally {
+    set(fetchingModels, false)
+  }
+}
+
+// Open the provider's model picker from its row. For preset providers the
+// models.dev catalog joins the saved list so models like deepseek-v4.1-flash
+// can be found by display name or id and added, while saving still updates
+// only the provider's explicit list.
+async function openProviderModelPicker(provider: ProviderView) {
+  const models = provider.models ?? []
+  const names = providerModelNames(provider)
+  const cfg = configProvider(provider.name)
+  if (cfg?.type !== 'preset' || !cfg.preset) {
+    openModelPicker(`provider:${provider.name}`, models, models, names)
+    return
+  }
+  set(fetchingModels, true)
+  try {
+    const result = await plugin.request('router.presetModels', { preset: cfg.preset }).catch(() => null)
+    const merged = [...models]
+    const seen = new Set(merged)
+    for (const id of result?.models ?? []) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      merged.push(id)
+    }
+    openModelPicker(`provider:${provider.name}`, merged, models, { ...(result?.names ?? {}), ...names })
   } finally {
     set(fetchingModels, false)
   }
@@ -1785,14 +1897,16 @@ async function saveProviderEdit(name: string) {
     set(error, 'Enable at least one protocol')
     return
   }
-  // Keep description/pricing on models that survive the edit. The optional
-  // `| context | output | input | output | cacheRead | cacheWrite` columns
-  // override what discovery cached and what the catalog prices, and omitting
-  // them clears a previous override.
+  // Keep description/name/pricing on models that survive the edit. The optional
+  // `| context | output | input | output | cacheRead | cacheWrite | name`
+  // columns override what discovery cached, what the catalog names/prices, and
+  // omitting them clears a previous override.
   const known = new Map((cfg?.models ?? []).map((model) => [model.id, model]))
-  const models = parseModelLines(read(providerEditModels)).map(({ id, contextWindow, maxOutput, cost }) => {
+  const models = parseModelLines(read(providerEditModels)).map(({ id, name, contextWindow, maxOutput, cost }) => {
     const knownModel = known.get(id)
     const entry = { ...(knownModel ?? { id }), id }
+    if (name) entry.name = name
+    else delete entry.name
     if (contextWindow) entry.contextWindow = contextWindow
     else delete entry.contextWindow
     if (maxOutput) entry.maxOutput = maxOutput
@@ -2186,6 +2300,7 @@ function startEditRoute(route: ModelRoute) {
   set(routeName, route.name)
   set(routeTargets, routeTargetsToRows(route.targets))
   set(routeFetchedModels, [])
+  set(routeFetchedNames, {})
   set(routeTargetFilter, '')
   set(routeFastest, route.strategy !== 'ordered')
   set(routeRetries, String(route.retries ?? 2))
@@ -2200,6 +2315,7 @@ function resetRouteForm() {
   set(routeName, '')
   set(routeTargets, [])
   set(routeFetchedModels, [])
+  set(routeFetchedNames, {})
   set(routeTargetFilter, '')
   set(routeFastest, true)
   set(routeRetries, '2')
@@ -2832,6 +2948,10 @@ function KeyDraftRows({
   )
 }
 
+function modelChoiceLabel(choice: ModelChoice) {
+  return choice.name && choice.name !== choice.id ? choice.name : choice.id
+}
+
 // The fetched-model checklist as a full page. Saved models start checked, new
 // ones start unchecked, and the filter narrows a long list. Selected rows sort
 // to the top so what is kept stays easy to scan.
@@ -2840,20 +2960,29 @@ function ModelPickerPage({ token }: { token: string }) {
     ? token.slice('edit:'.length)
     : token.startsWith('provider:')
       ? token.slice('provider:'.length)
-      : ''
-  const title = token === 'custom' ? 'Models · custom provider' : `Models · ${providerName || 'provider'}`
+      : token.startsWith('catalog:')
+        ? token.slice('catalog:'.length)
+        : ''
+  const catalogToken = token.startsWith('catalog:')
+  const title = token === 'custom'
+    ? 'Models · custom provider'
+    : catalogToken
+      ? `Catalog models · ${providerName || 'preset'}`
+      : `Models · ${providerName || 'provider'}`
   const saving = token.startsWith('provider:') ? read(modelPickerSaving) : false
-  const saveLabel = token.startsWith('provider:') ? 'Add' : 'Use'
+  const saveLabel = token.startsWith('provider:') || catalogToken ? 'Add' : 'Use'
   const onSave =
     token === 'custom'
       ? () => applyPickedModelsTo(customModels, 'Updated the model list')
-      : token.startsWith('edit:')
+      : token.startsWith('edit:') || catalogToken
         ? () => applyPickedModelsTo(providerEditModels, 'Updated the model list')
         : () => void savePickedModels(providerName)
   const choices = read(modelPickerChoices)
   const filter = read(modelPickerFilter)
   const needle = filter.trim().toLowerCase()
-  const shown = (needle ? choices.filter((choice) => matchesFilter(choice.id, filter)) : choices).slice().sort(
+  const shown = (needle
+    ? choices.filter((choice) => matchesFilter(`${choice.id} ${choice.name ?? ''}`, filter))
+    : choices).slice().sort(
     (a, b) => Number(b.checked) - Number(a.checked)
   )
   const shownIds = shown.map((choice) => choice.id)
@@ -2925,7 +3054,7 @@ function ModelPickerPage({ token }: { token: string }) {
           {shown.map((choice) => (
             <Checkbox
               key={choice.id}
-              label={choice.id}
+              label={modelChoiceLabel(choice)}
               checked={choice.checked}
               onChange={(checked) => toggleModelChoice(choice.id, checked)}
             />
@@ -4063,12 +4192,12 @@ function KeyBadges({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyProv
           icon={block.reason === 'quota' ? 'error' : block.reason === 'window' ? 'warning' : 'plug'}
           label={markLabel}
           tooltip={markDetail}
-          variant="outline"
+          variant="ghost"
           tone={block.reason === 'window' ? 'warning' : 'danger'}
         />
       ) : null}
       {limited ? (
-        <IconButton size="xs" icon="warning" label="at limit" tooltip="at limit" variant="outline" tone="danger" />
+        <IconButton size="xs" icon="warning" label="at limit" tooltip="at limit" variant="ghost" tone="danger" />
       ) : null}
       {quotaUnavailable ? (
         <IconButton
@@ -4076,7 +4205,7 @@ function KeyBadges({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyProv
           icon="info"
           label="quota unavailable"
           tooltip="quota unavailable"
-          variant="outline"
+          variant="ghost"
         />
       ) : null}
     </Row>
@@ -4262,7 +4391,7 @@ function ProviderEditPage({ name }: { name: string }) {
                   </Row>
                 )}
               </FormGroup>
-              <FormGroup title="Models" description="Model IDs, optionally `id | contextWindow | maxOutput | input | output | cacheRead | cacheWrite`.">
+              <FormGroup title="Models" description="Model IDs, optionally `id | contextWindow | maxOutput | input | output | cacheRead | cacheWrite | name`.">
                 <Textarea
                 label="Model IDs"
                 labelHidden
@@ -4272,7 +4401,7 @@ function ProviderEditPage({ name }: { name: string }) {
                 onChange={(value) => set(providerEditModels, value)}
               />
                 <Text muted size="xs">
-                  Prices are USD per 1M tokens; leave a field empty to skip it.
+                  Prices are USD per 1M tokens; an optional trailing name overrides the catalog/model id shown to agents. Leave a field empty to skip it.
                 </Text>
                 <Row gap="xs" wrap align="center">
                   <Button
@@ -4284,6 +4413,16 @@ function ProviderEditPage({ name }: { name: string }) {
                   >
                     {read(fetchingModels) ? 'Fetching…' : 'Fetch models'}
                   </Button>
+                  {presetOwned ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={read(fetchingModels)}
+                      onPress={() => void fetchCatalogModels(provider.name)}
+                    >
+                      Browse catalog
+                    </Button>
+                  ) : null}
                 </Row>
               </FormGroup>
             <FormGroup title="Usage source">
@@ -4346,6 +4485,8 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
   const cfg = configProvider(provider.name)
   const enabled = cfg?.enabled !== false
   const models = provider.models ?? []
+  const modelNames = providerModelNames(provider)
+  const displayNameFor = (id: string) => modelNames[id] ?? id
   const health = provider.health
   // An unknown provider still shows a grey "no data" badge, so the row does
   // not silently lose the slot when it has only failures or no samples yet.
@@ -4430,10 +4571,21 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                   <Button
                     size="xs"
                     variant="outline"
-                    tooltip={models.slice(0, 12).join(', ') + (models.length > 12 ? `, +${models.length - 12} more` : '')}
-                    onPress={() => openModelPicker(`provider:${provider.name}`, models, models)}
+                    disabled={read(fetchingModels)}
+                    tooltip={models.slice(0, 12).map(displayNameFor).join(', ') + (models.length > 12 ? `, +${models.length - 12} more` : '')}
+                    onPress={() => void openProviderModelPicker(provider)}
                   >
                     {`${models.length} ${models.length === 1 ? 'model' : 'models'}`}
+                  </Button>
+                ) : cfg?.type === 'preset' && cfg?.preset ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={read(fetchingModels)}
+                    tooltip="Browse catalog models"
+                    onPress={() => void openProviderModelPicker(provider)}
+                  >
+                    no models
                   </Button>
                 ) : (
                   <Badge tone="warning">no models</Badge>
@@ -5700,6 +5852,16 @@ function AddProviderPage() {
               <Text muted size="xs">
                 {presetDescription(preset)}
               </Text>
+              {preset?.env?.length ? (
+                <Text muted size="xs">
+                  Environment variables: {preset.env.join(', ')}. Keys entered here are stored in Orca's secret store.
+                </Text>
+              ) : null}
+              {preset?.websiteUrl ? (
+                <Text muted size="xs">
+                  Docs: {preset.websiteUrl}
+                </Text>
+              ) : null}
               {preset?.defaultModels.length ? (
                 <Text muted size="xs">
                   Suggested models: {preset.defaultModels.slice(0, 8).join(', ')}
@@ -5817,7 +5979,7 @@ function AddProviderPage() {
                   </Button>
                 </Row>
               </FormGroup>
-              <FormGroup title="Models" description="Model IDs, optionally `id | contextWindow | maxOutput | input | output | cacheRead | cacheWrite`.">
+              <FormGroup title="Models" description="Model IDs, optionally `id | contextWindow | maxOutput | input | output | cacheRead | cacheWrite | name`.">
                 <Textarea
                   label="Model IDs"
                   labelHidden
@@ -5827,7 +5989,7 @@ function AddProviderPage() {
                   onChange={(value) => set(customModels, value)}
                 />
                 <Text muted size="xs">
-                  Prices are USD per 1M tokens; leave a field empty to skip it.
+                  Prices are USD per 1M tokens; an optional trailing name overrides the model id shown to agents. Leave a field empty to skip it.
                 </Text>
                 <Row gap="xs" wrap align="center">
                   <Button
@@ -6191,14 +6353,16 @@ function PolicyFallbackPicker({
   const targetChoices = list.flatMap((provider) =>
     (provider.models ?? []).map((model) => ({
       value: `${provider.name}/${model}`,
-      label: `${provider.name}/${model}`,
+      label: providerModelLabel(provider, model),
       kind: 'target' as const
     }))
   )
   const choices = [...routeChoices, ...targetChoices]
   const filter = read(policyFallbackFilter)
   const needle = filter.trim().toLowerCase()
-  const shown = (needle ? choices.filter((choice) => matchesFilter(choice.value, filter)) : choices)
+  const shown = (needle
+    ? choices.filter((choice) => matchesFilter(`${choice.value} ${choice.label}`, filter))
+    : choices)
     .slice()
     .sort((a, b) => Number(entries.includes(b.value)) - Number(entries.includes(a.value)))
   const selected = entries.filter((entry) => choices.some((choice) => choice.value === entry)).length
@@ -6285,12 +6449,25 @@ function RouteTargetPicker({
   onChange: (rows: ChainRow[]) => void
 }) {
   const list = read(providers)
+  const byName = new Map(list.map((provider) => [provider.name, provider]))
+  const fetchedNames = read(routeFetchedNames)
   const filter = read(routeTargetFilter)
   const choices = routeTargetChoices(rows, list, fetched)
+  const targetLabel = (target: ModelTarget) => {
+    if (!target.provider) return target.model
+    const provider = byName.get(target.provider)
+    const name = fetchedNames[targetIdentity(target)]?.trim()
+      || (provider ? providerModelName(provider, target.model) : '')
+    if (!provider && !name) return `${target.provider}/${target.model}`
+    return `${target.provider}/${name || target.model}`
+  }
   const needle = filter.trim().toLowerCase()
   const shown = (
     needle
-      ? choices.filter((choice) => matchesFilter(`${choice.target.provider}/${choice.target.model}`, filter))
+      ? choices.filter((choice) => matchesFilter(
+        `${choice.target.provider}/${choice.target.model} ${targetLabel(choice.target)}`,
+        filter
+      ))
       : choices
   )
     .slice()
@@ -6378,9 +6555,7 @@ function RouteTargetPicker({
               <Row key={targetIdentity(choice.target)} gap="sm" align="center">
                 <Box grow>
                   <Checkbox
-                    label={
-                      choice.target.provider ? `${choice.target.provider}/${choice.target.model}` : choice.target.model
-                    }
+                    label={targetLabel(choice.target)}
                     checked={choice.checked}
                     onChange={(checked) => toggle(choice, checked)}
                   />
@@ -6421,7 +6596,10 @@ function RouteTargetPicker({
                   Targets are tried from top to bottom. Use the arrows to reorder.
                 </Text>
                 {rows.map((row, index) => {
-                  const label = row.provider === ANY_PROVIDER ? row.model : `${row.provider}/${row.model || '…'}`
+                  const target = chainRowTarget(row)
+                  const label = row.provider === ANY_PROVIDER
+                    ? row.model
+                    : (row.model ? targetLabel(target) : `${row.provider}/…`)
                   return (
                     <Row key={row.key} gap="xs" align="center">
                       <Box shrink={false}>

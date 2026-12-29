@@ -59,7 +59,11 @@ import {
   mergeOpenCodeConfig,
   agentProfileFor,
   providerFromPreset,
+  presetSupported,
   resolvedPreset,
+  catalogModelsForPreset,
+  catalogModeName,
+  protocolsFromNpm,
   stripPresetUrls,
   isWebChatTransport,
   webchatCatalog,
@@ -532,7 +536,7 @@ const CODEX_CATALOG_FILE = join(OPENCODE_CONFIG_DIR, 'codex-models.json')
 let opencodeV2Cache = null
 
 function writeOpenCodeConfig(config, { base, token, agentId }) {
-  const { document } = buildOpenCodeConfig(config, { base, token, agentId, lookup: modelsDevLimitsForProvider })
+  const { document } = buildOpenCodeConfig(config, { base, token, agentId, lookup: modelsDevLimitsForProvider, lookupName: modelsDevNameForProvider })
   try {
     mkdirSync(OPENCODE_CONFIG_DIR, { recursive: true })
     // Atomic replace: parallel launches share one file and must never read a
@@ -615,7 +619,7 @@ let storeOwnsConfig = false
 let skippedHostLogged = false
 
 function writeCodexCatalog(config, { agentId }) {
-  const { document, model } = buildCodexModelCatalog(config, { agentId, lookup: modelsDevLimitsForProvider })
+  const { document, model } = buildCodexModelCatalog(config, { agentId, lookup: modelsDevLimitsForProvider, lookupName: modelsDevNameForProvider })
   const serialized = JSON.stringify(document)
   if (serialized === lastCodexCatalogJson && existsSync(CODEX_CATALOG_FILE)) {
     return { path: CODEX_CATALOG_FILE, model }
@@ -1501,7 +1505,7 @@ function syncOpenCodeUserConfig(config, { base, token }) {
       }
     }
   }
-  const { document: generated } = buildOpenCodeConfig(config, { base, token, agentId: 'opencode', lookup: modelsDevLimitsForProvider })
+  const { document: generated } = buildOpenCodeConfig(config, { base, token, agentId: 'opencode', lookup: modelsDevLimitsForProvider, lookupName: modelsDevNameForProvider })
   const document = mergeOpenCodeConfig(existing, generated, LEGACY_ROUTER_PROVIDERS)
   const serialized = `${JSON.stringify(document, null, 2)}\n`
   opencodeJsoncWarned = false
@@ -2143,6 +2147,9 @@ export default async function activate(orca) {
     getSecret: (secretKey) => secretsCache.get(secretKey) ?? null,
     getPriceCatalog: () => priceCatalog,
     getModelLimits: modelsDevLimitsForProvider,
+    getModelName: modelsDevNameForProvider,
+    getModelProtocols: modelsDevProtocolsForProvider,
+    getModelRoute: modelsDevRouteForProvider,
     fetchImpl: observedFetch.fetch,
     observeFetch: observedFetch.observe,
     initialState: storedRuntime.ok ? storedRuntime.value : null,
@@ -2489,11 +2496,15 @@ export default async function activate(orca) {
     // baseUrl and defaultModels come from the synced models.dev catalog where
     // the preset follows it, else from the local preset.
     presets: allPresets(modelsDevCatalog)
-      .filter((preset) => !preset.transport && presetRoutable(preset, modelsDevCatalog))
+      .filter((preset) => !preset.transport && presetSupported(preset) && presetRoutable(preset, modelsDevCatalog))
       .map((preset) => resolvedPreset(preset, modelsDevCatalog)),
     // Custom provider templates prefill the Custom provider form; they are
     // not presets and never touch models.dev.
     templates: CUSTOM_PROVIDER_TEMPLATES
+  }))
+  registerPanel(orca, 'router.presetModels', async ({ preset } = {}) => ({
+    ok: true,
+    ...catalogModelsForPreset(preset, modelsDevCatalog)
   }))
   registerPanel(orca, 'router.modelsDev.refresh', async () => {
     const result = await syncModelsDevWindows(orca, { force: true })
@@ -2519,7 +2530,8 @@ export default async function activate(orca) {
     // models call just learned.
     const merged = {
       ...next,
-      modelWindows: { ...(next?.modelWindows ?? {}), ...(config?.modelWindows ?? {}) }
+      modelWindows: { ...(next?.modelWindows ?? {}), ...(config?.modelWindows ?? {}) },
+      modelNames: { ...(next?.modelNames ?? {}), ...(config?.modelNames ?? {}) }
     }
     await persistConfig(orca, merged)
     if (config.persistLogs === true && !wasPersisting) {
@@ -2651,6 +2663,11 @@ export default async function activate(orca) {
     }
   })
   registerPanel(orca, 'router.provider.addPreset', async ({ presetId, name, secretKey, value }) => {
+    if (!presetSupported({ id: presetId })) {
+      const error = new Error(`preset is not supported by this router: ${presetId}`)
+      error.code = 'invalid_params'
+      throw error
+    }
     const provider = providerFromPreset(presetId, { name, apiKeySecretKey: secretKey, catalog: modelsDevCatalog })
     if (!provider) {
       const error = new Error(`unknown preset: ${presetId}`)
@@ -2811,10 +2828,10 @@ export default async function activate(orca) {
     } else if (!key && secretKey) {
       key = secretsCache.get(secretKey) ?? undefined
     }
-    const { models, limits } = await fetchModels({ baseUrl: resolvedBaseUrl, protocols: resolvedProtocols, key, preset: target?.type === 'preset' })
-    await rememberModelLimits(orca, { provider: name, baseUrl: resolvedBaseUrl, limits })
+    const { models, names, limits } = await fetchModels({ baseUrl: resolvedBaseUrl, protocols: resolvedProtocols, key, preset: target?.type === 'preset' })
+    await rememberModelDiscovery(orca, { provider: name, baseUrl: resolvedBaseUrl, limits, names })
     refreshModelsDev(orca)
-    return { ok: true, models, limits, provider: name ?? null }
+    return { ok: true, models, ...(hasNames(names) ? { names } : {}), limits, provider: name ?? null }
   })
   registerPanel(orca, 'router.discoverAllModels', async () => {
     // Pull model ids from every configured provider in one pass, so the panel
@@ -2830,21 +2847,27 @@ export default async function activate(orca) {
         if (!baseUrl) return { provider: provider.name, models: [], error: 'no base URL' }
         const key = (provider.keys ?? []).map((entry) => secretsCache.get(entry.secretKey)).find(Boolean)
         try {
-          const { models, limits } = await fetchModels({
+          const { models, names, limits } = await fetchModels({
             baseUrl,
             protocols: provider.protocols ?? provider.capabilities ?? [],
             key,
             preset: provider.type === 'preset'
           })
-          return { provider: provider.name, baseUrl, models, limits }
+          return { provider: provider.name, baseUrl, models, names, limits }
         } catch (cause) {
           return { provider: provider.name, models: [], error: String(cause?.message ?? cause) }
         }
       })
     )
-    await rememberModelLimits(orca, results.map(({ provider, baseUrl, limits }) => ({ provider, baseUrl, limits })))
+    await rememberModelDiscovery(orca, results.map(({ provider, baseUrl, limits, names }) => ({ provider, baseUrl, limits, names })))
     refreshModelsDev(orca)
-    return { ok: true, providers: results.map(({ limits, baseUrl, ...entry }) => entry) }
+    return {
+      ok: true,
+      providers: results.map(({ limits, baseUrl, names, ...entry }) => ({
+        ...entry,
+        ...(hasNames(names) ? { names } : {})
+      }))
+    }
   })
   registerPanel(orca, 'router.testUsage', async ({ provider: name, secretKey }) => {
     const provider = config.providers.find((item) => item.name === name)
@@ -3107,13 +3130,33 @@ function providerProbe(provider, key) {
   return { url: joinUpstreamUrl(baseUrl, preset ? '/models' : '/v1/models'), headers: key ? { authorization: `Bearer ${key}` } : {}, protocol: 'openai' }
 }
 
+// The display name a provider's /models response carries, separate from the
+// request id. OpenAI-compatible gateways and OpenRouter use `name`; Gemini
+// uses `displayName` (its `name` is the resource path / id), and some proxies
+// use `display_name`. An id echoed as the name is not a display name.
+export function extractModelName(model, id) {
+  if (!model || typeof model !== 'object') return ''
+  for (const field of ['display_name', 'displayName', 'name']) {
+    const value = model[field]
+    if (typeof value !== 'string') continue
+    const text = value.trim()
+    if (!text || text === id || text === `models/${id}`) continue
+    return text
+  }
+  return ''
+}
+
+function hasNames(names) {
+  return Boolean(names && typeof names === 'object' && Object.keys(names).length)
+}
+
 // Ask an endpoint for its model list, using the probe that matches its
 // protocol. Gemini lists under `models[].name` (strip the `models/` prefix),
-// everyone else under `data[].id`. Besides bare model ids this keeps the
-// context/output windows the provider happens to expose; OpenAI does not
-// define them, but OpenRouter, Gemini, vLLM and most gateways do under one of
-// the aliases handled by extractModelLimits().
-async function fetchModels({ baseUrl, protocols, key, preset } = {}) {
+// everyone else under `data[].id`. Besides bare model ids this keeps display
+// names and context/output windows the provider happens to expose; OpenAI
+// does not define them, but OpenRouter, Gemini, vLLM and most gateways do
+// under one of the aliases handled by extractModelLimits().
+export async function fetchModels({ baseUrl, protocols, key, preset } = {}) {
   const probe = providerProbe({ baseUrl, protocols: protocols ?? [], preset }, key)
   const res = await fetch(probe.url, { method: 'GET', headers: probe.headers, signal: AbortSignal.timeout(12000) })
   if (res.status === 401 || res.status === 403) {
@@ -3127,6 +3170,7 @@ async function fetchModels({ baseUrl, protocols, key, preset } = {}) {
   const json = await res.json().catch(() => ({}))
   const raw = json.data ?? json.models ?? []
   const models = []
+  const names = {}
   const limits = {}
   const seen = new Set()
   for (const model of raw) {
@@ -3134,29 +3178,30 @@ async function fetchModels({ baseUrl, protocols, key, preset } = {}) {
     if (!id || seen.has(id)) continue
     seen.add(id)
     models.push(id)
+    const displayName = extractModelName(model, id)
+    if (displayName) names[id] = displayName
     const extracted = extractModelLimits(model)
     if (extracted) limits[id] = extracted
   }
-  return { models: models.sort(), limits }
+  return { models: models.sort(), names, limits }
 }
 
-// Persist discovered windows so launch-time catalogs (OpenCode, Codex) and the
-// gateway's /v1/models can use them without another network call. Saved
-// providers are keyed by name; every fetch is also keyed by URL so a custom
-// provider form that is saved later still finds the metadata. Failures are
-// non-fatal: discovery must still return the model list.
-async function rememberModelLimits(orca, input) {
+// Persist discovered windows and display names so launch-time catalogs
+// (OpenCode, Codex) and the gateway's /v1/models can use them without another
+// network call. Saved providers are keyed by name; every fetch is also keyed
+// by URL so a custom provider form that is saved later still finds the
+// metadata. Failures are non-fatal: discovery must still return the model list.
+async function rememberModelDiscovery(orca, input) {
   const sources = (Array.isArray(input) ? input : [input]).filter(Boolean)
   const next = structuredClone(config)
   next.modelWindows = { ...(next.modelWindows ?? {}) }
+  next.modelNames = { ...(next.modelNames ?? {}) }
   const at = Date.now()
   let changed = false
-  for (const { provider, baseUrl, limits } of sources) {
-    const ids = Object.keys(limits ?? {})
-    if (!ids.length) continue
+  for (const { provider, baseUrl, limits, names } of sources) {
     // Match the lower-cased URL key models.dev windows use (normalizeBaseUrl).
     const url = String(baseUrl ?? '').replace(/\/+$/, '').toLowerCase()
-    for (const id of ids) {
+    for (const id of Object.keys(limits ?? {})) {
       const normalized = normalizeModelLimits(limits[id])
       if (!normalized) continue
       const entry = { ...normalized, source: 'discovery', at }
@@ -3164,12 +3209,19 @@ async function rememberModelLimits(orca, input) {
       if (url) next.modelWindows[`url:${url}\u0000${id}`] = entry
       changed = true
     }
+    for (const [id, value] of Object.entries(names ?? {})) {
+      const name = typeof value === 'string' ? value.trim() : ''
+      if (!id || !name) continue
+      if (provider) next.modelNames[`${provider}\u0000${id}`] = name
+      if (url) next.modelNames[`url:${url}\u0000${id}`] = name
+      changed = true
+    }
   }
   if (!changed) return
   try {
     await persistConfig(orca, next)
   } catch (cause) {
-    console.warn('[llm-router] could not cache model limits', cause?.message ?? cause)
+    console.warn('[llm-router] could not cache model discovery metadata', cause?.message ?? cause)
   }
 }
 
@@ -3221,11 +3273,104 @@ function modelLimitsIndex(provider) {
   for (const [id, model] of Object.entries(provider?.models ?? {})) {
     const limits = modelsDevLimits(model)
     if (!limits.contextWindow && !limits.maxOutput) continue
-    index.set(String(id).trim().toLowerCase(), limits)
-    const canonical = String(model?.canonical_model_id ?? '').trim().toLowerCase()
-    if (canonical && !index.has(canonical)) index.set(canonical, limits)
+    const keys = [String(id).trim().toLowerCase()]
+    const canonical = String(model?.canonical_model_id ?? model?.canonical_id ?? '').trim().toLowerCase()
+    if (canonical) keys.push(canonical)
+    for (const mode of Object.keys(model?.experimental?.modes ?? {})) {
+      if (mode) keys.push(`${String(id)}-${mode}`.toLowerCase())
+    }
+    for (const key of keys) {
+      if (key && !index.has(key)) index.set(key, limits)
+    }
   }
   return index
+}
+
+// models.dev's `model.name` is the human display name (OpenCode reads it as
+// `model.name`); `model.id` stays the request id.
+export function modelsDevName(model) {
+  const name = typeof model?.name === 'string' ? model.name.trim() : ''
+  return name || null
+}
+
+function modelNameIndex(provider) {
+  const index = new Map()
+  for (const [id, model] of Object.entries(provider?.models ?? {})) {
+    const name = modelsDevName(model)
+    if (!name) continue
+    index.set(String(id).trim().toLowerCase(), name)
+    const canonical = String(model?.canonical_model_id ?? model?.canonical_id ?? '').trim().toLowerCase()
+    if (canonical && !index.has(canonical)) index.set(canonical, name)
+    for (const mode of Object.keys(model?.experimental?.modes ?? {})) {
+      if (!mode) continue
+      const modeId = `${String(id)}-${mode}`.toLowerCase()
+      if (!index.has(modeId)) index.set(modeId, catalogModeName(name, mode))
+    }
+  }
+  return index
+}
+
+function modelProtocolsIndex(provider) {
+  const index = new Map()
+  const defaultNpm = provider?.npm
+  for (const [id, model] of Object.entries(provider?.models ?? {})) {
+    const protocols = protocolsFromNpm(model?.provider?.npm ?? defaultNpm)
+    if (!protocols.length) continue
+    const keys = [String(id).trim().toLowerCase()]
+    const canonical = String(model?.canonical_model_id ?? model?.canonical_id ?? '').trim().toLowerCase()
+    if (canonical) keys.push(canonical)
+    for (const mode of Object.keys(model?.experimental?.modes ?? {})) {
+      if (mode) keys.push(`${String(id)}-${mode}`.toLowerCase())
+    }
+    for (const key of keys) {
+      if (key && !index.has(key)) index.set(key, protocols)
+    }
+  }
+  return index
+}
+
+// Experimental mode models share a base catalog model but may add request
+// body fields or headers (`experimental.modes.<mode>.provider`). The synthetic
+// model id is local; the upstream model id is the base model's id.
+function modelRoutesIndex(provider) {
+  const index = new Map()
+  for (const [id, model] of Object.entries(provider?.models ?? {})) {
+    for (const [mode, options] of Object.entries(model?.experimental?.modes ?? {})) {
+      if (!mode) continue
+      const headers = {}
+      for (const [key, value] of Object.entries(options?.provider?.headers ?? {})) {
+        if (typeof value === 'string' || typeof value === 'number') headers[key] = String(value)
+      }
+      const body = options?.provider?.body && typeof options.provider.body === 'object' && !Array.isArray(options.provider.body)
+        ? structuredClone(options.provider.body)
+        : {}
+      const route = { upstreamId: String(model?.id ?? id), headers, body }
+      index.set(`${String(id)}-${mode}`.toLowerCase(), route)
+    }
+  }
+  return index
+}
+
+function modelsDevProviderIndex(catalog, build) {
+  const result = new Map()
+  for (const [providerId, provider] of Object.entries(catalog ?? {})) {
+    const index = build(provider)
+    if (!index.size) continue
+    const id = String(providerId).trim().toLowerCase()
+    if (id) result.set(id, index)
+  }
+  return result
+}
+
+function modelsDevNamesByIndex(catalog, key) {
+  const result = new Map()
+  for (const [providerId, provider] of Object.entries(catalog ?? {})) {
+    const index = modelNameIndex(provider)
+    if (!index.size) continue
+    const id = key === 'api' ? normalizeBaseUrl(provider?.api) : String(providerId).trim().toLowerCase()
+    if (id) result.set(id, index)
+  }
+  return result
 }
 
 // Index models.dev by the provider's API URL. A custom provider has no
@@ -3261,8 +3406,42 @@ let modelsDevIndexesCache = null
 // identity; the catalog object is replaced wholesale on each sync.
 function modelsDevIndexes(catalog) {
   if (modelsDevIndexesCache?.catalog === catalog) return modelsDevIndexesCache
-  modelsDevIndexesCache = { catalog, byApi: modelsDevIndex(catalog), byId: modelsDevLimitsById(catalog) }
+  modelsDevIndexesCache = {
+    catalog,
+    byApi: modelsDevIndex(catalog),
+    byId: modelsDevLimitsById(catalog),
+    namesByApi: modelsDevNamesByIndex(catalog, 'api'),
+    namesById: modelsDevNamesByIndex(catalog, 'id'),
+    protocolsById: modelsDevProviderIndex(catalog, modelProtocolsIndex),
+    routesById: modelsDevProviderIndex(catalog, modelRoutesIndex)
+  }
   return modelsDevIndexesCache
+}
+
+function modelsDevProviderModelIndex(provider, modelId, catalog, field) {
+  if (!provider || !modelId || isWebChatTransport(provider)) return null
+  const presetId = typeof provider.preset === 'string' ? provider.preset.trim().toLowerCase() : ''
+  if (!presetId) return null
+  const { [field]: byId } = modelsDevIndexes(catalog)
+  const index = byId?.get(presetId)
+  if (!index) return null
+  for (const candidate of modelsDevCandidates(modelId)) {
+    const hit = index.get(candidate)
+    if (hit) return hit
+  }
+  return null
+}
+
+// The models.dev protocol package list for one preset model (including
+// per-model SDK overrides such as opencode-go's Anthropic models).
+export function modelsDevProtocolsForProvider(provider, modelId, catalog = modelsDevCatalog) {
+  return modelsDevProviderModelIndex(provider, modelId, catalog, 'protocolsById')
+}
+
+// Request body/header overrides and upstream model id for a synthetic
+// experimental-mode model (`<model>-<mode>`); null for ordinary models.
+export function modelsDevRouteForProvider(provider, modelId, catalog = modelsDevCatalog) {
+  return modelsDevProviderModelIndex(provider, modelId, catalog, 'routesById')
 }
 
 // The models.dev limit for one configured provider/model, read the way
@@ -3279,6 +3458,24 @@ export function modelsDevLimitsForProvider(provider, modelId, catalog = modelsDe
   const baseUrl = normalizeBaseUrl(provider.baseUrl ?? provider.endpoints?.[0]?.baseUrl)
   const index = (presetId ? byId.get(presetId) : null)
     ?? (baseUrl ? byApi.get(baseUrl) ?? byApi.get(MODELS_DEV_URL_ALIASES[baseUrl]) : null)
+  if (!index) return null
+  for (const candidate of modelsDevCandidates(modelId)) {
+    const hit = index.get(candidate)
+    if (hit) return hit
+  }
+  return null
+}
+
+// The models.dev display name for one configured provider/model, with the same
+// preset-id / API-URL lookup as the limits. Returns null when the catalog has
+// no name, so callers fall back to the model id.
+export function modelsDevNameForProvider(provider, modelId, catalog = modelsDevCatalog) {
+  if (!provider || !modelId || isWebChatTransport(provider)) return null
+  const { namesByApi, namesById } = modelsDevIndexes(catalog)
+  const presetId = typeof provider.preset === 'string' ? provider.preset.trim().toLowerCase() : ''
+  const baseUrl = normalizeBaseUrl(provider.baseUrl ?? provider.endpoints?.[0]?.baseUrl)
+  const index = (presetId ? namesById.get(presetId) : null)
+    ?? (baseUrl ? namesByApi.get(baseUrl) ?? namesByApi.get(MODELS_DEV_URL_ALIASES[baseUrl]) : null)
   if (!index) return null
   for (const candidate of modelsDevCandidates(modelId)) {
     const hit = index.get(candidate)
