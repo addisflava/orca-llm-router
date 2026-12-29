@@ -1271,7 +1271,11 @@ test('config save omits the worker-owned modelWindows cache', async () => {
   for (let index = 0; index < 2000; index += 1) {
     modelWindows[`url:https://api.numes.ai\u0000model-${index}`] = { contextWindow: 128000 }
   }
-  const configWithWindows: RouterConfig = { ...config, modelWindows }
+  const configWithWindows: RouterConfig = {
+    ...config,
+    modelWindows,
+    modelNames: { 'url:https://api.numes.ai\u0000model-0': 'Model Zero' }
+  }
   let saved: RouterConfig | null = null
   const host = mockHost({
     requests: {
@@ -1301,7 +1305,8 @@ test('config save omits the worker-owned modelWindows cache', async () => {
 
     assert.ok(saved, 'the provider is persisted')
     assert.ok(saved.providers.find((item) => item.name === 'numes'), 'the new provider exists')
-    assert.equal(saved.modelWindows, undefined, 'the worker-owned cache is not sent back on save')
+    assert.equal(saved.modelWindows, undefined, 'the worker-owned modelWindows cache is not sent back on save')
+    assert.equal(saved.modelNames, undefined, 'the worker-owned modelNames cache is not sent back on save')
   } finally {
     await app.unmount()
   }
@@ -1660,6 +1665,319 @@ test('a model line saves window and price columns into the model entry', async (
     await app.press({ text: 'Save' })
     await app.settled()
     assert.deepEqual(saved?.providers?.[0]?.models, [{ id: 'existing-model' }, { id: 'glm-5.4' }])
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('model picker shows discovery display names and searches by id and name', async () => {
+  let saved: RouterConfig | null = null
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config: saved ?? config }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] },
+      'router.discoverModels': {
+        ok: true,
+        models: ['existing-model', 'new-alpha'],
+        names: { 'new-alpha': 'Alpha Display Name' },
+        provider: 'anthropic'
+      },
+      'router.config.save': (input) => {
+        saved = input.config
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    await app.press({ label: 'Edit provider anthropic' })
+    await app.settled()
+    await app.press({ text: 'Fetch models' })
+    await app.settled()
+    assert.ok(app.find({ label: 'Alpha Display Name' }), 'the picker shows the display name')
+    assert.equal(app.valueOf({ label: 'Alpha Display Name' }), false, 'new named models start unchecked')
+    assert.ok(app.find({ label: 'existing-model' }), 'unnamed models keep their id as the label')
+
+    await app.type({ label: 'Filter models' }, 'new-alpha', { replace: true })
+    await app.settled()
+    assert.ok(app.find({ label: 'Alpha Display Name' }), 'the filter matches the model id')
+    await app.type({ label: 'Filter models' }, 'alpha display', { replace: true })
+    await app.settled()
+    assert.equal(app.findAll({ label: 'existing-model' }).length, 0, 'the filter matches the display name')
+    await app.toggle({ label: 'Alpha Display Name' })
+    await app.press({ text: 'Apply' })
+    await app.settled()
+    assert.equal(
+      app.valueOf({ label: 'Model IDs' }),
+      'existing-model\ncustom-extra\nnew-alpha',
+      'applying the picker backfills the Models textarea'
+    )
+    await app.press({ text: 'Save' })
+    await app.settled()
+    assert.deepEqual(saved?.providers[0].models?.map((model) => model.id), ['existing-model', 'custom-extra', 'new-alpha'])
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('custom provider fetch models backfills the draft Model IDs textarea', async () => {
+  let saved: RouterConfig | null = null
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config: saved ?? { ...config, providers: [] } }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] },
+      'router.discoverModels': {
+        ok: true,
+        models: ['deepseek-v4.1-flash'],
+        names: { 'deepseek-v4.1-flash': 'DeepSeek V4.1 Flash 1214' },
+        provider: null
+      },
+      'router.config.save': (input) => {
+        saved = input.config
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    await app.press({ text: 'Add provider' })
+    await app.press({ text: 'Custom provider' })
+    await app.settled()
+    await app.type({ label: 'Name' }, 'deepseek', { replace: true })
+    await app.type({ label: 'Base URL' }, 'https://api.deepseek.example/v1', { replace: true })
+    await app.press({ text: 'Fetch models' })
+    await app.settled()
+    await app.toggle({ label: 'DeepSeek V4.1 Flash 1214' })
+    await app.press({ text: 'Apply' })
+    await app.settled()
+    assert.equal(app.valueOf({ label: 'Model IDs' }), 'deepseek-v4.1-flash')
+    await app.press({ text: 'Add' })
+    await app.settled()
+    assert.deepEqual(saved?.providers[0].models?.map((model) => model.id), ['deepseek-v4.1-flash'])
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('provider row model list shows resolved display names', async () => {
+  const namedStatus = {
+    ...status,
+    providers: [{
+      ...status.providers[0],
+      modelNames: { 'existing-model': 'Existing Model', 'custom-extra': 'Custom Extra' }
+    }]
+  }
+  const host = mockHost({
+    requests: {
+      'router.status': namedStatus as never,
+      'router.config.get': () => ({ config }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] },
+      'router.keyUsage': { providers: [] }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    await app.press({ text: '2 models' })
+    await app.settled()
+    assert.ok(app.find({ label: 'Existing Model' }), 'the provider model list labels display names')
+    assert.ok(app.find({ label: 'Custom Extra' }))
+    assert.equal(app.findAll({ label: 'existing-model' }).length, 0, 'the raw id is not shown when a display name exists')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('route target picker labels models with display names while searching by id', async () => {
+  const namedStatus = {
+    ...status,
+    providers: [{
+      ...status.providers[0],
+      modelNames: { 'existing-model': 'Existing Model', 'custom-extra': 'Custom Extra' }
+    }]
+  }
+  let saved: RouterConfig | null = null
+  const host = mockHost({
+    requests: {
+      'router.status': namedStatus as never,
+      'router.config.get': () => ({ config: saved ?? { ...config, routes: [] } }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] },
+      'router.config.save': (input) => {
+        saved = input.config
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'routing' } } })
+  try {
+    await app.settled()
+    await app.press({ text: 'New route' })
+    await app.type({ label: 'Model alias' }, 'named', { replace: true })
+    await app.press({ text: 'Choose targets' })
+    await app.settled()
+    assert.ok(app.find({ label: 'anthropic/Existing Model' }), 'the picker shows the display name')
+    assert.ok(app.find({ label: 'anthropic/Custom Extra' }))
+    await app.type({ label: 'Filter targets' }, 'custom-extra', { replace: true })
+    await app.settled()
+    assert.equal(app.findAll({ label: 'anthropic/Existing Model' }).length, 0, 'the filter matches the raw id')
+    assert.ok(app.find({ label: 'anthropic/Custom Extra' }))
+    await app.press({ text: 'Select shown' })
+    await app.press({ text: 'Done' })
+    await app.press({ text: 'Add' })
+    await app.settled()
+    assert.deepEqual(saved?.routes.find((route) => route.name === 'named')?.targets, [
+      { provider: 'anthropic', model: 'custom-extra' }
+    ], 'the route still saves the model id, not the display name')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('a preset provider browses catalog models by name or id and adds only chosen ones', async () => {
+  let saved: RouterConfig | null = null
+  const presetConfig: RouterConfig = {
+    ...config,
+    providers: [{
+      name: 'alibaba-cn',
+      displayName: 'Alibaba Bailian',
+      type: 'preset',
+      preset: 'alibaba-cn',
+      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      protocols: ['openai'],
+      models: [{ id: 'qwen-plus' }],
+      keys: []
+    }],
+    routes: []
+  }
+  const presetStatus = {
+    ...status,
+    providers: [{
+      ...status.providers[0],
+      name: 'alibaba-cn',
+      displayName: 'Alibaba Bailian',
+      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      protocols: ['openai'],
+      models: ['qwen-plus'],
+      modelNames: { 'qwen-plus': 'Qwen Plus' }
+    }]
+  }
+  const host = mockHost({
+    requests: {
+      'router.status': presetStatus as never,
+      'router.config.get': () => ({ config: saved ?? presetConfig }),
+      'router.usage': usage,
+      'router.presets': {
+        presets: [{
+          id: 'alibaba-cn',
+          name: 'Alibaba Bailian',
+          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+          capabilities: ['openai_chat_completions'],
+          defaultModels: ['qwen-plus']
+        }],
+        templates: []
+      },
+      'router.presetModels': {
+        ok: true,
+        models: ['deepseek-v4.1-flash', 'qwen-max', 'qwen-plus'],
+        names: {
+          'deepseek-v4.1-flash': 'DeepSeek V4.1 Flash 1214',
+          'qwen-max': 'Qwen Max',
+          'qwen-plus': 'Qwen Plus'
+        }
+      },
+      'router.config.save': (input) => {
+        saved = input.config
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    // The provider row's model chip opens the catalog union for a preset.
+    await app.press({ text: '1 model' })
+    await app.settled()
+    assert.ok(app.find({ label: 'Qwen Max' }), 'the row picker lists catalog models by display name')
+    await app.press({ text: '← Back' })
+    await app.settled()
+
+    await app.press({ label: 'Edit provider alibaba-cn' })
+    await app.settled()
+    await app.press({ text: 'Browse catalog' })
+    await app.settled()
+    assert.ok(app.find({ text: 'Catalog models · alibaba-cn' }), 'the catalog picker opens as a page')
+    assert.equal(app.valueOf({ label: 'Qwen Plus' }), true, 'saved models start checked')
+    assert.equal(app.valueOf({ label: 'Qwen Max' }), false)
+    await app.type({ label: 'Filter models' }, 'deepseek-v4.1-flash', { replace: true })
+    await app.settled()
+    assert.ok(app.find({ label: 'DeepSeek V4.1 Flash 1214' }), 'the catalog filter matches the id')
+    await app.type({ label: 'Filter models' }, '1214', { replace: true })
+    await app.settled()
+    assert.ok(app.find({ label: 'DeepSeek V4.1 Flash 1214' }), 'the catalog filter matches the display name')
+    await app.toggle({ label: 'DeepSeek V4.1 Flash 1214' })
+    await app.press({ text: 'Apply' })
+    await app.settled()
+    assert.equal(
+      app.valueOf({ label: 'Model IDs' }),
+      'qwen-plus\ndeepseek-v4.1-flash',
+      'the picked catalog model is added without importing the rest of the catalog'
+    )
+    await app.press({ text: 'Save' })
+    await app.settled()
+    assert.deepEqual(saved?.providers[0].models?.map((model) => model.id), ['qwen-plus', 'deepseek-v4.1-flash'])
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('a model line name column edits the explicit display name', async () => {
+  let saved: RouterConfig | null = null
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config: saved ?? config }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] },
+      'router.config.save': (input) => {
+        saved = input.config
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    await app.press({ label: 'Edit provider anthropic' })
+    await app.settled()
+    await app.type(
+      { label: 'Model IDs' },
+      'existing-model | 128000 | 16384 | 1 | 2 | 0.5 | 0.5 | Friendly Name',
+      { replace: true }
+    )
+    await app.press({ text: 'Save' })
+    await app.settled()
+    assert.deepEqual(saved?.providers[0].models, [{
+      id: 'existing-model',
+      name: 'Friendly Name',
+      contextWindow: 128000,
+      maxOutput: 16384,
+      cost: { input: 1, output: 2, cache_read: 0.5, cache_write: 0.5 }
+    }])
+    await app.press({ label: 'Edit provider anthropic' })
+    await app.settled()
+    assert.equal(
+      app.valueOf({ label: 'Model IDs' }),
+      'existing-model | 128000 | 16384 | 1 | 2 | 0.5 | 0.5 | Friendly Name',
+      'the explicit name is rendered back into the line'
+    )
   } finally {
     await app.unmount()
   }

@@ -120,7 +120,7 @@ Cut down context bloat and speed up responses with prompt whitespace/ANSI compre
 Click the **Orca LLM Router** icon in Orca's sidebar. The gateway starts automatically on `127.0.0.1:18080`.
 
 ### Step 2: Add Your Providers
-- **API Keys**: Go to **Providers → Add provider**, choose any of the **models.dev presets** (OpenAI, Anthropic, Gemini, OpenRouter, …), and paste your API key.
+- **API Keys**: Go to **Providers → Add provider**, choose any of the **models.dev presets** (OpenAI, Anthropic, Gemini, OpenRouter, …), and paste your API key. Preset providers keep a curated model list; use **Browse catalog** (or the provider's model count chip) to search the full models.dev list by display name or id and add individual models.
 - **Free Web Chat**: In **Add provider**, select **Web chat** and click **Add as a provider** for DeepSeek Web or Qwen Web. Log in through the opened browser window once—your credentials are encrypted and stored automatically.
 - **Local Models**: Add Ollama, LM Studio, or vLLM as a custom endpoint.
 
@@ -228,11 +228,13 @@ Agents need per-model context and output limits to report usage correctly and to
 
 Precedence is per field: an explicit value on the model entry wins, then the discovery cache (keyed by provider and by base URL), then models.dev, then the fallback. Routes and aliases inherit the smallest known window across their targets so a failover cannot silently overflow a smaller fallback.
 
+Model display names follow the same layering: explicit `model.name` (the optional trailing `| name` column), then a name discovered from an upstream `/models` response, then the models.dev catalog name, then the model id. OpenCode (`models[].name`) and Codex (`display_name`) prefix the provider label (`OpenCode Go · DeepSeek V4.1 Flash 1214`) because every provider collapses into one `orca-router` provider; the panel pickers show the resolved name and search both name and id, while the id remains the value sent in requests and stored in routes.
+
 Where it lands:
 
 - OpenCode config: `provider["orca-router"].models[id].limit = { context, output }`
 - Codex catalog: per-model `context_window` / `max_context_window`
-- Gateway `GET /v1/models`: `context_length` and `max_output_tokens`
+- Gateway `GET /v1/models`: `context_length`, `max_output_tokens` and `name`
 
 Restart an agent session after changing windows — the catalogs are generated at launch.
 

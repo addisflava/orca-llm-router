@@ -38,6 +38,10 @@ const {
   modelsDevLimits,
   modelsDevLimitsById,
   modelsDevLimitsForProvider,
+  modelsDevName,
+  modelsDevNameForProvider,
+  extractModelName,
+  fetchModels,
   restoreCodexGlobal,
   usageMayClearMark,
   usageShowsHeadroom,
@@ -84,6 +88,8 @@ import {
   presetPath,
   matchRoute,
   normalizeConfig,
+  resolveModelName,
+  catalogModelsForPreset,
   normalizeResponsesCustomTools,
   openAIResponseToResponses,
   openAIResponseToAnthropic,
@@ -7555,6 +7561,179 @@ test('buildCodexModelCatalog sets a per-model context window', () => {
   assert.equal(bySlug.get('cloud/unknown').context_window, 128_000)
 })
 
+test('model display names resolve explicit, discovered, catalog, then selector', () => {
+  const config = testConfig({
+    providers: [{
+      name: 'opencode-go',
+      displayName: 'OpenCode Go',
+      type: 'preset',
+      preset: 'opencode-go',
+      baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+      protocols: ['openai'],
+      keys: [],
+      models: [
+        { id: 'explicit', name: '  My Explicit  ' },
+        { id: 'cached' },
+        { id: 'catalog' },
+        { id: 'unnamed' }
+      ]
+    }],
+    modelNames: {
+      'opencode-go\u0000cached': 'Cached Label'
+    },
+    aliases: { fast: 'opencode-go/catalog' }
+  })
+  assert.equal(config.providers[0].models[0].name, 'My Explicit', 'explicit names are trimmed')
+  const lookupName = (provider, id) => ({
+    explicit: 'Catalog Explicit',
+    cached: 'Catalog Cached',
+    catalog: 'DeepSeek V4.1 Flash 1214'
+  })[id] ?? null
+  assert.equal(resolveModelName(config, 'opencode-go', 'explicit', lookupName), 'My Explicit')
+  assert.equal(resolveModelName(config, 'opencode-go', 'cached', lookupName), 'Cached Label')
+  assert.equal(resolveModelName(config, 'opencode-go', 'catalog', lookupName), 'DeepSeek V4.1 Flash 1214')
+  assert.equal(resolveModelName(config, 'opencode-go', 'unnamed', lookupName), '')
+
+  const { document } = buildOpenCodeConfig(config, {
+    base: 'http://127.0.0.1:18080',
+    token: 'orca-router',
+    lookupName
+  })
+  const models = document.provider['orca-router'].models
+  assert.equal(models['opencode-go/explicit'].name, 'OpenCode Go · My Explicit')
+  assert.equal(models['opencode-go/cached'].name, 'OpenCode Go · Cached Label')
+  assert.equal(models['opencode-go/catalog'].name, 'OpenCode Go · DeepSeek V4.1 Flash 1214')
+  assert.equal(models['opencode-go/unnamed'].name, 'opencode-go/unnamed', 'no resolved name falls back to the selector')
+  assert.equal(models.fast.name, 'fast — Route', 'aliases already carry their description in OpenCode')
+
+  const codex = new Map(
+    buildCodexModelCatalog(config, { lookupName }).document.models.map((model) => [model.slug, model])
+  )
+  assert.equal(codex.get('opencode-go/explicit').display_name, 'OpenCode Go · My Explicit')
+  assert.equal(codex.get('opencode-go/catalog').display_name, 'OpenCode Go · DeepSeek V4.1 Flash 1214')
+  assert.equal(codex.get('opencode-go/unnamed').display_name, 'opencode-go/unnamed')
+  assert.equal(codex.get('fast').display_name, 'fast')
+})
+
+test('normalizeConfig keeps explicit model names and the discovery name cache', () => {
+  const config = normalizeConfig({
+    version: 5,
+    providers: [{
+      name: 'opencode-go',
+      type: 'preset',
+      preset: 'opencode-go',
+      protocols: ['openai'],
+      keys: [],
+      models: [
+        { id: 'flash', name: '  DeepSeek V4.1 Flash 1214  ' },
+        { id: 'blank', name: '   ' }
+      ]
+    }],
+    modelNames: {
+      'opencode-go\u0000bare': '  Cached Bare  ',
+      'url:https://API.Example.test/v1\u0000m': 'Legacy Cased',
+      'url:https://api.example.test/v1\u0000m': 'Canonical Name',
+      'bad': ''
+    }
+  })
+  assert.equal(config.providers[0].models[0].name, 'DeepSeek V4.1 Flash 1214')
+  assert.equal(config.providers[0].models[1].name, undefined)
+  assert.deepEqual(config.modelNames, {
+    'opencode-go\u0000bare': 'Cached Bare',
+    'url:https://api.example.test/v1\u0000m': 'Canonical Name'
+  })
+  // A cached URL name is found for a custom provider even without a lookup.
+  assert.equal(resolveModelName(
+    { ...config, providers: [{ ...config.providers[0], name: 'custom', type: 'custom', baseUrl: 'https://api.example.test/v1', models: [{ id: 'm' }] }] },
+    'custom',
+    'm'
+  ), 'Canonical Name')
+})
+
+test('catalogModelsForPreset lists ids and display names for browsing', () => {
+  const catalog = {
+    'opencode-go': {
+      models: {
+        'glm-5.4': { name: 'GLM 5.4' },
+        'deepseek-v4.1-flash': { name: 'DeepSeek V4.1 Flash 1214' },
+        'no-name': {}
+      }
+    }
+  }
+  assert.deepEqual(catalogModelsForPreset('opencode-go', catalog), {
+    models: ['deepseek-v4.1-flash', 'glm-5.4', 'no-name'],
+    names: {
+      'deepseek-v4.1-flash': 'DeepSeek V4.1 Flash 1214',
+      'glm-5.4': 'GLM 5.4'
+    }
+  })
+  assert.deepEqual(catalogModelsForPreset('missing', catalog), { models: [], names: {} })
+})
+
+test('GET /v1/models exposes resolved display names and status carries modelNames', async () => {
+  const config = testConfig({
+    providers: [{
+      name: 'cloud',
+      displayName: 'Cloud',
+      baseUrl: 'https://cloud.example.com/v1',
+      protocols: ['openai'],
+      keys: [],
+      models: [
+        { id: 'known' },
+        { id: 'explicit', name: 'Explicit Label' },
+        { id: 'catalog' }
+      ]
+    }],
+    modelNames: { 'cloud\u0000known': 'Known Label' }
+  })
+  const lookupName = (provider, id) => ({
+    known: 'Lookup Should Not Win',
+    catalog: 'Catalog Label'
+  })[id] ?? null
+  await withSidecar(config, async () => new Response('{}'), async (base, sidecar) => {
+    const response = await fetch(`${base}/v1/models`)
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    const byId = new Map(body.data.map((model) => [model.id, model]))
+    assert.equal(byId.get('cloud/known').name, 'Known Label')
+    assert.equal(byId.get('cloud/explicit').name, 'Explicit Label')
+    assert.equal(byId.get('cloud/catalog').name, 'Catalog Label')
+    const view = sidecar.status().providers.find((provider) => provider.name === 'cloud')
+    assert.deepEqual(view.modelNames, {
+      known: 'Known Label',
+      explicit: 'Explicit Label',
+      catalog: 'Catalog Label'
+    })
+  }, {}, { getModelName: lookupName })
+})
+
+test('fetchModels preserves upstream model display names', async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    data: [
+      { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash 1214', context_length: 128_000 },
+      { id: 'display', display_name: 'Display Label' },
+      { id: 'plain' },
+      { id: 'same-name', name: 'same-name' }
+    ]
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  try {
+    const result = await fetchModels({ baseUrl: 'https://api.example.test/v1', protocols: ['openai'], key: 'sk-test' })
+    assert.deepEqual(result.models, ['deepseek-v4.1-flash', 'display', 'plain', 'same-name'])
+    assert.deepEqual(result.names, {
+      'deepseek-v4.1-flash': 'DeepSeek V4.1 Flash 1214',
+      display: 'Display Label'
+    })
+    assert.deepEqual(result.limits, { 'deepseek-v4.1-flash': { contextWindow: 128_000 } })
+  } finally {
+    globalThis.fetch = original
+  }
+  // Gemini's `name` is its resource path; `displayName` is the human label.
+  assert.equal(extractModelName({ name: 'models/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' }, 'gemini-2.5-pro'), 'Gemini 2.5 Pro')
+  assert.equal(extractModelName({ id: 'x', name: 'x' }, 'x'), '')
+  assert.equal(extractModelName('plain-string', 'plain-string'), '')
+})
+
 test('GET /v1/models exposes context_length and max_output_tokens', async () => {
   const config = testConfig({
     providers: [{
@@ -7705,6 +7884,33 @@ test('modelsDevLimitsById indexes by provider id, including providers with no ap
   assert.deepEqual(byId.get('openai').get('gpt-4.1'), { contextWindow: 1_047_576, maxOutput: 32_768 })
   // The URL index still skips a row with no api (it only serves custom providers).
   assert.equal(modelsDevIndex(catalog).has('https://api.openai.com/v1'), false)
+})
+
+test('modelsDevNameForProvider resolves catalog names by preset id, URL alias and dated id', () => {
+  const oldUrl = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+  const newUrl = 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1'
+  const catalog = {
+    'opencode-go': {
+      api: 'https://opencode.ai/inference/go/openai/v1',
+      models: {
+        'deepseek-v4.1-flash': { name: 'DeepSeek V4.1 Flash 1214', limit: { context: 1_000_000 } }
+      }
+    },
+    'alibaba-token-plan-cn': {
+      api: newUrl,
+      models: { 'deepseek-v4.1-flash': { name: 'DeepSeek V4.1 Flash 1214' } }
+    }
+  }
+  assert.equal(modelsDevName({ name: '  DeepSeek V4.1 Flash 1214  ' }), 'DeepSeek V4.1 Flash 1214')
+  assert.equal(modelsDevName({}), null)
+  const preset = { name: 'opencode-go', type: 'preset', preset: 'opencode-go', baseUrl: '', protocols: ['openai'], keys: [], models: [] }
+  assert.equal(modelsDevNameForProvider(preset, 'deepseek-v4.1-flash', catalog), 'DeepSeek V4.1 Flash 1214')
+  assert.equal(modelsDevNameForProvider(preset, 'deepseek-v4.1-flash-1017', catalog), 'DeepSeek V4.1 Flash 1214', 'dated aliases map to the undated name')
+  assert.equal(modelsDevNameForProvider({ ...preset, preset: 'OpenCode-Go' }, 'deepseek-v4.1-flash', catalog), 'DeepSeek V4.1 Flash 1214')
+  const custom = { name: 'aliyun', type: 'custom', baseUrl: oldUrl, protocols: ['openai'], keys: [], models: [] }
+  assert.equal(modelsDevNameForProvider(custom, 'deepseek-v4.1-flash', catalog), 'DeepSeek V4.1 Flash 1214')
+  assert.equal(modelsDevNameForProvider({ ...custom, baseUrl: 'https://unknown.example/v1' }, 'deepseek-v4.1-flash', catalog), null)
+  assert.equal(modelsDevNameForProvider({ name: 'w', type: 'webchat', transport: 'deepseek-web', models: [] }, 'deepseek-v4.1-flash', catalog), null)
 })
 
 test("modelsDevLimitsForProvider reads a preset's limits by preset id (no api in the catalog)", () => {
@@ -7954,8 +8160,8 @@ test('router.modelsDev.refresh stores the full catalog, hydrates preset URLs and
       api: 'https://opencode.ai/inference/go/openai/v1',
       npm: '@ai-sdk/openai-compatible',
       models: {
-        'muse-ember-1.1': { id: 'muse-ember-1.1', limit: { context: 200_000, output: 32_000 }, cost: { input: 1, output: 2 } },
-        'claude-haiku-5-5': { id: 'claude-haiku-5-5', limit: { context: 200_000, output: 64_000 }, provider: { npm: '@ai-sdk/anthropic', api: 'https://opencode.ai/inference/go/anthropic/v1' } }
+        'muse-ember-1.1': { id: 'muse-ember-1.1', name: 'Muse Ember 1.1', limit: { context: 200_000, output: 32_000 }, cost: { input: 1, output: 2 } },
+        'claude-haiku-5-5': { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', limit: { context: 200_000, output: 64_000 }, provider: { npm: '@ai-sdk/anthropic', api: 'https://opencode.ai/inference/go/anthropic/v1' } }
       }
     }
   }
@@ -8021,6 +8227,13 @@ test('router.modelsDev.refresh stores the full catalog, hydrates preset URLs and
     // test has just one provider, and the local overrides have no catalog row.
     const { presets } = await call('router.presets', {})
     assert.deepEqual(presets.map((preset) => preset.id), ['opencode-go'])
+    const presetModels = await call('router.presetModels', { preset: 'opencode-go' })
+    assert.deepEqual(presetModels, {
+      ok: true,
+      models: ['claude-haiku-5-5', 'muse-ember-1.1'],
+      names: { 'claude-haiku-5-5': 'Claude Haiku 5.5', 'muse-ember-1.1': 'Muse Ember 1.1' }
+    })
+    assert.equal(modelsDevNameForProvider(provider, 'muse-ember-1.1', storedCatalog()), 'Muse Ember 1.1')
 
     const at = store.get('router.modelsDevSynced').at
     failing = true

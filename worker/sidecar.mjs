@@ -836,10 +836,29 @@ function normalizeModelWindows(input) {
   return result
 }
 
+function normalizeModelNames(input) {
+  const result = {}
+  if (!input || typeof input !== 'object') return result
+  for (const [key, value] of Object.entries(input)) {
+    if (!key || typeof value !== 'string') continue
+    const name = value.trim()
+    if (!name) continue
+    const text = String(key)
+    const canonical = canonicalModelWindowKey(text)
+    // Keep the canonical lower-case URL key when both spellings are present.
+    if (result[canonical] && text !== canonical) continue
+    result[canonical] = name
+  }
+  return result
+}
+
 function normalizeModelEntry(model) {
   if (typeof model === 'string') return { id: model }
   if (!model || typeof model !== 'object' || !model.id) return null
   const entry = { ...model, id: String(model.id) }
+  const name = typeof model.name === 'string' ? model.name.trim() : ''
+  if (name) entry.name = name
+  else delete entry.name
   const limits = normalizeModelLimits(model)
   if (limits?.contextWindow) entry.contextWindow = limits.contextWindow
   else delete entry.contextWindow
@@ -1060,6 +1079,9 @@ export function normalizeConfig(input) {
     // and `url:<baseUrl>\u0000model`. Kept separate from provider.models so
     // re-selecting a model in the panel cannot erase what we learned.
     modelWindows: normalizeModelWindows(source.modelWindows),
+    // Display names captured from provider /models responses, keyed the same
+    // way as modelWindows. An explicit model entry `name` still wins.
+    modelNames: normalizeModelNames(source.modelNames),
     logBodyCapture: ['all', 'errors', 'none'].includes(source.logBodyCapture) ? source.logBodyCapture : 'errors',
     persistLogs: source.persistLogs === true,
     allowUnauthenticatedRemote: source.allowUnauthenticatedRemote === true,
@@ -1104,6 +1126,67 @@ export function resolveModelLimits(config, providerName, modelId, lookup = null)
   }
   const merged = { ...(learned ?? {}), ...(explicit ?? {}) }
   return Object.keys(merged).length ? merged : null
+}
+
+function configProviderByName(config, providerName) {
+  return (config?.providers ?? []).find(
+    (item) => item.name === providerName || slug(item.name) === slug(providerName)
+  )
+}
+
+function modelLookupKeys(config, provider, providerName, modelId) {
+  const keys = []
+  if (providerName) keys.push(`${providerName}\u0000${modelId}`)
+  const baseUrl = String(provider?.baseUrl ?? provider?.endpoints?.[0]?.baseUrl ?? '').replace(/\/+$/, '')
+  if (baseUrl) {
+    const lower = baseUrl.toLowerCase()
+    // Discovery keys the URL in lower case; an older cased key is only a
+    // fallback when the canonical one is absent.
+    if (baseUrl !== lower) keys.push(`url:${baseUrl}\u0000${modelId}`)
+    keys.push(`url:${lower}\u0000${modelId}`)
+  }
+  return keys
+}
+
+// Resolve the human display name for one provider model. An explicit
+// `model.name` wins, then a name learned during discovery, then the
+// models.dev catalog name (`lookupName(provider, modelId)`), and finally '' so
+// callers can fall back to the model id or selector.
+export function resolveModelName(config, providerName, modelId, lookupName = null) {
+  if (!modelId) return ''
+  const provider = configProviderByName(config, providerName)
+  const entry = (provider?.models ?? []).find((model) => model.id === modelId)
+  const explicit = typeof entry?.name === 'string' ? entry.name.trim() : ''
+  if (explicit) return explicit
+  const cache = config?.modelNames ?? {}
+  for (const key of modelLookupKeys(config, provider, providerName, modelId)) {
+    const hit = cache[key]
+    if (typeof hit === 'string' && hit.trim()) return hit.trim()
+  }
+  if (typeof lookupName === 'function') {
+    const learned = lookupName(provider, modelId)
+    if (typeof learned === 'string' && learned.trim()) return learned.trim()
+  }
+  return ''
+}
+
+// The models.dev catalog rows for one preset (id + display name), used by the
+// panel's catalog browser without changing a provider's saved curated list.
+export function catalogModelsForPreset(presetId, catalog) {
+  const entry = catalog?.[String(presetId ?? '').trim().toLowerCase()]
+  const models = []
+  const names = {}
+  const rows = entry?.models
+  if (rows && typeof rows === 'object' && !Array.isArray(rows)) {
+    for (const [id, model] of Object.entries(rows)) {
+      if (!id) continue
+      models.push(id)
+      const name = typeof model?.name === 'string' ? model.name.trim() : ''
+      if (name) names[id] = name
+    }
+  }
+  models.sort()
+  return { models, names }
 }
 
 // Resolve a routable selector: `provider/model`, route name, alias, or a bare
@@ -2808,17 +2891,27 @@ function routableSelector(normalized, candidate, selectors = null) {
 // The gateway's routable selectors: each enabled provider's models in order,
 // followed by aliases. OpenCode and Codex publish this same list so their
 // pickers stay in sync with the gateway's /v1/models response.
-function routerModelEntries(normalized, agentId) {
+//
+// `name` is the agent-visible label: because every upstream collapses into one
+// synthetic `orca-router` provider, a resolved model name is prefixed with the
+// provider's label ("OpenCode Go · DeepSeek V4.1 Flash 1214"). Without a
+// resolved name the caller falls back to the selector.
+function routerModelEntries(normalized, agentId, lookupName = null) {
   const profile = agentProfileFor(normalized, agentId)
   const entries = []
   const seen = new Set()
-  const add = (selector, description = '') => {
+  const add = (selector, description = '', name = '') => {
     if (seen.has(selector)) return
     seen.add(selector)
-    entries.push({ selector, description })
+    entries.push({ selector, description, name })
   }
   for (const provider of providersFor(normalized)) {
-    for (const model of provider.models ?? []) add(`${provider.name}/${model.id}`, model.description ?? '')
+    const label = String(provider.displayName || provider.name || '').trim()
+    for (const model of provider.models ?? []) {
+      const modelName = resolveModelName(normalized, provider.name, model.id, lookupName)
+      const name = modelName ? (label ? `${label} · ${modelName}` : modelName) : ''
+      add(`${provider.name}/${model.id}`, model.description ?? '', name)
+    }
   }
   for (const route of normalized.routes ?? []) {
     if (route.enabled !== false) add(route.name, 'Route')
@@ -2891,14 +2984,14 @@ export function routerModelState(config, candidate) {
 // providers are omitted, exactly like the gateway's /v1/models response.
 // The document pins `model`/`small_model` only when an agent profile explicitly
 // carries one; otherwise OpenCode starts on its last-used model.
-export function buildOpenCodeConfig(config, { base, token, agentId = '', lookup = null } = {}) {
+export function buildOpenCodeConfig(config, { base, token, agentId = '', lookup = null, lookupName = null } = {}) {
   const normalized = normalizeConfig(config)
-  const { entries, model } = routerModelEntries(normalized, agentId)
+  const { entries, model } = routerModelEntries(normalized, agentId, lookupName)
   const models = {}
-  for (const { selector, description } of entries) {
+  for (const { selector, description, name } of entries) {
     const limits = resolveSelectorLimits(normalized, selector, lookup)
     models[selector] = {
-      name: description ? `${selector} — ${description}` : selector,
+      name: name || (description ? `${selector} — ${description}` : selector),
       // OpenCode v1 refuses a model whose limit omits `output` (it prints
       // "Missing key ...limit.output" and drops it from the picker), so every
       // entry needs both fields even when the upstream window is unknown.
@@ -2991,16 +3084,16 @@ const CODEX_CATALOG_TEMPLATE = {
 // template above is spread into each entry rather than emitted as a bare list
 // of ids. Aliases are included because the gateway resolves them too, and the
 // default model uses the same profile/default fallback as OpenCode.
-export function buildCodexModelCatalog(config, { agentId = '', lookup = null } = {}) {
+export function buildCodexModelCatalog(config, { agentId = '', lookup = null, lookupName = null } = {}) {
   const normalized = normalizeConfig(config)
-  const { entries, model } = routerModelEntries(normalized, agentId)
-  const models = entries.map(({ selector, description }, index) => {
+  const { entries, model } = routerModelEntries(normalized, agentId, lookupName)
+  const models = entries.map(({ selector, description, name }, index) => {
     const limits = resolveSelectorLimits(normalized, selector, lookup)
     const contextWindow = limits?.contextWindow ?? CODEX_CATALOG_TEMPLATE.context_window
     return {
       ...CODEX_CATALOG_TEMPLATE,
       slug: selector,
-      display_name: selector,
+      display_name: name || selector,
       description: description || `Orca LLM Router model ${selector}`,
       context_window: contextWindow,
       max_context_window: contextWindow,
@@ -3499,7 +3592,7 @@ export function deriveAffinityKey(headers = {}, body = null) {
   return `prompt:${createHash('sha256').update(stableStringify(prompt)).digest('hex')}`
 }
 
-export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = null, onLog, now = Date.now, solvePOW = solvePOWFn, initialState = null, persistState = null, getPriceCatalog = () => null, getModelLimits = null }) {
+export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = null, onLog, now = Date.now, solvePOW = solvePOWFn, initialState = null, persistState = null, getPriceCatalog = () => null, getModelLimits = null, getModelName = null }) {
   const baseFetch = fetchImpl ?? globalThis.fetch
   const proxyFetch = createProxyFetch({ getSecret, baseFetch })
   // Routes opt in to a VPN server by id. Every upstream call made while that
@@ -5704,10 +5797,12 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
         if (seen.has(id)) continue
         seen.add(id)
         const limits = resolveModelLimits(config, provider.name, model.id, getModelLimits)
+        const name = resolveModelName(config, provider.name, model.id, getModelName)
         data.push({
           id,
           object: 'model',
           owned_by: provider.name,
+          ...(name ? { name } : {}),
           ...(model.description ? { description: model.description } : {}),
           ...(limits?.contextWindow ? { context_length: limits.contextWindow } : {}),
           ...(limits?.maxOutput ? { max_output_tokens: limits.maxOutput } : {})
@@ -5823,37 +5918,45 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
         running: Boolean(server && bound),
         host: bound?.host ?? config.bindHost ?? '127.0.0.1',
         port: bound?.port ?? config.port ?? 18080,
-        providers: config.providers.map((p) => ({
-          name: p.name,
-          displayName: p.displayName,
-          type: p.type,
-          baseUrl: p.baseUrl,
-          protocols: p.protocols ?? [],
-          models: (p.models ?? []).map((m) => m.id),
-          keyCount: (p.keys ?? []).length,
-          // The Add-provider dialog's Web chat mode finds its provider by this
-          // field; without it the UI looks unchanged after setup().
-          transport: p.transport,
-          health: providerHealthView(p.name, timestamp, config),
-          usageSource: Boolean((resolveUsageFetch(p)?.connectors ?? []).length),
-          keyUsage: (p.keys ?? []).map((key) => {
-            const usage = keyUsageSnapshot(key, keyStates.get(keyIdentity(key)), timestamp)
-            const enabled = key.enabled !== false
-            const limited = usage.meters.some((meter) => meter.used >= meter.limit)
-            const block = keyBlockFor(keyIdentity(key), timestamp)
-            const blockState = block
-              ? (block.reason === 'quota' ? 'quota-exhausted' : block.reason === 'window' ? 'window-limited' : 'auth-invalid')
-              : null
-            return {
-              id: key.id,
-              secretKey: key.secretKey,
-              enabled,
-              state: !enabled ? 'disabled' : blockState ?? (limited ? 'limited' : 'ready'),
-              ...(block ? { block } : {}),
-              ...usage
-            }
-          })
-        })),
+        providers: config.providers.map((p) => {
+          const modelNames = Object.fromEntries(
+            (p.models ?? [])
+              .map((m) => [m.id, resolveModelName(config, p.name, m.id, getModelName)])
+              .filter(([, name]) => Boolean(name))
+          )
+          return {
+            name: p.name,
+            displayName: p.displayName,
+            type: p.type,
+            baseUrl: p.baseUrl,
+            protocols: p.protocols ?? [],
+            models: (p.models ?? []).map((m) => m.id),
+            ...(Object.keys(modelNames).length ? { modelNames } : {}),
+            keyCount: (p.keys ?? []).length,
+            // The Add-provider dialog's Web chat mode finds its provider by this
+            // field; without it the UI looks unchanged after setup().
+            transport: p.transport,
+            health: providerHealthView(p.name, timestamp, config),
+            usageSource: Boolean((resolveUsageFetch(p)?.connectors ?? []).length),
+            keyUsage: (p.keys ?? []).map((key) => {
+              const usage = keyUsageSnapshot(key, keyStates.get(keyIdentity(key)), timestamp)
+              const enabled = key.enabled !== false
+              const limited = usage.meters.some((meter) => meter.used >= meter.limit)
+              const block = keyBlockFor(keyIdentity(key), timestamp)
+              const blockState = block
+                ? (block.reason === 'quota' ? 'quota-exhausted' : block.reason === 'window' ? 'window-limited' : 'auth-invalid')
+                : null
+              return {
+                id: key.id,
+                secretKey: key.secretKey,
+                enabled,
+                state: !enabled ? 'disabled' : blockState ?? (limited ? 'limited' : 'ready'),
+                ...(block ? { block } : {}),
+                ...usage
+              }
+            })
+          }
+        }),
         upstreams: config.providers.map((p) => ({
           name: p.name,
           baseUrl: p.baseUrl,
