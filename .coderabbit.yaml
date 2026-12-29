@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Keep the repository UI settings for everything not set here.
+inheritance: true
+
+language: en-US
+
+reviews:
+  profile: chill
+  poem: false
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+
+  pre_merge_checks:
+    custom_checks:
+      - name: Screenshots use fixture data only
+        mode: warning
+        instructions: |
+          Fail if PR images, GIFs or videos show real user data (chats, repos, paths, accounts,
+          tokens); ask for a seeded/fixture capture.
+
+      - name: No provider secrets in the diff
+        mode: error
+        instructions: |
+          Fail if the pull request writes a provider secret value (API key, token, password,
+          cookie) into config, logs, tests, fixtures, docs or screenshots. This repository
+          stores secret names only; values come from Orca's secret store. Placeholders and
+          secret names are fine.
+
+      - name: Gateway stays dependency-free
+        mode: error
+        instructions: |
+          Fail if package.json gains runtime dependencies or worker/ imports anything outside
+          node: built-ins. The gateway uses Node built-ins and native fetch only.
+
+  path_instructions:
+    - path: "worker/**"
+      instructions: |
+        Review against AGENTS.md: Engineering Rules and Routing Invariants. Flag behavior or
+        routing changes that are not covered by tests. Keep scheduler and routing logic pure
+        and deterministic (no live HTTP server needed to test).
+    - path: "tests/**"
+      instructions: |
+        Tests must not require network access: use pure functions or injected fetch mocks.
+    - path: "src/**"
+      instructions: |
+        Keep panel state compatible with Orca components; do not introduce custom HTML
+        controls when an Orca component exists. Normalize missing config fields instead of
+        requiring a migration.
