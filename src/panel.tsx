@@ -193,7 +193,7 @@ function choosePreset(item: ProviderPreset) {
 // checkboxes, a name filter and bulk select, and only chosen models are kept.
 // Display names reported by the endpoint or the catalog are shown, while the
 // id stays the value that is saved.
-type ModelChoice = { id: string; name?: string; checked: boolean; existing: boolean }
+type ModelChoice = { id: string; name?: string; checked: boolean; existing: boolean; missing?: boolean }
 const modelPickerFor = atom('')
 const modelPickerChoices = atom<ModelChoice[]>([])
 const modelPickerFilter = atom('')
@@ -1234,7 +1234,13 @@ async function copyProviderKey(secretKey: string) {
 
 // The picker is global so only one fetched list is open at a time: a list on
 // another provider (or in the add/edit form) closes when a new fetch lands.
-function openModelPicker(token: string, fetched: string[], existingIds: string[], names: Record<string, string> = {}) {
+function openModelPicker(
+  token: string,
+  fetched: string[],
+  existingIds: string[],
+  names: Record<string, string> = {},
+  options: { showMissing?: boolean } = {}
+) {
   const known = new Set(existingIds)
   const seen = new Set<string>()
   const choices: ModelChoice[] = []
@@ -1249,6 +1255,25 @@ function openModelPicker(token: string, fetched: string[], existingIds: string[]
       checked: known.has(trimmed),
       existing: known.has(trimmed)
     })
+  }
+  // Keep locally configured models that the endpoint did not return visible,
+  // so they can be deliberately removed. Default them to checked to preserve
+  // the previous "keep unknown extras" behavior. Catalog browsing is additive,
+  // so it does not mark saved models as missing.
+  if (options.showMissing !== false) {
+    for (const raw of existingIds) {
+      const trimmed = raw.trim()
+      if (!trimmed || seen.has(trimmed)) continue
+      seen.add(trimmed)
+      const name = typeof names[trimmed] === 'string' ? names[trimmed].trim() : ''
+      choices.push({
+        id: trimmed,
+        ...(name && name !== trimmed ? { name } : {}),
+        checked: true,
+        existing: true,
+        missing: true
+      })
+    }
   }
   set(modelPickerFor, token)
   set(modelPickerFilter, '')
@@ -1529,7 +1554,7 @@ async function fetchCatalogModels(name: string) {
   set(fetchingModels, true)
   try {
     const result = await plugin.request('router.presetModels', { preset: cfg.preset })
-    openModelPicker(`catalog:${name}`, result.models, modelTextIds(read(providerEditModels)), result.names ?? {})
+    openModelPicker(`catalog:${name}`, result.models, modelTextIds(read(providerEditModels)), result.names ?? {}, { showMissing: false })
     flash(`Found ${result.models.length} catalog model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to add.`)
   } catch (cause) {
     set(error, `Browse catalog failed: ${(cause as Error).message}`)
@@ -1538,29 +1563,23 @@ async function fetchCatalogModels(name: string) {
   }
 }
 
-// Open the provider's model picker from its row. For preset providers the
-// models.dev catalog joins the saved list so models like deepseek-v4.1-flash
-// can be found by display name or id and added, while saving still updates
-// only the provider's explicit list.
+// Open the provider's model picker from its row by fetching the provider's
+// endpoint, same as the edit form's "Fetch models". Saved models missing from
+// the endpoint stay visible (marked "not returned") so they can be removed.
+// Applying saves the provider's model list immediately.
 async function openProviderModelPicker(provider: ProviderView) {
   const models = provider.models ?? []
   const names = providerModelNames(provider)
-  const cfg = configProvider(provider.name)
-  if (cfg?.type !== 'preset' || !cfg.preset) {
-    openModelPicker(`provider:${provider.name}`, models, models, names)
-    return
-  }
+  set(error, '')
+  flash('')
   set(fetchingModels, true)
   try {
-    const result = await plugin.request('router.presetModels', { preset: cfg.preset }).catch(() => null)
-    const merged = [...models]
-    const seen = new Set(merged)
-    for (const id of result?.models ?? []) {
-      if (seen.has(id)) continue
-      seen.add(id)
-      merged.push(id)
-    }
-    openModelPicker(`provider:${provider.name}`, merged, models, { ...(result?.names ?? {}), ...names })
+    const result = await plugin.request('router.discoverModels', { provider: provider.name })
+    const fetched = result.models ?? []
+    openModelPicker(`provider:${provider.name}`, fetched, models, { ...names, ...(result.names ?? {}) })
+    flash(`Found ${fetched.length} model${fetched.length === 1 ? '' : 's'} from ${provider.name}. Pick which to save.`)
+  } catch (cause) {
+    set(error, `Fetch models failed: ${(cause as Error).message}`)
   } finally {
     set(fetchingModels, false)
   }
@@ -2949,12 +2968,14 @@ function KeyDraftRows({
 }
 
 function modelChoiceLabel(choice: ModelChoice) {
-  return choice.name && choice.name !== choice.id ? choice.name : choice.id
+  const base = choice.name && choice.name !== choice.id ? choice.name : choice.id
+  return choice.missing ? `${base} (not returned)` : base
 }
 
 // The fetched-model checklist as a full page. Saved models start checked, new
-// ones start unchecked, and the filter narrows a long list. Selected rows sort
-// to the top so what is kept stays easy to scan.
+// ones start unchecked, and configured models missing from the upstream list
+// are shown so they can be removed deliberately. Selected rows sort to the
+// top so what is kept stays easy to scan.
 function ModelPickerPage({ token }: { token: string }) {
   const providerName = token.startsWith('edit:')
     ? token.slice('edit:'.length)
@@ -2965,10 +2986,10 @@ function ModelPickerPage({ token }: { token: string }) {
         : ''
   const catalogToken = token.startsWith('catalog:')
   const title = token === 'custom'
-    ? 'Models · custom provider'
+    ? 'Fetched models · custom provider'
     : catalogToken
       ? `Catalog models · ${providerName || 'preset'}`
-      : `Models · ${providerName || 'provider'}`
+      : (providerName || 'provider')
   const saving = token.startsWith('provider:') ? read(modelPickerSaving) : false
   const saveLabel = token.startsWith('provider:') || catalogToken ? 'Add' : 'Use'
   const onSave =
@@ -2977,13 +2998,18 @@ function ModelPickerPage({ token }: { token: string }) {
       : token.startsWith('edit:') || catalogToken
         ? () => applyPickedModelsTo(providerEditModels, 'Updated the model list')
         : () => void savePickedModels(providerName)
+  const contextNote = catalogToken
+    ? 'Catalog models from models.dev. Applying updates the model list in this form; save the provider to keep it.'
+    : token.startsWith('provider:')
+      ? 'Fetched from the provider endpoint. Applying saves this provider\'s model list immediately.'
+      : 'Fetched from the provider endpoint. Applying updates the model list in this form; save the provider to keep it.'
   const choices = read(modelPickerChoices)
   const filter = read(modelPickerFilter)
   const needle = filter.trim().toLowerCase()
   const shown = (needle
     ? choices.filter((choice) => matchesFilter(`${choice.id} ${choice.name ?? ''}`, filter))
     : choices).slice().sort(
-    (a, b) => Number(b.checked) - Number(a.checked)
+    (a, b) => Number(b.checked) - Number(a.checked) || Number(Boolean(a.missing)) - Number(Boolean(b.missing))
   )
   const shownIds = shown.map((choice) => choice.id)
   const allIds = choices.map((choice) => choice.id)
@@ -3038,11 +3064,15 @@ function ModelPickerPage({ token }: { token: string }) {
         </Button>
       </Row>
       <Text muted size="xs">
+        {contextNote}
+      </Text>
+      <Text muted size="xs">
         {choices.length ? (
           <>
             {selected} of {choices.length} selected
             {added ? ` · ${added} new` : ''}
             {removed ? ` · ${removed} will be removed` : ''}
+            {choices.some((choice) => choice.missing) ? ' · some saved models were not returned by the endpoint' : ''}
             {needle ? ` · showing ${shown.length}` : ''}
           </>
         ) : (
@@ -3052,12 +3082,18 @@ function ModelPickerPage({ token }: { token: string }) {
       {shown.length ? (
         <Stack gap="xs">
           {shown.map((choice) => (
-            <Checkbox
-              key={choice.id}
-              label={modelChoiceLabel(choice)}
-              checked={choice.checked}
-              onChange={(checked) => toggleModelChoice(choice.id, checked)}
-            />
+            <Stack key={choice.id} gap="none">
+              <Checkbox
+                label={modelChoiceLabel(choice)}
+                checked={choice.checked}
+                onChange={(checked) => toggleModelChoice(choice.id, checked)}
+              />
+              {choice.missing ? (
+                <Text muted size="xs">
+                  Saved locally but missing from the latest model list.
+                </Text>
+              ) : null}
+            </Stack>
           ))}
         </Stack>
       ) : (
@@ -4572,7 +4608,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                     size="xs"
                     variant="outline"
                     disabled={read(fetchingModels)}
-                    tooltip={models.slice(0, 12).map(displayNameFor).join(', ') + (models.length > 12 ? `, +${models.length - 12} more` : '')}
+                    tooltip={`${models.slice(0, 12).map(displayNameFor).join(', ')}${models.length > 12 ? `, +${models.length - 12} more` : ''} · Click to fetch models from endpoint`}
                     onPress={() => void openProviderModelPicker(provider)}
                   >
                     {`${models.length} ${models.length === 1 ? 'model' : 'models'}`}
@@ -4582,7 +4618,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                     size="xs"
                     variant="outline"
                     disabled={read(fetchingModels)}
-                    tooltip="Browse catalog models"
+                    tooltip="Fetch models from endpoint"
                     onPress={() => void openProviderModelPicker(provider)}
                   >
                     no models
