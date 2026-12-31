@@ -398,8 +398,14 @@ function lastApplied(context, slot) {
 }
 
 function fallbackModel(config, modelIds = []) {
-  const wanted = String(config?.defaultModel ?? '').trim()
-  if (wanted) {
+  // The configured agent-facing order decides the starter model: its first
+  // entry is what "first" means for Pi and the other seeders. Unknown or stale
+  // entries cannot reach here (modelIds is the routable list), so fall
+  // through to the first routable model.
+  const order = Array.isArray(config?.modelOrder) ? config.modelOrder : []
+  for (const entry of order) {
+    const wanted = String(entry ?? '').trim()
+    if (!wanted) continue
     if (modelIds.includes(wanted)) return wanted
     const matched = modelIds.find((id) => id.endsWith(`/${wanted}`))
     if (matched) return matched
@@ -1594,7 +1600,7 @@ function writePiFiles({ v1, token, modelIds = [], first = '' }) {
 /** Write the generated Pi agent dir used by an Orca-launched Pi. */
 export function writePiLaunchConfig(config, { base, token, modelIds = [] } = {}) {
   const v1 = `${String(base).replace(/\/+$/, '')}/v1`
-  writePiFiles({ v1, token, modelIds, first: modelIds[0] ?? '' })
+  writePiFiles({ v1, token, modelIds, first: fallbackModel(config, modelIds) })
   return PI_AGENT_DIR
 }
 

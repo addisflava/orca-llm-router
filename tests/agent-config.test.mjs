@@ -470,6 +470,22 @@ test('launch helpers generate Pi and Kilo files without a global opt-in', () => 
   restoreAgentConfigs()
 })
 
+test('Pi starts on the first model in modelOrder', () => {
+  writePiLaunchConfig(
+    { modelOrder: ['demo/two'] },
+    { base: 'http://127.0.0.1:18080', token: 't', modelIds: ['demo/one', 'demo/two'] }
+  )
+  const settings = JSON.parse(readFileSync(join(PI_AGENT_DIR, 'settings.json'), 'utf8'))
+  assert.equal(settings.defaultModel, 'orca-router/demo/two')
+  // An empty order keeps the first routable model.
+  writePiLaunchConfig(null, { base: 'http://127.0.0.1:18080', token: 't', modelIds: ['demo/one'] })
+  assert.equal(
+    JSON.parse(readFileSync(join(PI_AGENT_DIR, 'settings.json'), 'utf8')).defaultModel,
+    'orca-router/demo/one'
+  )
+  restoreAgentConfigs()
+})
+
 test('agent model choices survive later syncs; only a router-published model is repaired', () => {
   installedDirs()
   const clinePath = AGENT_CONFIG_TARGETS.cline.state

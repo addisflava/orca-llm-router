@@ -1619,6 +1619,58 @@ test('a config save rereads the worker config instead of a stale panel snapshot'
   }
 })
 
+test('the Agents tab edits the agent model order', async () => {
+  let saved: RouterConfig | null = null
+  const configWithOrder: RouterConfig = { ...config, modelOrder: ['anthropic/existing-model'] }
+  const agentStatus = {
+    ...status,
+    agents: [
+      { agent: 'claude', name: 'Claude', installed: true, enabled: true, global: false, globalCapable: true }
+    ],
+    modelOrder: ['anthropic/existing-model'],
+    modelChoices: [
+      { id: 'anthropic/existing-model', name: 'Anthropic · Existing' },
+      { id: 'anthropic/custom-extra', name: 'anthropic/custom-extra' },
+      { id: 'fast', name: 'fast' }
+    ]
+  }
+  const host = mockHost({
+    requests: {
+      'router.status': agentStatus as never,
+      'router.config.get': () => ({ config: saved ?? configWithOrder }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] },
+      'router.config.save': (input) => {
+        saved = input.config
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'profiles' } } })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await app.settled()
+  try {
+    assert.ok(app.find({ text: 'What agents it works with' }), 'the Agents tab is open')
+    assert.ok(app.find({ label: 'Model order for agents' }), 'the order card lives under Agents')
+    assert.equal(app.find({ text: 'Edit order' }), null, 'the order card starts collapsed')
+    await app.toggle({ label: 'Model order for agents' })
+    await app.settled()
+    await app.press({ text: 'Edit order' })
+    await app.settled()
+    assert.ok(app.find({ label: 'Filter models' }), 'the editor is a full page with search')
+    assert.equal(app.findAll({ text: '↓' }).length, 3, 'every router model is in the order from the start')
+    assert.ok(app.find({ text: 'default' }), 'the top row is marked as the default')
+    // Pin the last row to the top: it becomes the default.
+    await app.press(app.findAll({ text: '⤒' }).slice(-1)[0])
+    await app.settled()
+    await app.press({ text: 'Save' })
+    await app.settled()
+    assert.deepEqual(saved?.modelOrder, ['fast', 'anthropic/existing-model', 'anthropic/custom-extra'])
+  } finally {
+    await app.unmount()
+  }
+})
+
 test('a model line saves window and price columns into the model entry', async () => {
   let saved: RouterConfig | null = null
   const host = mockHost({

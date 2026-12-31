@@ -84,6 +84,8 @@ import {
   probeProviderUsage,
   resolveUsageFetch,
   routerModelState,
+  routerModelEntriesView,
+  normalizeModelOrder,
   safeCaptureBody,
   dayKey,
   geminiResponseToOpenAI,
@@ -1450,6 +1452,82 @@ test('buildCodexModelCatalog publishes the gateway models for the Codex picker',
   assert.equal(first.shell_type, 'shell_command')
   assert.equal(first.base_instructions, 'You are a coding agent.')
   assert.ok(Array.isArray(first.supported_reasoning_levels))
+})
+
+test('modelOrder puts the chosen model first in Codex and OpenCode catalogs', () => {
+  const config = testConfig({
+    modelOrder: ['openai/gpt-4o', 'fast'],
+    aliases: { fast: 'deepseek/deepseek-chat' }
+  })
+  const { document } = buildCodexModelCatalog(config, { agentId: 'codex' })
+  assert.deepEqual(document.models.map((item) => item.slug), [
+    'openai/gpt-4o',
+    'fast',
+    'anthropic/claude-sonnet-4-20250514',
+    'deepseek/deepseek-chat'
+  ])
+  assert.equal(document.models[0].priority, 1)
+
+  const opencode = buildOpenCodeConfig(config, { base: 'http://127.0.0.1:18080', token: 'orca-router' })
+  assert.deepEqual(Object.keys(opencode.document.provider['orca-router'].models), [
+    'openai/gpt-4o',
+    'fast',
+    'anthropic/claude-sonnet-4-20250514',
+    'deepseek/deepseek-chat'
+  ])
+
+  // Unlisted models keep their provider order after the listed ones.
+  const partial = testConfig({ modelOrder: ['openai/gpt-4o'] })
+  assert.deepEqual(
+    routerModelEntriesView(partial).map((entry) => entry.selector),
+    ['openai/gpt-4o', 'anthropic/claude-sonnet-4-20250514', 'deepseek/deepseek-chat']
+  )
+})
+
+test('modelOrder drops stale selectors and keeps provider order when empty', () => {
+  assert.deepEqual(normalizeModelOrder(['b', 'a', 'b', 'gone'], new Set(['a', 'b'])), ['b', 'a'])
+  const config = testConfig({
+    providers: [
+      { name: 'a', baseUrl: 'https://a.example/v1', models: [{ id: 'one' }, { id: 'two' }], keys: [] },
+      { name: 'b', baseUrl: 'https://b.example/v1', models: [{ id: 'three' }], keys: [] }
+    ],
+    modelOrder: ['gone/model', 'b/three']
+  })
+  assert.deepEqual(
+    routerModelEntriesView(config).map((entry) => entry.selector),
+    ['b/three', 'a/one', 'a/two']
+  )
+  const empty = testConfig({
+    providers: [
+      { name: 'a', baseUrl: 'https://a.example/v1', models: [{ id: 'one' }], keys: [] },
+      { name: 'b', baseUrl: 'https://b.example/v1', models: [{ id: 'two' }], keys: [] }
+    ],
+    modelOrder: []
+  })
+  assert.deepEqual(routerModelEntriesView(empty).map((entry) => entry.selector), ['a/one', 'b/two'])
+})
+
+test('routerModelEntriesView resolves display names with the models.dev lookup', () => {
+  const config = testConfig()
+  const lookup = (provider, modelId) => `${provider.name} label · ${modelId}`
+  const entries = routerModelEntriesView(config, lookup)
+  assert.equal(entries[0].selector, 'anthropic/claude-sonnet-4-20250514')
+  assert.equal(entries[0].name, 'anthropic · anthropic label · claude-sonnet-4-20250514')
+})
+
+test('GET /v1/models follows modelOrder including aliases', async () => {
+  const config = testConfig({
+    providers: [
+      { name: 'a', baseUrl: 'https://a.example/v1', models: [{ id: 'one' }, { id: 'two' }], keys: [] },
+      { name: 'b', baseUrl: 'https://b.example/v1', models: [{ id: 'three' }], keys: [] }
+    ],
+    aliases: { fast: 'a/one' },
+    modelOrder: ['fast', 'b/three']
+  })
+  await withSidecar(config, async () => new Response('{}'), async (base) => {
+    const body = await (await fetch(`${base}/v1/models`)).json()
+    assert.deepEqual(body.data.map((model) => model.id), ['fast', 'b/three', 'a/one', 'a/two'])
+  })
 })
 
 test('buildCodexModelCatalog honors profiles and omits disabled providers', () => {
@@ -6689,6 +6767,12 @@ test('normalizeConfig preserves the router default model', () => {
     defaultModel: 'pgs/deepseek-v4.1-flash'
   })
   assert.equal(normalized.defaultModel, 'pgs/deepseek-v4.1-flash')
+})
+
+test('normalizeConfig dedupes modelOrder and tolerates malformed input', () => {
+  assert.deepEqual(normalizeConfig({ providers: [], modelOrder: ['a/b', 'a/b', '  ', 'c/d'] }).modelOrder, ['a/b', 'c/d'])
+  assert.deepEqual(normalizeConfig({ providers: [], modelOrder: 'nope' }).modelOrder, [])
+  assert.deepEqual(normalizeConfig({ providers: [] }).modelOrder, [])
 })
 
 test('normalizeConfig keeps the persistLogs opt-in without changing other configs', () => {

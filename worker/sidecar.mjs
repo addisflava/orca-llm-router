@@ -594,6 +594,11 @@ export const DEFAULT_CONFIG = {
   // Global policies: ordered request matchers that rewrite or redirect.
   policies: [],
   defaultModel: '',
+  // Agent-facing model order: the first entry is the default startup model for
+  // agents that pick "first" (Codex priority 1, Pi defaultModel). Selectors
+  // not listed keep their provider order after the listed ones. Empty means
+  // provider order, unchanged from older configs.
+  modelOrder: [],
   defaultFallback: { mode: 'retry', models: [], retryCount: 2 },
   clientKeys: [],
   // Agents route by default: an entry only exists to turn one off. The panel
@@ -973,6 +978,23 @@ function normalizeModelNames(input) {
   return result
 }
 
+// The agent-facing model order. A selector must name a live router model when
+// it is used; unknown or stale entries are dropped here so a provider edit
+// never leaves a dead pin at the top of the list.
+export function normalizeModelOrder(input, known = null) {
+  if (!Array.isArray(input)) return []
+  const seen = new Set()
+  const out = []
+  for (const entry of input) {
+    const selector = String(entry ?? '').trim()
+    if (!selector || seen.has(selector)) continue
+    if (known && !known.has(selector)) continue
+    seen.add(selector)
+    out.push(selector)
+  }
+  return out
+}
+
 function normalizeModelHeaders(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const headers = {}
@@ -1200,6 +1222,7 @@ export function normalizeConfig(input) {
     providers: providers ?? [],
     routes: migrated.routes,
     aliases,
+    modelOrder: normalizeModelOrder(source.modelOrder),
     vpnServers,
     policies: migrated.policies,
     defaultFallback: migrated.defaultFallback,
@@ -3036,6 +3059,11 @@ function routableSelector(normalized, candidate, selectors = null) {
 // synthetic `orca-router` provider, a resolved model name is prefixed with the
 // provider's label ("OpenCode Go · DeepSeek V4.1 Flash 1214"). Without a
 // resolved name the caller falls back to the selector.
+//
+// `config.modelOrder` reorders the list for the agents that treat the first
+// entry as their default (Codex priority 1, Pi defaultModel). Listed selectors
+// come first in the configured order; everything else keeps its provider order
+// after them, so a new model or a cleared order never hides a model.
 function routerModelEntries(normalized, agentId, lookupName = null) {
   const profile = agentProfileFor(normalized, agentId)
   const entries = []
@@ -3057,6 +3085,18 @@ function routerModelEntries(normalized, agentId, lookupName = null) {
     if (route.enabled !== false) add(route.name, 'Route')
   }
   for (const alias of Object.keys(normalized.aliases ?? {})) add(alias)
+  const order = normalizeModelOrder(normalized.modelOrder, seen)
+  if (order.length) {
+    const bySelector = new Map(entries.map((entry) => [entry.selector, entry]))
+    const ordered = order
+      .map((selector) => bySelector.get(selector))
+      .filter(Boolean)
+    for (const entry of entries) {
+      if (!order.includes(entry.selector)) ordered.push(entry)
+    }
+    entries.length = 0
+    entries.push(...ordered)
+  }
   // The router never picks a startup model on the agent's behalf. The only
   // pin it emits is an explicit profile model (normalized to a routable
   // selector); otherwise agents keep their own default/last-used model.
@@ -3082,6 +3122,11 @@ export function agentModelSelector(config, agentId) {
 /** All routable selectors, used to publish a fresh model list to agent configs. */
 export function routerModelIds(config) {
   return routerModelEntries(normalizeConfig(config), '').entries.map((entry) => entry.selector)
+}
+
+/** Ordered selectors with resolved labels for the panel's model-order editor. */
+export function routerModelEntriesView(config, lookupName = null) {
+  return routerModelEntries(normalizeConfig(config), '', lookupName).entries
 }
 
 /**
@@ -6045,6 +6090,7 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
   function listModels(config) {
     const seen = new Set()
     const data = []
+    const add = (entry) => data.push(entry)
     for (const provider of providersFor(config)) {
       const catalogModels = isWebChatTransport(provider) && !(provider.models ?? []).length
         ? webchatCatalog(provider)
@@ -6078,6 +6124,18 @@ export function createSidecar({ getConfig, getSecret, fetchImpl, observeFetch = 
         ...(limits?.contextWindow ? { context_length: limits.contextWindow } : {}),
         ...(limits?.maxOutput ? { max_output_tokens: limits.maxOutput } : {})
       })
+    }
+    // The configured order re-sorts the published list so agents that read
+    // /v1/models see the same first entry the generated catalogs publish.
+    const order = normalizeModelOrder(config.modelOrder, new Set(data.map((entry) => entry.id)))
+    if (order.length) {
+      const byId = new Map(data.map((entry) => [entry.id, entry]))
+      const ordered = order.map((id) => byId.get(id)).filter(Boolean)
+      for (const entry of data) {
+        if (!order.includes(entry.id)) ordered.push(entry)
+      }
+      data.length = 0
+      data.push(...ordered)
     }
     return { object: 'list', data }
   }
