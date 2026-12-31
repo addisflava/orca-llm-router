@@ -282,6 +282,7 @@ const vpnUsername = atom('')
 const vpnPassword = atom('')
 
 const agentsOtherOpen = atom(false)
+const agentModelOrderCardOpen = atom(false)
 
 const keyFormFor = atom('')
 // The add-key form is a list of rows so a provider can take several pool
@@ -7420,16 +7421,18 @@ function AgentModelOrderCard() {
   const summary = first
     ? (byId.get(first) ?? first)
     : 'No router models yet'
+  const count = choices.length ? ` · ${choices.length} model${choices.length === 1 ? '' : 's'}` : ''
   return (
-    <Card
+    <Collapsible
       title="Model order for agents"
-      description="The top model is the default agents start on; the list is the order their pickers show."
+      description={`Default: ${summary}${count}`}
+      open={read(agentModelOrderCardOpen)}
+      onChange={(open) => set(agentModelOrderCardOpen, open)}
     >
       <Stack gap="sm">
         <Row justify="between" align="center" gap="sm" wrap>
           <Box grow minWidth={0}>
-            <Text size="sm" truncate>Default: {summary}</Text>
-            {choices.length ? <Text muted size="xs" truncate>{choices.length} model{choices.length === 1 ? '' : 's'} in the order</Text> : null}
+            <Text size="xs" muted>Top model is the default agents start on; the list is the order their pickers show.</Text>
           </Box>
           <Button size="xs" variant="outline" onPress={() => openAgentModelOrder()}>
             Edit order
@@ -7441,7 +7444,7 @@ function AgentModelOrderCard() {
           this order.
         </Text>
       </Stack>
-    </Card>
+    </Collapsible>
   )
 }
 

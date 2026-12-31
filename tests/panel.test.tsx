@@ -1652,6 +1652,9 @@ test('the Agents tab edits the agent model order', async () => {
   try {
     assert.ok(app.find({ text: 'What agents it works with' }), 'the Agents tab is open')
     assert.ok(app.find({ label: 'Model order for agents' }), 'the order card lives under Agents')
+    assert.equal(app.find({ text: 'Edit order' }), null, 'the order card starts collapsed')
+    await app.toggle({ label: 'Model order for agents' })
+    await app.settled()
     await app.press({ text: 'Edit order' })
     await app.settled()
     assert.ok(app.find({ label: 'Filter models' }), 'the editor is a full page with search')
