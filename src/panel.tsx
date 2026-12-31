@@ -7423,28 +7423,30 @@ function AgentModelOrderCard() {
     : 'No router models yet'
   const count = choices.length ? ` · ${choices.length} model${choices.length === 1 ? '' : 's'}` : ''
   return (
-    <Collapsible
-      title="Model order for agents"
-      description={`Default: ${summary}${count}`}
-      open={read(agentModelOrderCardOpen)}
-      onChange={(open) => set(agentModelOrderCardOpen, open)}
-    >
-      <Stack gap="sm">
-        <Row justify="between" align="center" gap="sm" wrap>
-          <Box grow minWidth={0}>
-            <Text size="xs" muted>Top model is the default agents start on; the list is the order their pickers show.</Text>
-          </Box>
-          <Button size="xs" variant="outline" onPress={() => openAgentModelOrder()}>
-            Edit order
-          </Button>
-        </Row>
-        <Text muted size="xs">
-          Every enabled provider's models, routes and aliases are in the list. Removing or disabling a provider or model
-          takes it out of the list, so the default never points at a dead model. Agent-specific pins keep winning over
-          this order.
-        </Text>
-      </Stack>
-    </Collapsible>
+    <Box border="neutral" radius="md">
+      <Collapsible
+        title="Model order for agents"
+        description={`Default: ${summary}${count}`}
+        open={read(agentModelOrderCardOpen)}
+        onChange={(open) => set(agentModelOrderCardOpen, open)}
+      >
+        <Stack gap="sm">
+          <Row justify="between" align="center" gap="sm" wrap>
+            <Box grow minWidth={0}>
+              <Text size="xs" muted>Top model is the default agents start on; the list is the order their pickers show.</Text>
+            </Box>
+            <Button size="xs" variant="outline" onPress={() => openAgentModelOrder()}>
+              Edit order
+            </Button>
+          </Row>
+          <Text muted size="xs">
+            Every enabled provider's models, routes and aliases are in the list. Removing or disabling a provider or model
+            takes it out of the list, so the default never points at a dead model. Agent-specific pins keep winning over
+            this order.
+          </Text>
+        </Stack>
+      </Collapsible>
+    </Box>
   )
 }
 
