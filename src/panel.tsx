@@ -199,6 +199,16 @@ const modelPickerChoices = atom<ModelChoice[]>([])
 const modelPickerFilter = atom('')
 const modelPickerSaving = atom(false)
 
+// The Agents tab's model-order editor. The choice list mirrors the worker's
+// routerModelEntries (enabled providers' models, routes, aliases); reordering
+// writes config.modelOrder, and the first entry is the default startup model
+// for agents that pick "first" (Codex priority 1, Pi defaultModel).
+const agentModelOrderOpen = atom(false)
+const agentModelOrderDraft = atom<string[]>('agentModelOrderDraft', [])
+const agentModelOrderFilter = atom('')
+type AgentModelChoice = { id: string; name: string; pinned: boolean }
+const agentModelChoices = atom<AgentModelChoice[]>('agentModelChoices', [])
+
 // Shared by the route target editor's "fetch all providers" action.
 const globalModelsFetching = atom(false)
 
@@ -337,6 +347,7 @@ const SECTIONS = [
 function pageOpen(): boolean {
   return Boolean(
     read(modelPickerFor) ||
+      read(agentModelOrderOpen) ||
       read(providerEditFor) ||
       read(addProviderOpen) ||
       read(routeTargetsOpen) ||
@@ -616,6 +627,7 @@ async function refresh({
     setIfChanged(aliases, status.aliases)
     setIfChanged(clientKeys, status.clientKeys)
     setIfChanged(agentList, status.agents ?? [])
+    setIfChanged(agentModelChoices, status.modelChoices ?? [])
     setIfChanged(routeFailovers, status.routeFailovers ?? {})
     setIfChanged(routeRequests, status.routeRequests ?? {})
     if (read(logLive)) setIfChanged(logs, status.logs)
@@ -2543,6 +2555,56 @@ async function toggleAgentGlobal(route: AgentRoute, enabled: boolean) {
     if (!enabled) return
     next.agentProfiles.push({ agent: route.agent, name: route.name, model: '', enabled: true, scope: 'system-default' })
   })
+}
+
+// The agent-facing model order. The first listed selector is the default
+// startup model for agents that pick "first" (Codex priority 1, Pi
+// defaultModel); unlisted models keep their provider order after the listed
+// ones, and an empty list means plain provider order. The worker drops stale
+// selectors at normalize time, so removing a provider or model cannot leave a
+// dead pin at the top.
+function openAgentModelOrder() {
+  set(agentModelOrderDraft, [...(read(config)?.modelOrder ?? [])])
+  set(agentModelOrderFilter, '')
+  set(agentModelOrderOpen, true)
+}
+
+function closeAgentModelOrder() {
+  set(agentModelOrderOpen, false)
+  set(agentModelOrderDraft, [])
+  set(agentModelOrderFilter, '')
+}
+
+function moveAgentModelOrder(index: number, delta: number) {
+  const draft = read(agentModelOrderDraft)
+  const target = index + delta
+  if (target < 0 || target >= draft.length) return
+  const next = [...draft]
+  const current = next[index]
+  next[index] = next[target]
+  next[target] = current
+  set(agentModelOrderDraft, next)
+}
+
+function removeAgentModelOrder(selector: string) {
+  set(agentModelOrderDraft, read(agentModelOrderDraft).filter((id) => id !== selector))
+}
+
+function addAgentModelOrder(selector: string) {
+  if (!selector || read(agentModelOrderDraft).includes(selector)) return
+  set(agentModelOrderDraft, [...read(agentModelOrderDraft), selector])
+}
+
+async function saveAgentModelOrder() {
+  set(error, '')
+  flash('')
+  const saved = await saveConfig((next) => {
+    next.modelOrder = read(agentModelOrderDraft)
+  })
+  if (saved) {
+    flash('Agent model order saved.')
+    closeAgentModelOrder()
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -7256,7 +7318,129 @@ function AgentRow({ route }: { route: AgentRoute }) {
   )
 }
 
+// Full-page editor for the agent-facing model order. Ordered rows carry up/down
+// controls and remove; the searchable rest of the catalog appends with one
+// press. "First" here is what Codex priority 1 and Pi defaultModel mean.
+function AgentModelOrderPage() {
+  const draft = read(agentModelOrderDraft)
+  const choices = read(agentModelChoices)
+  const filter = read(agentModelOrderFilter)
+  const needle = filter.trim().toLowerCase()
+  const byId = new Map(choices.map((choice) => [choice.id, choice]))
+  const labelFor = (id: string) => byId.get(id)?.name ?? id
+  const orderedSet = new Set(draft)
+  const rest = choices.filter((choice) => !orderedSet.has(choice.id) && (!needle || matchesFilter(`${choice.id} ${choice.name}`, filter)))
+  const orderedShown = needle
+    ? draft.filter((id) => matchesFilter(`${id} ${labelFor(id)}`, filter))
+    : draft
+  return (
+    <FullPage
+      title="Model order for agents"
+      onBack={closeAgentModelOrder}
+      actions={
+        <PagePrimary
+          icon="check"
+          label="Save model order"
+          short="Save"
+          onPress={() => void saveAgentModelOrder()}
+        />
+      }
+    >
+      <Text muted size="xs">
+        The first model is the default agents start on (Codex's priority 1, Pi's defaultModel). Models not listed keep
+        their provider order after the listed ones.
+      </Text>
+
+      <Stack gap="xs">
+        <Text size="xs" weight="semibold">Ordered models</Text>
+        {draft.length ? (
+          orderedShown.map((id) => {
+            const index = draft.indexOf(id)
+            return (
+              <Box key={id} background="muted" radius="md" padding="sm">
+                <Row justify="between" align="center" gap="sm">
+                  <Box grow minWidth={0}>
+                    <Text size="xs" truncate>{labelFor(id)}</Text>
+                    {labelFor(id) === id ? null : <Text muted size="xs" truncate>{id}</Text>}
+                  </Box>
+                  <Box shrink={false}>
+                    <Row gap="xs">
+                      <Button size="xs" variant="ghost" tooltip="Move up" disabled={index === 0} onPress={() => moveAgentModelOrder(index, -1)}>↑</Button>
+                      <Button size="xs" variant="ghost" tooltip="Move down" disabled={index === draft.length - 1} onPress={() => moveAgentModelOrder(index, 1)}>↓</Button>
+                      <IconButton size="xs" icon="delete" label={`Remove ${id} from order`} tooltip="Remove" onPress={() => removeAgentModelOrder(id)} />
+                    </Row>
+                  </Box>
+                </Row>
+              </Box>
+            )
+          })
+        ) : (
+          <Text muted size="xs">No explicit order — provider order decides the default. Add models below.</Text>
+        )}
+      </Stack>
+
+      <Separator />
+      <Input
+        label="Filter models"
+        labelHidden
+        type="search"
+        placeholder="Filter models by name or id"
+        value={filter}
+        onChange={(value) => set(agentModelOrderFilter, value)}
+      />
+      <Text muted size="xs">{rest.length ? `${rest.length} model${rest.length === 1 ? '' : 's'} not in the order` : 'No unlisted models match.'}</Text>
+      <Stack gap="xs">
+        {rest.slice(0, 200).map((choice) => (
+          <Row key={choice.id} justify="between" align="center" gap="sm">
+            <Box grow minWidth={0}>
+              <Text size="xs" truncate>{choice.name}</Text>
+              {choice.name === choice.id ? null : <Text muted size="xs" truncate>{choice.id}</Text>}
+            </Box>
+            <Button size="xs" variant="ghost" icon="add" onPress={() => addAgentModelOrder(choice.id)}>Add</Button>
+          </Row>
+        ))}
+        {rest.length > 200 ? <Text muted size="xs">Showing 200 of {rest.length} — keep typing to narrow them.</Text> : null}
+      </Stack>
+    </FullPage>
+  )
+}
+
+// The Agents tab's model-order card. The first entry is the default startup
+// model; an empty order defers to provider order.
+function AgentModelOrderCard() {
+  const order = read(config)?.modelOrder ?? []
+  const choices = read(agentModelChoices)
+  const byId = new Map(choices.map((choice) => [choice.id, choice.name]))
+  const first = order[0]
+  const summary = first
+    ? (byId.get(first) ?? first)
+    : 'Provider order decides the default'
+  return (
+    <Card
+      title="Model order for agents"
+      description="Startup order for agent model pickers; the first entry is the default."
+    >
+      <Stack gap="sm">
+        <Row justify="between" align="center" gap="sm" wrap>
+          <Box grow minWidth={0}>
+            <Text size="sm" truncate>Default: {summary}</Text>
+            {order.length ? <Text muted size="xs" truncate>{order.length} model{order.length === 1 ? '' : 's'} ordered</Text> : null}
+          </Box>
+          <Button size="xs" variant="outline" onPress={() => openAgentModelOrder()}>
+            {order.length ? 'Edit order' : 'Set order'}
+          </Button>
+        </Row>
+        <Text muted size="xs">
+          Removing or disabling a provider or model drops its entry at save time, so the default never points at a dead
+          model. Agent-specific pins keep winning over this order.
+        </Text>
+      </Stack>
+    </Card>
+  )
+}
+
 function Profiles() {
+  if (read(agentModelOrderOpen)) return <AgentModelOrderPage />
   const agents = read(agentList)
   const installed = agents.filter((agent) => agent.installed)
   const others = agents.filter((agent) => !agent.installed)
@@ -7277,6 +7461,8 @@ function Profiles() {
           config file, so plain terminal sessions outside Orca use it too.
         </Text>
       </InfoBanner>
+
+      <AgentModelOrderCard />
 
       {agents.length ? (
         <Stack gap="md">

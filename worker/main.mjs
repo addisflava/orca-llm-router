@@ -56,6 +56,7 @@ import {
   buildCodexModelCatalog,
   routerModelIds,
   routerModelState,
+  routerModelEntriesView,
   mergeOpenCodeConfig,
   agentProfileFor,
   providerFromPreset,
@@ -2195,11 +2196,23 @@ export default async function activate(orca) {
     const status = sidecar.status()
     const source = config?.persistLogs === true ? persistedLogs : (sidecar.logs || [])
     let logs = source.slice(-50).map(panelLogEntry).filter(Boolean)
-    let payload = jsonSafe({ ...status, agents: agentRoutes(), logs })
+    let payload = jsonSafe({
+      ...status,
+      agents: agentRoutes(),
+      modelOrder: normalizeConfig(config).modelOrder ?? [],
+      modelChoices: routerModelEntriesView(config).map((entry) => ({ id: entry.selector, name: entry.name || entry.selector })),
+      logs
+    })
     let serialized = JSON.stringify(payload)
     if (serialized.length > 750_000) {
       logs = logs.slice(-20)
-      payload = jsonSafe({ ...status, agents: agentRoutes(), logs })
+      payload = jsonSafe({
+        ...status,
+        agents: agentRoutes(),
+        modelOrder: normalizeConfig(config).modelOrder ?? [],
+        modelChoices: routerModelEntriesView(config).map((entry) => ({ id: entry.selector, name: entry.name || entry.selector })),
+        logs
+      })
       serialized = JSON.stringify(payload)
       if (serialized.length > 750_000) {
         payload = jsonSafe({ ...status, agents: agentRoutes(), logs: [] })

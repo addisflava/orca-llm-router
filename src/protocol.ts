@@ -17,6 +17,10 @@ declare module 'orca' {
         clientKeys: { id: string; name: string; expiresAt?: string; limits?: Record<string, unknown>; enabled: boolean }[]
         agentProfiles: AgentProfile[]
         agents: AgentRoute[]
+        /** Agent-facing model order; the first entry is the default startup model. */
+        modelOrder?: string[]
+        /** Routable selectors with resolved display names for the order editor. */
+        modelChoices?: { id: string; name: string }[]
         logs: LogEntry[]
         routeFailovers?: Record<string, number>
         routeRequests?: Record<string, number>
@@ -535,6 +539,8 @@ export interface RouterConfig {
   /** Global policies. Legacy `routes` (v2) is accepted at runtime and normalized here. */
   policies: RequestPolicy[]
   defaultModel?: string
+  /** Agent-facing model order; the first entry is the default startup model. */
+  modelOrder?: string[]
   /** Legacy global policy. Kept for import compatibility; no longer drives failover. */
   defaultFallback?: FallbackPolicy
   clientKeys: { id: string; name: string; secretKey?: string; expiresAt?: string; limits?: Record<string, unknown>; enabled?: boolean }[]
