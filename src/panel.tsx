@@ -2594,6 +2594,15 @@ function moveAgentModelOrder(index: number, delta: number) {
   set(agentModelOrderDraft, next)
 }
 
+// Move one row straight to the top: the first row is the agent default, so
+// this is the one-click way to pick a default without stepping up many times.
+function pinAgentModelOrder(index: number) {
+  const draft = read(agentModelOrderDraft)
+  if (index <= 0 || index >= draft.length) return
+  const next = [draft[index], ...draft.slice(0, index), ...draft.slice(index + 1)]
+  set(agentModelOrderDraft, next)
+}
+
 async function saveAgentModelOrder() {
   set(error, '')
   flash('')
@@ -7385,6 +7394,7 @@ function AgentModelOrderPage() {
                 </Box>
                 <Box shrink={false}>
                   <Row gap="xs">
+                    <Button size="xs" variant="ghost" tooltip="Set as default" disabled={index === 0} onPress={() => pinAgentModelOrder(index)}>⤒</Button>
                     <Button size="xs" variant="ghost" tooltip="Move up" disabled={index === 0} onPress={() => moveAgentModelOrder(index, -1)}>↑</Button>
                     <Button size="xs" variant="ghost" tooltip="Move down" disabled={index === draft.length - 1} onPress={() => moveAgentModelOrder(index, 1)}>↓</Button>
                   </Row>
