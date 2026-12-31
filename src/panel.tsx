@@ -7423,7 +7423,7 @@ function AgentModelOrderCard() {
     : 'No router models yet'
   const count = choices.length ? ` · ${choices.length} model${choices.length === 1 ? '' : 's'}` : ''
   return (
-    <Box border="neutral" radius="md">
+    <Box border="neutral" radius="md" padding="sm">
       <Collapsible
         title="Model order for agents"
         description={`Default: ${summary}${count}`}
