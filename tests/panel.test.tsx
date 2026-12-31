@@ -1655,11 +1655,14 @@ test('the Agents tab edits the agent model order', async () => {
     await app.press({ text: 'Edit order' })
     await app.settled()
     assert.ok(app.find({ label: 'Filter models' }), 'the editor is a full page with search')
-    await app.press({ text: 'Add' })
+    assert.equal(app.findAll({ text: '↓' }).length, 3, 'every router model is in the order from the start')
+    assert.ok(app.find({ text: 'default' }), 'the top row is marked as the default')
+    // Move the second row above the first: it becomes the default.
+    await app.press(app.findAll({ text: '↑' })[1])
     await app.settled()
     await app.press({ text: 'Save' })
     await app.settled()
-    assert.deepEqual(saved?.modelOrder, ['anthropic/existing-model', 'anthropic/custom-extra'])
+    assert.deepEqual(saved?.modelOrder, ['anthropic/custom-extra', 'anthropic/existing-model', 'fast'])
   } finally {
     await app.unmount()
   }

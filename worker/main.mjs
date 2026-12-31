@@ -2200,7 +2200,7 @@ export default async function activate(orca) {
       ...status,
       agents: agentRoutes(),
       modelOrder: normalizeConfig(config).modelOrder ?? [],
-      modelChoices: routerModelEntriesView(config).map((entry) => ({ id: entry.selector, name: entry.name || entry.selector })),
+      modelChoices: routerModelEntriesView(config, modelsDevNameForProvider).map((entry) => ({ id: entry.selector, name: entry.name || entry.selector })),
       logs
     })
     let serialized = JSON.stringify(payload)
@@ -2210,7 +2210,7 @@ export default async function activate(orca) {
         ...status,
         agents: agentRoutes(),
         modelOrder: normalizeConfig(config).modelOrder ?? [],
-        modelChoices: routerModelEntriesView(config).map((entry) => ({ id: entry.selector, name: entry.name || entry.selector })),
+        modelChoices: routerModelEntriesView(config, modelsDevNameForProvider).map((entry) => ({ id: entry.selector, name: entry.name || entry.selector })),
         logs
       })
       serialized = JSON.stringify(payload)

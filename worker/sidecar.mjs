@@ -3125,8 +3125,8 @@ export function routerModelIds(config) {
 }
 
 /** Ordered selectors with resolved labels for the panel's model-order editor. */
-export function routerModelEntriesView(config) {
-  return routerModelEntries(normalizeConfig(config), '').entries
+export function routerModelEntriesView(config, lookupName = null) {
+  return routerModelEntries(normalizeConfig(config), '', lookupName).entries
 }
 
 /**

@@ -1507,6 +1507,14 @@ test('modelOrder drops stale selectors and keeps provider order when empty', () 
   assert.deepEqual(routerModelEntriesView(empty).map((entry) => entry.selector), ['a/one', 'b/two'])
 })
 
+test('routerModelEntriesView resolves display names with the models.dev lookup', () => {
+  const config = testConfig()
+  const lookup = (provider, modelId) => `${provider.name} label · ${modelId}`
+  const entries = routerModelEntriesView(config, lookup)
+  assert.equal(entries[0].selector, 'anthropic/claude-sonnet-4-20250514')
+  assert.equal(entries[0].name, 'anthropic · anthropic label · claude-sonnet-4-20250514')
+})
+
 test('GET /v1/models follows modelOrder including aliases', async () => {
   const config = testConfig({
     providers: [
