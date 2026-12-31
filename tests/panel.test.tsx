@@ -100,6 +100,7 @@ test('model picker filters fetched models and adds only the selected ones', asyn
 
   assert.equal(app.valueOf({ label: 'existing-model' }), true, 'saved models start selected')
   assert.equal(app.valueOf({ label: 'new-alpha' }), false, 'new models start unselected')
+  assert.equal(app.valueOf({ label: 'custom-extra (not returned)' }), true, 'saved model missing from endpoint is shown checked by default')
 
   await app.toggle({ label: 'new-alpha' })
   assert.equal(app.valueOf({ label: 'new-alpha' }), true, 'individual checkbox toggles on')
@@ -117,6 +118,7 @@ test('model picker filters fetched models and adds only the selected ones', asyn
   await app.press({ text: 'Deselect all' })
   await app.type({ label: 'Filter models' }, 'new-alpha', { replace: true })
   assert.equal(app.findAll({ label: 'new-beta' }).length, 0, 'filter hides other models')
+  assert.equal(app.findAll({ label: 'custom-extra (not returned)' }).length, 0, 'missing model is hidden by filter')
   await app.press({ text: 'Select shown' })
   assert.equal(app.valueOf({ label: 'new-alpha' }), true, 'select shown checks filtered models')
   await app.press({ text: 'Apply' })
@@ -128,8 +130,8 @@ test('model picker filters fetched models and adds only the selected ones', asyn
   const models = saved.providers[0].models ?? []
   assert.deepEqual(
     models.map((model) => model.id),
-    ['custom-extra', 'new-alpha'],
-    'only selected fetched models are saved and unseen extras are kept'
+    ['new-alpha'],
+    'only selected models are saved; an endpoint-missing model can be removed by leaving it unchecked'
   )
   await app.unmount()
 })
@@ -1670,6 +1672,45 @@ test('a model line saves window and price columns into the model entry', async (
   }
 })
 
+
+test('model picker exposes saved models missing from endpoint so they can be removed', async () => {
+  let saved: RouterConfig | null = null
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config: saved ?? config }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] },
+      'router.discoverModels': {
+        ok: true,
+        models: ['existing-model', 'new-alpha'],
+        provider: 'anthropic'
+      },
+      'router.config.save': (input) => {
+        saved = input.config
+        return { ok: true }
+      }
+    }
+  })
+  const app = await mount(panel, { host, persisted: { plugin: { tab: 'providers' } } })
+  try {
+    await app.settled()
+    await app.press({ label: 'Edit provider anthropic' })
+    await app.press({ text: 'Fetch models' })
+    await app.settled()
+
+    assert.equal(app.valueOf({ label: 'custom-extra (not returned)' }), true, 'missing saved model is visible and checked')
+    await app.toggle({ label: 'custom-extra (not returned)' })
+    await app.press({ text: 'Apply' })
+    await app.settled()
+    assert.equal(app.valueOf({ label: 'Model IDs' }), 'existing-model')
+    await app.press({ text: 'Save' })
+    await app.settled()
+    assert.deepEqual(saved?.providers[0].models?.map((m) => m.id), ['existing-model'])
+  } finally {
+    await app.unmount()
+  }
+})
 test('model picker shows discovery display names and searches by id and name', async () => {
   let saved: RouterConfig | null = null
   const host = mockHost({
