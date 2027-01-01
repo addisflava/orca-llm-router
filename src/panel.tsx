@@ -45,6 +45,7 @@ import {
   type WithChildren
 } from 'orca'
 import type { AgentRoute, CustomProviderTemplate, DetectedRouterInfo, FallbackPolicy, KeyProviderUsage, LogEntry, ModelRoute, ModelTarget, ProviderConfig, ProviderHealthView, ProviderKeyUsage, ProviderKeyUsageReport, ProviderPreset, ProviderUsageMeter, ProviderView, RouterConfig, UsageConnector, UsageMeterMapping, PolicyCondition, PolicyRewrite, RequestPolicy, VpnServerConfig } from './protocol'
+import { currentLocale, t, translateWorkerMessage, type Locale, type MessageKey, type Params } from './i18n'
 
 // ---------------------------------------------------------------------------
 // State
@@ -127,21 +128,36 @@ const usage = atom<{
   daily?: DailyUsage[]
   modelUsage?: { model: string; requests: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; unpricedRequests?: number; priced?: boolean }[]
 } | null>(null)
-const message = atom('')
-const error = atom('')
+// Notices are stored as descriptors, not translated text: the panel renders
+// them through `t()` at draw time, so they always draw in the current
+// Orca language. `raw` is for upstream/runtime text that has no message key.
+type Notice = { kind: 'key'; key: MessageKey; params?: Params } | { kind: 'raw'; text: string }
+function noticeText(notice: Notice | null, locale: Locale): string {
+  if (!notice) return ''
+  if (notice.kind === 'raw') return notice.text
+  return t(locale, notice.key, notice.params)
+}
+function noticeKey(key: MessageKey, params?: Params): Notice {
+  return { kind: 'key', key, params }
+}
+function noticeRaw(text: string): Notice {
+  return { kind: 'raw', text }
+}
+const message = atom<Notice | null>(null)
+const error = atom<Notice | null>(null)
 const createdKey = atom('')
 
 // Success messages auto-dismiss like a toast would; errors stay until the next action.
 let flashTimer: ReturnType<typeof setTimeout> | null = null
-function flash(text: string) {
+function flash(notice: Notice | null) {
   if (flashTimer) {
     clearTimeout(flashTimer)
     flashTimer = null
   }
-  set(message, text)
-  if (!text) return
+  set(message, notice)
+  if (!notice) return
   flashTimer = setTimeout(() => {
-    set(message, '')
+    set(message, null)
     flashTimer = null
   }, 4000)
 }
@@ -336,14 +352,14 @@ const providerEditModels = atom('')
 const policyEditIndex = atom(-1)
 
 const SECTIONS = [
-  { value: 'overview', label: 'Home' },
-  { value: 'providers', label: 'Providers' },
-  { value: 'routing', label: 'Routing' },
-  { value: 'profiles', label: 'Agents' },
-  { value: 'usage', label: 'Usage' },
-  { value: 'logs', label: 'Logs' },
-  { value: 'settings', label: 'Settings' }
-]
+  { value: 'overview', labelKey: 'nav.home' },
+  { value: 'providers', labelKey: 'nav.providers' },
+  { value: 'routing', labelKey: 'nav.routing' },
+  { value: 'profiles', labelKey: 'nav.agents' },
+  { value: 'usage', labelKey: 'nav.usage' },
+  { value: 'logs', labelKey: 'nav.logs' },
+  { value: 'settings', labelKey: 'nav.settings' }
+] as const
 
 // A full page replaces the tab navigation and the status banner; it renders
 // its own fixed bar and scrolling body.
@@ -587,7 +603,7 @@ async function refreshUsage(targetWindow?: UsageWindow) {
       set(usageTimeWindow, targetWindow)
     }
   } catch (cause) {
-    set(error, `Usage refresh failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Usage refresh failed: ${(cause as Error).message}`))
   } finally {
     set(usageRefreshing, false)
   }
@@ -606,7 +622,7 @@ async function refresh({
   presets = false,
   config: withConfig = true
 }: { clearError?: boolean; presets?: boolean; config?: boolean } = {}) {
-  if (clearError) set(error, '')
+  if (clearError) set(error, null)
   try {
     const activeWindow = currentUsageWindow()
     // The preset list is the whole models.dev catalog (~300 providers): fetch
@@ -641,7 +657,7 @@ async function refresh({
       setIfChanged(templateList, presetsResult.templates ?? [])
     }
   } catch (cause) {
-    set(error, `Status failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Status failed: ${(cause as Error).message}`))
   } finally {
     if (!read(loaded)) set(loaded, true)
     void refreshKeyQuotas()
@@ -649,14 +665,14 @@ async function refresh({
 }
 
 async function mutate(name: 'router.start' | 'router.stop' | 'router.restart') {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     await plugin.request(name, {})
-    flash(name === 'router.stop' ? 'Gateway stopped.' : 'Gateway is running.')
+    flash(noticeRaw(name === 'router.stop' ? 'Gateway stopped.' : 'Gateway is running.'))
     await refresh()
   } catch (cause) {
-    set(error, `${name.replace('router.', '')} failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`${name.replace('router.', '')} failed: ${(cause as Error).message}`))
   }
 }
 
@@ -666,12 +682,12 @@ async function mutate(name: 'router.start' | 'router.stop' | 'router.restart') {
 async function saveGatewayPort() {
   const next = Number(read(portDraft).trim())
   if (!Number.isInteger(next) || next < 1024 || next > 65535) {
-    set(error, 'Gateway port must be a whole number between 1024 and 65535')
+    set(error, noticeRaw('Gateway port must be a whole number between 1024 and 65535'))
     return
   }
   const wasRunning = read(running)
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   set(savingPort, true)
   try {
     await settings.set('port', next)
@@ -679,25 +695,25 @@ async function saveGatewayPort() {
       const result = await plugin.request('router.restart', {})
       await refresh()
       if (!result.running) {
-        set(error, `Gateway did not start on port ${next}; the port may be in use.`)
+        set(error, noticeRaw(`Gateway did not start on port ${next}; the port may be in use.`))
         return
       }
-      flash(`Gateway restarted on port ${next}.`)
+      flash(noticeRaw(`Gateway restarted on port ${next}.`))
     } else {
       await refresh()
-      flash(`Gateway port set to ${next}.`)
+      flash(noticeRaw(`Gateway port set to ${next}.`))
     }
     set(editingPort, false)
   } catch (cause) {
-    set(error, `Port change failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Port change failed: ${(cause as Error).message}`))
   } finally {
     set(savingPort, false)
   }
 }
 
 async function testProviders() {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     const { results } = await plugin.request('router.test', {})
     await refresh()
@@ -709,30 +725,30 @@ async function testProviders() {
     if (down.length) {
       set(
         error,
-        `Unreachable: ${down.map((result) => `${result.provider}${result.message ? ` (${result.message})` : ''}`).join(', ')}`
+        noticeRaw(`Unreachable: ${down.map((result) => `${result.provider}${result.message ? ` (${result.message})` : ''}`).join(', ')}`)
       )
     } else {
-      flash(`${results.length} provider${results.length === 1 ? '' : 's'} reachable${fastestNote}`)
+      flash(noticeKey('flash.providersReachable', { count: results.length, fastest: fastestNote }))
     }
   } catch (cause) {
-    set(error, `Connectivity test failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Connectivity test failed: ${(cause as Error).message}`))
   }
 }
 
 async function testProvider(name: string) {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     const { results } = await plugin.request('router.testProvider', { provider: name })
     await refresh()
     const result = results[0]
     if (result?.ok) {
-      flash(`${name} is reachable (${result.latencyMs ?? '—'}ms)`)
+      flash(noticeRaw(`${name} is reachable (${result.latencyMs ?? '—'}ms)`))
     } else {
-      set(error, `${name} failed${result?.status ? ` (HTTP ${result.status})` : ''}${result?.message ? `: ${result.message}` : ''}`)
+      set(error, noticeRaw(`${name} failed${result?.status ? ` (HTTP ${result.status})` : ''}${result?.message ? `: ${result.message}` : ''}`))
     }
   } catch (cause) {
-    set(error, `Test failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Test failed: ${(cause as Error).message}`))
   }
 }
 
@@ -763,7 +779,7 @@ function configSavePayload(next: RouterConfig): RouterConfig {
 async function saveConfig(mutator: (next: RouterConfig) => void) {
   const snapshot = read(config)
   if (!snapshot) {
-    set(error, 'Config not loaded yet')
+    set(error, noticeRaw('Config not loaded yet'))
     return false
   }
   // The poll reads the config only once a minute (and not at all while the
@@ -782,7 +798,7 @@ async function saveConfig(mutator: (next: RouterConfig) => void) {
     await refresh()
     return true
   } catch (cause) {
-    set(error, `Save failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Save failed: ${translateWorkerMessage((cause as Error).message, currentLocale())}`))
     return false
   }
 }
@@ -791,7 +807,7 @@ async function dismissMigrationReport() {
   const saved = await saveConfig((next) => {
     next.migration = []
   })
-  if (saved) flash('Migration report dismissed')
+  if (saved) flash(noticeRaw('Migration report dismissed'))
 }
 
 // ---------------------------------------------------------------------------
@@ -877,15 +893,15 @@ function switchAddMode(next: 'preset' | 'custom' | 'webchat') {
 async function addPresetProvider() {
   const id = read(presetId).trim()
   if (!id) {
-    set(error, 'Choose a preset first')
+    set(error, noticeRaw('Choose a preset first'))
     return
   }
   if (addedPresetIds().has(id)) {
-    set(error, `Preset ${id} is already added.`)
+    set(error, noticeRaw(`Preset ${id} is already added.`))
     return
   }
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     const result = await plugin.request('router.provider.addPreset', {
       presetId: id,
@@ -895,16 +911,16 @@ async function addPresetProvider() {
     try {
       added = await addDraftKeys(result.provider, read(presetKeys), existingSecretNames())
     } catch (cause) {
-      set(error, `Provider saved, but a key failed: ${(cause as Error).message}`)
+      set(error, noticeRaw(`Provider saved, but a key failed: ${(cause as Error).message}`))
     }
-    flash(`Added provider ${result.provider}${added ? ` with ${added} key${added === 1 ? '' : 's'}` : ''}`)
+    flash(noticeKey('flash.providerAddedKeys', { name: result.provider, count: added ?? 0 }))
     set(presetId, '')
     set(presetKeys, [blankKeyDraft()])
     set(addProviderOpen, false)
     closeModelPicker()
     await refresh()
   } catch (cause) {
-    set(error, `Add provider failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Add provider failed: ${(cause as Error).message}`))
   }
 }
 
@@ -917,16 +933,16 @@ async function addCustomProvider() {
     }))
     .filter((endpoint) => endpoint.baseUrl)
   if (!name || !endpoints.length) {
-    set(error, 'Custom provider needs a name and base URL')
+    set(error, noticeRaw('Custom provider needs a name and base URL'))
     return
   }
   const nameProblem = customProviderNameProblem(name)
   if (nameProblem) {
-    set(error, nameProblem)
+    set(error, noticeRaw(nameProblem))
     return
   }
   if (!endpoints.some((endpoint) => endpoint.protocols.length)) {
-    set(error, 'Enable at least one protocol')
+    set(error, noticeRaw('Enable at least one protocol'))
     return
   }
   const protocols = [...new Set(endpoints.flatMap((endpoint) => endpoint.protocols))]
@@ -937,8 +953,8 @@ async function addCustomProvider() {
     ...(maxOutput ? { maxOutput } : {}),
     ...(cost ? { cost } : {})
   }))
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   const saved = await saveConfig((next) => {
     next.providers.push({ name, type: 'custom', baseUrl: endpoints[0].baseUrl, endpoints, protocols, models, keys: [], enabled: read(customEnabled) })
   })
@@ -947,7 +963,7 @@ async function addCustomProvider() {
   try {
     added = await addDraftKeys(name, read(customKeys), existingSecretNames())
   } catch (cause) {
-    set(error, `Provider saved, but a key failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Provider saved, but a key failed: ${(cause as Error).message}`))
   }
   // The Edit form carries a Usage source group too, so save a connector here
   // when the user filled one in.
@@ -973,10 +989,10 @@ async function addCustomProvider() {
         })
       }
     } catch {
-      set(error, 'Usage source was not saved: check the endpoint and meters JSON')
+      set(error, noticeRaw('Usage source was not saved: check the endpoint and meters JSON'))
     }
   }
-  flash(`Added provider ${name}${added ? ` with ${added} key${added === 1 ? '' : 's'}` : ''}`)
+  flash(noticeKey('flash.providerAddedKeys', { name, count: added ?? 0 }))
   set(customName, '')
   set(customEnabled, true)
   set(customEndpoints, [{ baseUrl: '', protocols: ['openai'] }])
@@ -1040,19 +1056,19 @@ async function submitKeyDrafts(providerName: string) {
   const drafts = read(keyDrafts)
   const rows = drafts.filter((draft) => draft.value.trim())
   if (!rows.length) {
-    set(error, 'Add at least one API key')
+    set(error, noticeRaw('Add at least one API key'))
     return
   }
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     const added = await addDraftKeys(providerName, drafts, existingSecretNames())
     set(keyDrafts, [])
     set(keyFormFor, '')
-    flash(`Saved ${added} key${added === 1 ? '' : 's'} to ${providerName}`)
+    flash(noticeKey('flash.keysSaved', { count: added, name: providerName }))
     await refresh()
   } catch (cause) {
-    set(error, `Key failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Key failed: ${(cause as Error).message}`))
   }
 }
 
@@ -1089,43 +1105,43 @@ async function updateProviderKey(
   secretKey: string,
   patch: { enabled?: boolean; id?: string; value?: string; priority?: number; weight?: number; limits?: Record<string, unknown> }
 ) {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     await plugin.request('router.key.update', { provider: providerName, secretKey, ...patch })
     await refresh()
     return true
   } catch (cause) {
-    set(error, `Key update failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Key update failed: ${(cause as Error).message}`))
     return false
   }
 }
 
 async function removeProviderKey(providerName: string, secretKey: string) {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     await plugin.request('router.key.remove', { provider: providerName, secretKey })
-    flash(`Removed key from ${providerName}`)
+    flash(noticeRaw(`Removed key from ${providerName}`))
     await refresh()
   } catch (cause) {
-    set(error, `Remove key failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Remove key failed: ${(cause as Error).message}`))
   }
 }
 
 async function clearKeyBlock(providerName: string, key: { secretKey?: string; id?: string }) {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     const result = await plugin.request('router.keyBlock.clear', {
       provider: providerName,
       secretKey: key.secretKey,
       id: key.id
     })
-    if (result.cleared) flash(`Cleared the mark on ${key.id ?? key.secretKey ?? 'key'}`)
+    if (result.cleared) flash(noticeRaw(`Cleared the mark on ${key.id ?? key.secretKey ?? 'key'}`))
     await refresh()
   } catch (cause) {
-    set(error, `Clear mark failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Clear mark failed: ${(cause as Error).message}`))
   }
 }
 
@@ -1150,8 +1166,8 @@ function closeKeyEdit() {
 
 async function openKeyValueEdit(providerName: string, secretKey: string) {
   const token = `key-edit:${providerName}:${secretKey}`
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   set(keyEditValueLoading, true)
   try {
     const value = await providerKeyValue(secretKey)
@@ -1160,7 +1176,7 @@ async function openKeyValueEdit(providerName: string, secretKey: string) {
     set(keyEditValueOpen, true)
   } catch (cause) {
     if (read(keyEditFor) !== token) return
-    set(error, `Edit key failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Edit key failed: ${(cause as Error).message}`))
   } finally {
     set(keyEditValueLoading, false)
   }
@@ -1175,11 +1191,11 @@ async function saveKeyEdit(providerName: string, secretKey: string) {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('expected a JSON object')
       limits = parsed as Record<string, unknown>
     } catch (cause) {
-      set(error, `Key limits must be a JSON object like {"rpm":60,"rpd":1000} (${(cause as Error).message})`)
+      set(error, noticeRaw(`Key limits must be a JSON object like {"rpm":60,"rpd":1000} (${(cause as Error).message})`))
       return
     }
   }
-  set(error, '')
+  set(error, null)
   const saved = await updateProviderKey(providerName, secretKey, {
     id: read(keyEditName).trim() || undefined,
     value: read(keyEditValue).trim() || undefined,
@@ -1189,22 +1205,22 @@ async function saveKeyEdit(providerName: string, secretKey: string) {
   })
   if (saved) {
     closeKeyEdit()
-    flash(`Saved key options for ${providerName}`)
+    flash(noticeRaw(`Saved key options for ${providerName}`))
   }
 }
 
 async function saveKeyValueEdit(providerName: string, secretKey: string) {
   const value = read(keyEditValue).trim()
   if (!value) {
-    set(error, 'Enter a key value before saving')
+    set(error, noticeRaw('Enter a key value before saving'))
     return
   }
-  set(error, '')
+  set(error, null)
   const saved = await updateProviderKey(providerName, secretKey, { value })
   if (saved) {
     set(keyEditValue, '')
     set(keyEditValueOpen, false)
-    flash(`Updated API key for ${providerName}`)
+    flash(noticeRaw(`Updated API key for ${providerName}`))
   }
 }
 
@@ -1236,14 +1252,14 @@ async function copyText(value: string) {
 }
 
 async function copyProviderKey(secretKey: string) {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     const value = await providerKeyValue(secretKey)
     await copyText(value)
-    flash(`Copied ${secretKey} to the clipboard.`)
+    flash(noticeRaw(`Copied ${secretKey} to the clipboard.`))
   } catch (cause) {
-    set(error, `Copy key failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Copy key failed: ${(cause as Error).message}`))
   }
 }
 
@@ -1332,10 +1348,10 @@ function applyPickedModelsTo(target: Atom<string>, label: string) {
     seen.add(id)
     next.push(id)
   }
-  set(error, '')
+  set(error, null)
   set(target, next.map((id) => lineById.get(id) ?? id).join('\n'))
   closeModelPicker()
-  flash(`${label}: ${next.length} model${next.length === 1 ? '' : 's'}`)
+  flash(noticeKey('flash.labelModelCount', { label, count: next.length }))
 }
 
 // Save the selected fetched models as the provider's endpoint list. Models the
@@ -1345,7 +1361,7 @@ function applyPickedModelsTo(target: Atom<string>, label: string) {
 async function savePickedModels(name: string) {
   const cfg = configProvider(name)
   if (!cfg) {
-    set(error, `Provider ${name} no longer exists`)
+    set(error, noticeRaw(`Provider ${name} no longer exists`))
     return
   }
   const choices = read(modelPickerChoices)
@@ -1362,8 +1378,8 @@ async function savePickedModels(name: string) {
     seen.add(id)
     ids.push(id)
   }
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   set(modelPickerSaving, true)
   try {
     const saved = await saveConfig((next) => {
@@ -1373,7 +1389,7 @@ async function savePickedModels(name: string) {
     })
     if (!saved) return
     closeModelPicker()
-    flash(`Saved ${ids.length} model${ids.length === 1 ? '' : 's'} for ${name}`)
+    flash(noticeKey('flash.modelsSaved', { count: ids.length, name }))
   } finally {
     set(modelPickerSaving, false)
   }
@@ -1384,8 +1400,8 @@ async function savePickedModels(name: string) {
 // choices. Ticking one adds it as a target; saving the route also writes it into
 // that provider's model list, so there is no second list to reconcile.
 async function fetchRouteModels() {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   set(globalModelsFetching, true)
   try {
     const result = await plugin.request('router.discoverAllModels', {})
@@ -1416,10 +1432,10 @@ async function fetchRouteModels() {
     set(routeFetchedModels, fetched)
     set(routeFetchedNames, discoveredNames)
     flash(fetched.length
-      ? `Found ${total} models; ${fetched.length} not saved yet — tick them to add and save.`
-      : `Found ${total} models, all already available${failed ? ` (${failed} provider(s) unreachable)` : ''}.`)
+      ? noticeKey('flash.routeModelsFoundFresh', { total, fresh: fetched.length })
+      : noticeKey('flash.routeModelsFoundAll', { total, failed }))
   } catch (cause) {
-    set(error, `Search models failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Search models failed: ${(cause as Error).message}`))
   } finally {
     set(globalModelsFetching, false)
   }
@@ -1513,12 +1529,12 @@ async function fetchCustomModels() {
   const endpoint = read(customEndpoints)[0]
   const baseUrl = endpoint?.baseUrl.trim() ?? ''
   if (!baseUrl) {
-    set(error, 'Add a base URL before fetching models')
+    set(error, noticeRaw('Add a base URL before fetching models'))
     return
   }
   const protocols = endpoint.protocols
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   set(fetchingModels, true)
   try {
     const keyValue = read(customKeys)
@@ -1530,9 +1546,9 @@ async function fetchCustomModels() {
       ...(keyValue ? { value: keyValue } : {})
     })
     openModelPicker('custom', result.models, modelTextIds(read(customModels)), result.names ?? {})
-    flash(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'}. Pick which to save.`)
+    flash(noticeKey('flash.modelsFound', { count: result.models.length }))
   } catch (cause) {
-    set(error, `Fetch models failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Fetch models failed: ${(cause as Error).message}`))
   } finally {
     set(fetchingModels, false)
   }
@@ -1541,15 +1557,15 @@ async function fetchCustomModels() {
 // Fill the provider edit model textarea from the saved provider (its endpoint
 // and enabled key). Nothing is persisted until Save changes.
 async function fetchEditModels(name: string) {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   set(fetchingModels, true)
   try {
     const result = await plugin.request('router.discoverModels', { provider: name })
     openModelPicker(`edit:${name}`, result.models, modelTextIds(read(providerEditModels)), result.names ?? {})
-    flash(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to save.`)
+    flash(noticeKey('flash.modelsFoundFor', { count: result.models.length, name }))
   } catch (cause) {
-    set(error, `Fetch models failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Fetch models failed: ${(cause as Error).message}`))
   } finally {
     set(fetchingModels, false)
   }
@@ -1561,18 +1577,18 @@ async function fetchEditModels(name: string) {
 async function fetchCatalogModels(name: string) {
   const cfg = configProvider(name)
   if (!cfg?.preset) {
-    set(error, `Provider ${name} is not a preset`)
+    set(error, noticeRaw(`Provider ${name} is not a preset`))
     return
   }
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   set(fetchingModels, true)
   try {
     const result = await plugin.request('router.presetModels', { preset: cfg.preset })
     openModelPicker(`catalog:${name}`, result.models, modelTextIds(read(providerEditModels)), result.names ?? {}, { showMissing: false })
-    flash(`Found ${result.models.length} catalog model${result.models.length === 1 ? '' : 's'} for ${name}. Pick which to add.`)
+    flash(noticeKey('flash.catalogModelsFound', { count: result.models.length, name }))
   } catch (cause) {
-    set(error, `Browse catalog failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Browse catalog failed: ${(cause as Error).message}`))
   } finally {
     set(fetchingModels, false)
   }
@@ -1585,16 +1601,16 @@ async function fetchCatalogModels(name: string) {
 async function openProviderModelPicker(provider: ProviderView) {
   const models = provider.models ?? []
   const names = providerModelNames(provider)
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   set(fetchingModels, true)
   try {
     const result = await plugin.request('router.discoverModels', { provider: provider.name })
     const fetched = result.models ?? []
     openModelPicker(`provider:${provider.name}`, fetched, models, { ...names, ...(result.names ?? {}) })
-    flash(`Found ${fetched.length} model${fetched.length === 1 ? '' : 's'} from ${provider.name}. Pick which to save.`)
+    flash(noticeKey('flash.modelsFoundFor', { count: fetched.length, name: provider.name }))
   } catch (cause) {
-    set(error, `Fetch models failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Fetch models failed: ${(cause as Error).message}`))
   } finally {
     set(fetchingModels, false)
   }
@@ -1610,8 +1626,8 @@ function usageMeterSummary(meters: ProviderUsageMeter[]) {
 }
 
 async function fetchUsage(name: string) {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   set(usageBusy, name)
   set(usageNote, null)
   set(usageDetected, null)
@@ -1845,21 +1861,21 @@ async function saveUsageSource(name: string) {
   const draft = read(usageDraft)
   const endpoint = draft.endpoint.trim()
   if (!/^https?:\/\//i.test(endpoint)) {
-    set(error, 'Usage endpoint must start with http:// or https://')
+    set(error, noticeRaw('Usage endpoint must start with http:// or https://'))
     return
   }
   let meters: unknown
   try {
     meters = JSON.parse(draft.meters || '[]')
   } catch {
-    set(error, 'Meters must be valid JSON')
+    set(error, noticeRaw('Meters must be valid JSON'))
     return
   }
   if (!Array.isArray(meters) || !meters.length) {
-    set(error, 'Add at least one meter mapping')
+    set(error, noticeRaw('Add at least one meter mapping'))
     return
   }
-  set(error, '')
+  set(error, null)
   try {
     await plugin.request('router.provider.usage', {
       provider: name,
@@ -1878,14 +1894,14 @@ async function saveUsageSource(name: string) {
     set(usageDetected, null)
     await refresh()
     await fetchUsage(name)
-    flash('Usage source saved')
+    flash(noticeRaw('Usage source saved'))
   } catch (cause) {
-    set(error, `Usage source failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Usage source failed: ${(cause as Error).message}`))
   }
 }
 
 async function clearUsageSource(name: string) {
-  set(error, '')
+  set(error, null)
   try {
     await plugin.request('router.provider.usage', { provider: name, usageFetch: null })
     set(keyQuotaReports, read(keyQuotaReports).filter((item) => item.provider !== name))
@@ -1893,14 +1909,14 @@ async function clearUsageSource(name: string) {
     await refresh()
     set(usageNote, { provider: name, text: 'Usage source removed.', tone: 'neutral' })
   } catch (cause) {
-    set(error, `Usage source failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Usage source failed: ${(cause as Error).message}`))
   }
 }
 
 async function saveDetectedUsage(name: string) {
   const detected = read(usageDetected)
   if (!detected || detected.provider !== name) return
-  set(error, '')
+  set(error, null)
   try {
     await plugin.request('router.provider.usage', {
       provider: name,
@@ -1909,9 +1925,9 @@ async function saveDetectedUsage(name: string) {
     set(usageDetected, null)
     await refresh()
     await fetchUsage(name)
-    flash('Usage source saved')
+    flash(noticeRaw('Usage source saved'))
   } catch (cause) {
-    set(error, `Usage source failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Usage source failed: ${(cause as Error).message}`))
   }
 }
 
@@ -1924,11 +1940,11 @@ async function saveProviderEdit(name: string) {
     }))
     .filter((endpoint) => endpoint.baseUrl)
   if (!endpoints.length) {
-    set(error, 'Provider needs a base URL')
+    set(error, noticeRaw('Provider needs a base URL'))
     return
   }
   if (!endpoints.some((endpoint) => endpoint.protocols.length)) {
-    set(error, 'Enable at least one protocol')
+    set(error, noticeRaw('Enable at least one protocol'))
     return
   }
   // Keep description/name/pricing on models that survive the edit. The optional
@@ -1952,8 +1968,8 @@ async function saveProviderEdit(name: string) {
   })
   const displayName = read(providerEditDisplayName).trim()
   const protocols = [...new Set(endpoints.flatMap((endpoint) => endpoint.protocols))]
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   const saved = await saveConfig((next) => {
     const provider = next.providers.find((item) => item.name === name)
     if (!provider) return
@@ -1967,7 +1983,7 @@ async function saveProviderEdit(name: string) {
   })
   if (saved) {
     set(providerEditFor, '')
-    flash(`Updated provider ${name}`)
+    flash(noticeRaw(`Updated provider ${name}`))
   }
 }
 
@@ -2272,17 +2288,17 @@ function routeTargetSummary(route: ModelRoute): string {
 async function saveRoute() {
   const name = read(routeName).trim()
   if (!name) {
-    set(error, 'Route needs a name')
+    set(error, noticeRaw('Route needs a name'))
     return
   }
   const rows = read(routeTargets)
   if (routeTargetWarnings(rows).length) {
-    set(error, routeTargetWarnings(rows).join(' ') || 'Choose a model for every target')
+    set(error, noticeRaw(routeTargetWarnings(rows).join(' ') || 'Choose a model for every target'))
     return
   }
   const targets = routeTargetsFromRows(rows)
   if (!targets.length) {
-    set(error, 'Add at least one provider/model target')
+    set(error, noticeRaw('Add at least one provider/model target'))
     return
   }
   const previous = read(routeEditName)
@@ -2325,7 +2341,7 @@ async function saveRoute() {
   })
   if (saved) {
     resetRouteForm()
-    flash(`Saved route ${name}`)
+    flash(noticeRaw(`Saved route ${name}`))
   }
 }
 
@@ -2364,7 +2380,7 @@ async function removeRoute(name: string) {
   })
   if (!saved) return
   if (read(routeEditName) === name) resetRouteForm()
-  flash(`Deleted route ${name}`)
+  flash(noticeRaw(`Deleted route ${name}`))
 }
 
 async function addPolicy() {
@@ -2373,7 +2389,7 @@ async function addPolicy() {
   const field = read(policyField).trim()
   const value = read(policyValue)
   if (!matchAll && (!field || !value)) {
-    set(error, 'Policy needs a condition field and a value (or enable "Match all requests")')
+    set(error, noticeRaw('Policy needs a condition field and a value (or enable "Match all requests")'))
     return
   }
 
@@ -2388,21 +2404,21 @@ async function addPolicy() {
     const operation = draft.operation || 'set'
     if (!key) {
       if (draft.value.trim() || draft.match.trim()) {
-        set(error, `Rewrite ${index + 1} needs a path`)
+        set(error, noticeRaw(`Rewrite ${index + 1} needs a path`))
         return
       }
       continue
     }
     const needsValue = operation !== 'delete'
     if (needsValue && !draft.value.trim()) {
-      set(error, `Rewrite ${index + 1} needs a value`)
+      set(error, noticeRaw(`Rewrite ${index + 1} needs a value`))
       return
     }
     const rewrite: PolicyRewrite = { key, operation: operation as PolicyRewrite['operation'] }
     if (needsValue) rewrite.value = parseMaybe(draft.value)
     if (operation === 'array-replace') {
       if (!draft.match.trim()) {
-        set(error, `Rewrite ${index + 1} needs a match value`)
+        set(error, noticeRaw(`Rewrite ${index + 1} needs a match value`))
         return
       }
       rewrite.match = parseMaybe(draft.match)
@@ -2436,7 +2452,7 @@ async function addPolicy() {
   })
   if (saved) {
     resetPolicyForm()
-    flash(editIndex >= 0 ? `Saved policy ${policy.name}` : `Added policy ${policy.name}`)
+    flash(noticeRaw(editIndex >= 0 ? `Saved policy ${policy.name}` : `Added policy ${policy.name}`))
   }
 }
 
@@ -2605,8 +2621,8 @@ function pinAgentModelOrder(index: number) {
 }
 
 async function saveAgentModelOrder() {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   const draft = read(agentModelOrderDraft)
   const baseline = read(agentModelOrderBaseline)
   const saved = await saveConfig((next) => {
@@ -2617,7 +2633,7 @@ async function saveAgentModelOrder() {
       : (next.modelOrder ?? [])
   })
   if (saved) {
-    flash('Agent model order saved.')
+    flash(noticeRaw('Agent model order saved.'))
     closeAgentModelOrder()
   }
 }
@@ -2629,8 +2645,8 @@ async function createClientKey() {
   const name = read(clientKeyName).trim()
   const expires = read(clientKeyExpires).trim()
   const limitsText = read(clientKeyLimits).trim()
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   set(createdKey, '')
   try {
     const result = await plugin.request('router.clientKeys.create', {
@@ -2639,14 +2655,14 @@ async function createClientKey() {
       ...(limitsText ? { limits: parseMaybe(limitsText) as Record<string, unknown> } : {})
     })
     set(createdKey, result.key)
-    flash(`Created gateway key ${result.id}. Copy it now — Orca stores only the secret.`)
+    flash(noticeRaw(`Created gateway key ${result.id}. Copy it now — Orca stores only the secret.`))
     set(clientKeyName, '')
     set(clientKeyExpires, '')
     set(clientKeyLimits, '')
     set(clientKeyOpen, false)
     await refresh()
   } catch (cause) {
-    set(error, `Create key failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Create key failed: ${(cause as Error).message}`))
   }
 }
 
@@ -2654,24 +2670,24 @@ async function revokeClientKey(id: string) {
   set(createdKey, '')
   try {
     await plugin.request('router.clientKeys.revoke', { id })
-    flash(`Revoked gateway key ${id}`)
+    flash(noticeRaw(`Revoked gateway key ${id}`))
     await refresh()
   } catch (cause) {
-    set(error, `Revoke failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Revoke failed: ${(cause as Error).message}`))
   }
 }
 
 async function clearLogs() {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     await plugin.request('router.clearLogs', {})
     set(logs, [])
     set(pendingLogs, [])
     set(logExpanded, '')
-    flash('Request log cleared.')
+    flash(noticeRaw('Request log cleared.'))
   } catch (cause) {
-    set(error, `Clear failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Clear failed: ${(cause as Error).message}`))
   }
 }
 
@@ -2679,25 +2695,25 @@ async function clearLogs() {
 // Import and export
 // ---------------------------------------------------------------------------
 async function exportConfig() {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     const result = await plugin.request('router.config.export', {})
-    flash(`Config exported to ${result.file} (${result.json.length} bytes).`)
+    flash(noticeRaw(`Config exported to ${result.file} (${result.json.length} bytes).`))
   } catch (cause) {
-    set(error, `Export failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Export failed: ${(cause as Error).message}`))
   }
 }
 
 async function refreshModelsDevCatalog() {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     const result = await plugin.request('router.modelsDev.refresh', {})
-    flash(`models.dev catalog refreshed (${result.providers} provider${result.providers === 1 ? '' : 's'}).`)
+    flash(noticeKey('flash.catalogRefreshed', { count: result.providers }))
     await refresh({ presets: true })
   } catch (cause) {
-    set(error, `models.dev refresh failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`models.dev refresh failed: ${(cause as Error).message}`))
   }
 }
 
@@ -2714,52 +2730,52 @@ async function checkLocalRouters() {
 }
 
 async function importLocal(source: 'ccr' | 'omni' | 'both') {
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     const result = await plugin.request('router.config.importLocal', { source, merge: read(importMerge) })
     const sourceLabel = source === 'both' ? 'both Claude Code Router and OmniRoute' : source === 'ccr' ? 'Claude Code Router' : 'OmniRoute'
-    flash(`Imported from ${sourceLabel}: ${result.providers} providers, ${result.aliases} aliases${result.merged ? ' (merged)' : ''}`)
+    flash(noticeRaw(`Imported from ${sourceLabel}: ${result.providers} providers, ${result.aliases} aliases${result.merged ? ' (merged)' : ''}`))
     await refresh()
     await checkLocalRouters()
   } catch (cause) {
-    set(error, `Import failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Import failed: ${translateWorkerMessage((cause as Error).message, currentLocale())}`))
   }
 }
 
 async function importPath() {
   const path = read(importPathText).trim()
   if (!path) {
-    set(error, 'Enter a file path to import')
+    set(error, noticeRaw('Enter a file path to import'))
     return
   }
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     const result = await plugin.request('router.config.import', { path, merge: read(importMerge) })
-    flash(`Imported ${result.importedFrom} config: ${result.providers} providers, ${result.aliases} aliases${result.merged ? ' (merged)' : ''}`)
+    flash(noticeRaw(`Imported ${result.importedFrom} config: ${result.providers} providers, ${result.aliases} aliases${result.merged ? ' (merged)' : ''}`))
     set(importPathText, '')
     await refresh()
   } catch (cause) {
-    set(error, `Import failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Import failed: ${translateWorkerMessage((cause as Error).message, currentLocale())}`))
   }
 }
 
 async function importJson() {
   const json = read(importJsonText).trim()
   if (!json) {
-    set(error, 'Paste a config JSON to import')
+    set(error, noticeRaw('Paste a config JSON to import'))
     return
   }
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     const result = await plugin.request('router.config.import', { json, merge: read(importMerge) })
-    flash(`Imported ${result.importedFrom} config: ${result.providers} providers, ${result.aliases} aliases${result.merged ? ' (merged)' : ''}`)
+    flash(noticeRaw(`Imported ${result.importedFrom} config: ${result.providers} providers, ${result.aliases} aliases${result.merged ? ' (merged)' : ''}`))
     set(importJsonText, '')
     await refresh()
   } catch (cause) {
-    set(error, `Import failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Import failed: ${translateWorkerMessage((cause as Error).message, currentLocale())}`))
   }
 }
 
@@ -3225,6 +3241,7 @@ function FullPage({
   onBack: () => void
   actions?: WithChildren['children']
 }) {
+  const locale = currentLocale()
   const problem = read(error)
   const notice = problem || read(message)
   return (
@@ -3253,7 +3270,7 @@ function FullPage({
           <Box minHeight={16}>
             {notice ? (
               <Text size="xs" tone={problem ? 'danger' : 'success'}>
-                {notice}
+                {noticeText(notice, locale)}
               </Text>
             ) : null}
           </Box>
@@ -3453,8 +3470,8 @@ function logStatusTone(entry: LogEntry): Tone {
   return 'success'
 }
 
-function logStatusLabel(entry: LogEntry) {
-  if (entry.status < 400) return 'Success'
+function logStatusLabel(entry: LogEntry, locale: Locale) {
+  if (entry.status < 400) return t(locale, 'log.status.success')
   if (entry.errorCode) return entry.errorCode.replaceAll('_', ' ')
   // Without a router code the provider's own reason is the useful label; a
   // bare "HTTP 429" hides whether it was a throttle or an empty balance.
@@ -3721,6 +3738,7 @@ function exportUsageCsv() {
 }
 
 async function copyUsageSummary() {
+  const locale = currentLocale()
   const metric = read(usage)
   if (!metric) return
   const win = currentUsageWindow()
@@ -3728,15 +3746,15 @@ async function copyUsageSummary() {
     `Orca LLM Router Usage (${win}):`,
     `• Spend: ${formatUsd(metric.cost)}${metric.unpricedRequests ? ` (${metric.unpricedRequests} unpriced reqs)` : ''}`,
     `• Tokens: ${formatNumber(metric.totalTokens)} (${formatNumber(metric.inputTokens)} in · ${formatNumber(metric.outputTokens)} out · ${formatNumber(metric.cachedTokens ?? 0)} cached)`,
-    `• Requests: ${formatNumber(metric.requests)} (${(metric.successRate * 100).toFixed(1)}% success, avg ${formatLatency(metric.avgLatencyMs)})`,
+    t(locale, 'usage.clipboard.success', { requests: formatNumber(metric.requests), success: (metric.successRate * 100).toFixed(1), latency: formatLatency(metric.avgLatencyMs) }),
     (metric.cacheSavedCost ?? 0) > 0 ? `• Cache Savings: ${formatUsd(metric.cacheSavedCost ?? 0)} (${formatNumber(metric.cacheHits ?? 0)} hits, ${formatNumber(metric.cacheSavedTokens ?? 0)} tokens)` : '',
     (metric.compressionSavedChars ?? 0) > 0 ? `• Compression Savings: ${formatNumber(metric.compressionSavedChars ?? 0)} chars` : ''
   ].filter(Boolean).join('\n')
   try {
     await copyText(summary)
-    flash('Copied usage summary to clipboard.')
+    flash(noticeRaw('Copied usage summary to clipboard.'))
   } catch (cause) {
-    set(error, `Copy summary failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Copy summary failed: ${(cause as Error).message}`))
   }
 }
 
@@ -3752,6 +3770,7 @@ function toggleLogLive(checked: boolean) {
 }
 
 function LogDetail({ entry }: { entry: LogEntry }) {
+  const locale = currentLocale()
   const parts = tokenParts(entry)
   const summary = [
     { label: 'Time', value: formatLogTimestamp(entry.at) },
@@ -3760,10 +3779,10 @@ function LogDetail({ entry }: { entry: LogEntry }) {
     ...(entry.vpn ? [{ label: 'VPN', value: entry.vpn }] : []),
     { label: 'Selected target', value: logTarget(entry) },
     { label: 'Credential', value: entry.credential ?? '—' },
-    { label: 'Protocol', value: `${entry.protocol}${entry.stream ? ' · stream' : ''}` },
+    { label: 'Protocol', value: `${entry.protocol}${entry.stream ? t(locale, 'log.streamSuffix') : ''}` },
     ...(entry.policyId ? [{ label: 'Policy', value: entry.policyId }] : []),
-    { label: 'Status', value: `${entry.status} · ${logStatusLabel(entry)}` },
-    ...(entry.failedOver ? [{ label: 'Recovered', value: 'a target failed before this response', tone: 'warning' as Tone }] : []),
+    { label: 'Status', value: `${entry.status} · ${logStatusLabel(entry, locale)}` },
+    ...(entry.failedOver ? [{ label: 'Recovered', value: t(locale, 'log.recovered'), tone: 'warning' as Tone }] : []),
     { label: 'Latency', value: formatLatency(entry.latencyMs) },
     { label: 'Tokens', value: parts
       ? `${formatNumber(parts.input)} in · ${formatNumber(parts.output)} out${parts.cache ? ` · ${formatNumber(parts.cache)} cached` : ''}`
@@ -3870,17 +3889,23 @@ function LogRow({ entry, compact = false }: { entry: LogEntry; compact?: boolean
   )
 }
 
-function logSummary(entries: LogEntry[]) {
+function logSummary(entries: LogEntry[], locale: Locale) {
   if (!entries.length) return ''
   const errors = entries.filter((entry) => entry.status >= 400).length
   const latency = entries.map((entry) => entry.latencyMs).filter((value): value is number => value != null)
   const avg = latency.length ? latency.reduce((sum, value) => sum + value, 0) / latency.length : null
   const tokens = entries.reduce((sum, entry) => sum + (entry.tokens?.input ?? 0) + (entry.tokens?.output ?? 0), 0)
-  const parts = [`${entries.length} requests`, `${errors} errors`, formatLatency(avg), `${formatNumber(tokens)} tokens`]
+  const parts = [
+    t(locale, 'log.summary.requests', { count: entries.length }),
+    t(locale, 'log.summary.errors', { count: errors }),
+    formatLatency(avg),
+    t(locale, 'log.summary.tokens', { count: formatNumber(tokens) })
+  ]
   return parts.join(' · ')
 }
 
 function Navigation() {
+  const locale = currentLocale()
   const raw = read(tab)
   const active = raw === 'keys' ? 'overview' : raw === 'routes' ? 'routing' : raw
   return (
@@ -3894,7 +3919,7 @@ function Navigation() {
             tone={active === section.value ? 'accent' : undefined}
             onPress={() => set(tab, section.value)}
           >
-            {section.label}
+            {t(locale, section.labelKey)}
           </Button>
         ))}
       </Row>
@@ -3906,6 +3931,7 @@ function Navigation() {
 // Sections
 // ---------------------------------------------------------------------------
 function StatusBanner() {
+  const locale = currentLocale()
   const isRunning = read(running)
   const providerCount = read(providers).length
   return (
@@ -3946,12 +3972,12 @@ function StatusBanner() {
 
       {read(message) ? (
         <Callout tone="success" title="Done" icon="check">
-          <Text size="sm">{read(message)}</Text>
+          <Text size="sm">{noticeText(read(message), locale)}</Text>
         </Callout>
       ) : null}
       {read(error) ? (
         <Callout tone="danger" title="Something went wrong" icon="error">
-          <Text size="sm">{read(error)}</Text>
+          <Text size="sm">{noticeText(read(error), locale)}</Text>
         </Callout>
       ) : null}
     </Stack>
@@ -3972,6 +3998,7 @@ function Loading() {
 }
 
 function Overview() {
+  const locale = currentLocale()
   const ups = read(providers)
   const metric = read(usage)
   const mixInput = Math.max(0, (metric?.uncachedTokens ?? 0) - (metric?.outputTokens ?? 0))
@@ -4069,26 +4096,26 @@ function Overview() {
         <Stack gap="sm">
           <Grid columns={3} gap="xs">
             <StatChip label="Providers" value={String(ups.length)} tone={ups.length ? 'success' : 'warning'} />
-            <StatChip label="Models" value={String(modelCount)} tone={modelCount ? undefined : 'warning'} />
-            <StatChip label="Agents" value={String(routedAgents)} />
-            <StatChip label="Policies" value={String(policyCount)} />
-            <StatChip label="Routes" value={String(routeCount)} />
+            <StatChip label={t(locale, 'stats.models')} value={String(modelCount)} tone={modelCount ? undefined : 'warning'} />
+            <StatChip label={t(locale, 'stats.agents')} value={String(routedAgents)} />
+            <StatChip label={t(locale, 'stats.policies')} value={String(policyCount)} />
+            <StatChip label={t(locale, 'stats.routes')} value={String(routeCount)} />
           </Grid>
 
           <Grid columns={3} gap="xs">
-            <StatChip label="Requests" value={metric ? formatNumber(metric.requests) : '—'} />
+            <StatChip label={t(locale, 'stats.requests')} value={metric ? formatNumber(metric.requests) : '—'} />
             <StatChip
-              label="Success"
+              label={t(locale, 'stats.success')}
               value={metric && hasTraffic ? `${(metric.successRate * 100).toFixed(1)}%` : '—'}
               tone={successTone}
             />
             <StatChip
-              label="Errors"
+              label={t(locale, 'stats.errors')}
               value={metric ? formatNumber(metric.errors) : '—'}
               tone={metric && hasTraffic ? (metric.errors ? 'danger' : 'success') : undefined}
             />
             <StatChip
-              label="Failovers"
+              label={t(locale, 'stats.failovers')}
               value={metric ? formatNumber(totalFailovers) : '—'}
               tone={totalFailovers ? 'warning' : undefined}
             />
@@ -4595,6 +4622,7 @@ function ProviderEditPage({ name }: { name: string }) {
 }
 
 function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: boolean }) {
+  const locale = currentLocale()
   const cfg = configProvider(provider.name)
   const enabled = cfg?.enabled !== false
   const models = provider.models ?? []
@@ -4678,7 +4706,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
             <>
               <Row gap="xs" align="center" wrap justify="end">
                 <Badge tone="neutral">
-                  {keyCount ? `${keyCount} ${keyCount === 1 ? 'key' : 'keys'}` : 'no key'}
+                  {keyCount ? t(locale, keyCount === 1 ? 'provider.keyCount' : 'provider.keyCount_other', { count: keyCount }) : t(locale, 'provider.noKey')}
                 </Badge>
                 {models.length ? (
                   <Button
@@ -4688,7 +4716,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                     tooltip={`${models.slice(0, 12).map(displayNameFor).join(', ')}${models.length > 12 ? `, +${models.length - 12} more` : ''} · Click to fetch models from endpoint`}
                     onPress={() => void openProviderModelPicker(provider)}
                   >
-                    {`${models.length} ${models.length === 1 ? 'model' : 'models'}`}
+                    {t(locale, models.length === 1 ? 'provider.modelCount' : 'provider.modelCount_other', { count: models.length })}
                   </Button>
                 ) : cfg?.type === 'preset' && cfg?.preset ? (
                   <Button
@@ -4766,9 +4794,9 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
         {read(confirmTarget) === `provider:${provider.name}` ? (
           <ConfirmDelete
             confirmLabel="Delete provider"
-            message={`Delete ${provider.displayName || provider.name}${
-              keyCount ? ` and its ${keyCount} key${keyCount === 1 ? '' : 's'}` : ''
-            }? This can't be undone.`}
+            message={keyCount
+              ? t(locale, keyCount === 1 ? 'provider.deleteConfirmKeys' : 'provider.deleteConfirmKeys_other', { name: provider.displayName || provider.name, count: keyCount })
+              : t(locale, 'provider.deleteConfirm', { name: provider.displayName || provider.name })}
             onConfirm={() => {
               set(confirmTarget, '')
               void removeProvider(provider.name)
@@ -5124,11 +5152,11 @@ async function saveVpnServer() {
   const host = read(vpnHost).trim()
   const port = Number(read(vpnPort))
   if (!host) {
-    set(error, 'VPN server needs a host')
+    set(error, noticeRaw('VPN server needs a host'))
     return
   }
   if (!Number.isFinite(port) || port < 1 || port > 65535) {
-    set(error, 'VPN port must be between 1 and 65535')
+    set(error, noticeRaw('VPN port must be between 1 and 65535'))
     return
   }
   try {
@@ -5144,10 +5172,10 @@ async function saveVpnServer() {
       password: read(vpnPassword)
     }) as { server: VpnServerConfig }
     resetVpnForm()
-    flash(`Saved VPN server ${result.server.name}`)
+    flash(noticeRaw(`Saved VPN server ${result.server.name}`))
     await refresh()
   } catch (cause) {
-    set(error, `Save failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Save failed: ${translateWorkerMessage((cause as Error).message, currentLocale())}`))
   }
 }
 
@@ -5155,10 +5183,10 @@ async function removeVpnServer(id: string) {
   try {
     await plugin.request('router.vpn.remove', { id })
     resetVpnForm()
-    flash('VPN server removed')
+    flash(noticeRaw('VPN server removed'))
     await refresh()
   } catch (cause) {
-    set(error, `Remove failed: ${(cause as Error).message}`)
+    set(error, noticeRaw(`Remove failed: ${(cause as Error).message}`))
   }
 }
 
@@ -5349,6 +5377,7 @@ const USAGE_DIMENSIONS: { value: 'model' | 'agent' | 'route' | 'provider'; label
 ]
 
 function Usage() {
+  const locale = currentLocale()
   const metric = read(usage)
   const activeWindow = currentUsageWindow()
   const activeDimension = read(usageDimension) ?? 'model'
@@ -5512,7 +5541,7 @@ function Usage() {
                   label="Requests"
                   value={formatNumber(metric.requests)}
                   tone={successTone}
-                  hint={`${(metric.successRate * 100).toFixed(1)}% ok · ${formatLatency(metric.avgLatencyMs).replace(/\s/g, '')}`}
+                  hint={t(locale, 'usage.okHint', { percent: (metric.successRate * 100).toFixed(1), latency: formatLatency(metric.avgLatencyMs).replace(/\s/g, '') })}
                 />
                 <StatChip
                   label="Cost saved"
@@ -6902,6 +6931,7 @@ function RouteFormPage() {
 }
 
 function RoutesPane() {
+  const locale = currentLocale()
   const routes = read(mergedRoutesView)
   return (
     <Stack gap="md">
@@ -6960,7 +6990,7 @@ function RoutesPane() {
                         {route.name}
                       </Text>
                       <Badge tone={route.strategy === 'ordered' ? 'neutral' : 'success'}>
-                        {route.strategy === 'ordered' ? 'in order' : 'fastest'}
+                        {t(locale, route.strategy === 'ordered' ? 'route.strategy.ordered' : 'route.strategy.fastest')}
                       </Badge>
                       {route.vpn ? (
                         <Badge tone="accent">
@@ -7412,6 +7442,7 @@ function AgentModelOrderPage() {
 // The Agents tab's model-order card. The first entry is the default startup
 // model; an empty order defers to provider order.
 function AgentModelOrderCard() {
+  const locale = currentLocale()
   const order = read(config)?.modelOrder ?? []
   const choices = read(agentModelChoices)
   const byId = new Map(choices.map((choice) => [choice.id, choice.name]))
@@ -7421,7 +7452,7 @@ function AgentModelOrderCard() {
   const summary = first
     ? (byId.get(first) ?? first)
     : 'No router models yet'
-  const count = choices.length ? ` · ${choices.length} model${choices.length === 1 ? '' : 's'}` : ''
+  const count = choices.length ? ` · ${t(locale, choices.length === 1 ? 'provider.modelCount' : 'provider.modelCount_other', { count: choices.length })}` : ''
   return (
     <Box border="neutral" radius="md" padding="sm">
       <Collapsible
@@ -7523,6 +7554,7 @@ function Profiles() {
 }
 
 function ClientKeyPage() {
+  const locale = currentLocale()
   return (
     <FullPage
       title="New client key"
@@ -7557,6 +7589,7 @@ function ClientKeyPage() {
 }
 
 function ClientAccess() {
+  const locale = currentLocale()
   return (
     <Stack gap="sm">
       <Row justify="end">
@@ -7581,7 +7614,7 @@ function ClientAccess() {
                       <Text size="sm" weight="medium" truncate>
                         {key.name}
                       </Text>
-                      <Badge tone={key.enabled ? 'success' : 'neutral'}>{key.enabled ? 'active' : 'disabled'}</Badge>
+                      <Badge tone={key.enabled ? 'success' : 'neutral'}>{key.enabled ? t(locale, 'clientKey.active') : t(locale, 'clientKey.disabled')}</Badge>
                     </Row>
                   </Box>
                   <IconButton size="xs" icon="delete" label={`Revoke key ${key.id}`} onPress={() => set(confirmTarget, `clientKey:${key.id}`)} />
@@ -7627,7 +7660,8 @@ function ClientAccess() {
 function Logs() {
   const entries = read(logs)
   const shown = visibleLogs()
-  const summary = logSummary(entries)
+  const locale = currentLocale()
+  const summary = logSummary(entries, locale)
   return (
     <Stack gap="md">
       <InfoBanner
@@ -7890,14 +7924,14 @@ async function withWebchatBusy(transport: string, key: string, fn: () => Promise
   const token = `${transport}:${key}`
   if (read(webchatBusy)) return
   set(webchatBusy, token)
-  set(error, '')
-  flash('')
+  set(error, null)
+  flash(null)
   try {
     await fn()
     await refresh()
     await refreshWebchat()
   } catch (cause) {
-    set(error, (cause as Error).message)
+    set(error, noticeRaw((cause as Error).message))
   } finally {
     set(webchatBusy, '')
   }
@@ -7919,7 +7953,7 @@ async function webchatAutoCapture(transport: 'deepseek-web' | 'qwen-web') {
   const tick = async () => {
     if (!read(webchatLogins)[transport]) return // cancelled / already captured
     if (Date.now() - startedAt > 180_000) {
-      flash('Login timed out. Sign in in the browser and press Capture credentials, or use Paste auth JSON.')
+      flash(noticeRaw('Login timed out. Sign in in the browser and press Capture credentials, or use Paste auth JSON.'))
       stopWebchatPoll(transport)
       return
     }
@@ -7936,7 +7970,7 @@ async function webchatAutoCapture(transport: 'deepseek-web' | 'qwen-web') {
         update(webchatLogins, (current) => current[transport]
           ? { ...current, [transport]: { ...current[transport], captured: true } }
           : current)
-        flash(`Credentials captured (${result.summary?.token ?? 'OK'}). Finish in the browser, then press Done.`)
+        flash(noticeRaw(`Credentials captured (${result.summary?.token ?? 'OK'}). Finish in the browser, then press Done.`))
         await refreshWebchat()
         // Do not return here — keep the poll alive to refresh the credentials.
       }
@@ -7960,13 +7994,13 @@ async function webchatSetup(transport: 'deepseek-web' | 'qwen-web') {
         ...current,
         [transport]: { mode: login.mode, port: login.port, secretKey: login.secretKey }
       }))
-      flash('Chrome is ready — sign in and send a short message. The provider is added once the credentials are verified.')
+      flash(noticeRaw('Chrome is ready — sign in and send a short message. The provider is added once the credentials are verified.'))
       void webchatAutoCapture(transport)
     } catch (cause) {
       // No browser means no login session to attach to, so show the paste form
       // right away instead of pointing at a control that was never rendered.
       set(webchatPasteFor, transport)
-      flash(`The browser could not start: ${(cause as Error).message}. Paste your auth JSON below.`)
+      flash(noticeRaw(`The browser could not start: ${(cause as Error).message}. Paste your auth JSON below.`))
     }
   })
 }
@@ -7978,7 +8012,7 @@ async function webchatStart(transport: 'deepseek-web' | 'qwen-web') {
       ...current,
       [transport]: { mode: result.mode, port: result.port, secretKey: result.secretKey }
     }))
-    flash('Chrome is ready — sign in and send a short message; credentials are captured automatically.')
+    flash(noticeRaw('Chrome is ready — sign in and send a short message; credentials are captured automatically.'))
     void webchatAutoCapture(transport)
   })
 }
@@ -7992,7 +8026,7 @@ async function webchatCapture(transport: 'deepseek-web' | 'qwen-web') {
       delete next[transport]
       return next
     })
-    flash(`Credentials saved (${result.summary.token}, ${result.summary.cookie}).`)
+    flash(noticeRaw(`Credentials saved (${result.summary.token}, ${result.summary.cookie}).`))
   })
 }
 
@@ -8005,7 +8039,7 @@ async function webchatCancel(transport: 'deepseek-web' | 'qwen-web') {
       delete next[transport]
       return next
     })
-    flash('Web login cancelled.')
+    flash(noticeRaw('Web login cancelled.'))
   })
 }
 
@@ -8019,20 +8053,20 @@ async function webchatDone(transport: 'deepseek-web' | 'qwen-web') {
       delete next[transport]
       return next
     })
-    flash('Done — browser closed. Credentials are saved.')
+    flash(noticeRaw('Done — browser closed. Credentials are saved.'))
     await refreshWebchat()
   })
 }
 
 async function webchatPaste(transport: 'deepseek-web' | 'qwen-web') {
   const json = read(webchatPasteText).trim()
-  if (!json) { set(error, 'Paste the credentials JSON first.'); return }
+  if (!json) { set(error, noticeRaw('Paste the credentials JSON first.')); return }
   await withWebchatBusy(transport, 'paste', async () => {
     stopWebchatPoll(transport)
     const result = await plugin.request('router.webchat.auth.paste', { provider: transport, json })
     set(webchatPasteFor, '')
     set(webchatPasteText, '')
-    flash(`Credentials saved (${result.summary.token}).`)
+    flash(noticeRaw(`Credentials saved (${result.summary.token}).`))
   })
 }
 
