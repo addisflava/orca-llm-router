@@ -2968,6 +2968,16 @@ test('the panel follows the host locale and draws Chinese labels', async () => {
     assert.ok(app.find({ text: '服务商' }), 'the Providers tab is drawn in Chinese')
     assert.ok(app.find({ text: '成功率' }), 'the Success stat uses its own key, not the log status')
     assert.ok(app.find({ text: '请求' }), 'the Requests stat is drawn in Chinese')
+    await app.press({ text: '服务商' })
+    await app.settled()
+    const tree = app.tree()
+    const treeText = typeof tree === 'string' ? tree : JSON.stringify(tree)
+    assert.ok(treeText.includes('编辑服务商'), 'the provider row edit action is drawn in Chinese')
+    await app.press({ text: '用量' })
+    await app.settled()
+    const usageTree = app.tree()
+    const usageText = typeof usageTree === 'string' ? usageTree : JSON.stringify(usageTree)
+    assert.ok(usageText.includes('暂无用量') || usageText.includes('总览'), 'the Usage tab renders localized content')
     await app.press({ text: '日志' })
     await app.settled()
     assert.ok(app.find({ text: '日志' }), 'the Logs tab opens')
@@ -3005,4 +3015,28 @@ test('translateWorkerMessage matches exactly and passes unknown text through', a
   assert.equal(translateWorkerMessage('provider already exists: deepseek', 'zh-CN'), 'provider already exists: deepseek')
   // English draws the source text back
   assert.equal(translateWorkerMessage('providers must be an array', 'en'), 'providers must be an array')
+})
+
+test('error notices from event handlers draw in Chinese after the action', async () => {
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] },
+      'router.restart': () => { throw new Error('boom') }
+    }
+  })
+  const app = await mount(panel, { host, locale: 'zh-CN', persisted: { plugin: { tab: 'overview' } } })
+  try {
+    await app.settled()
+    await app.press({ label: '重启网关' })
+    await app.settled()
+    const tree = app.tree()
+    const text = typeof tree === 'string' ? tree : JSON.stringify(tree)
+    assert.ok(text.includes('失败'), 'an error notice is drawn')
+    assert.ok(text.includes('boom'), 'the unknown upstream reason passes through verbatim')
+  } finally {
+    await app.unmount()
+  }
 })
