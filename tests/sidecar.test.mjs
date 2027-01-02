@@ -761,7 +761,7 @@ test('preset base URLs follow the models.dev catalog entry of the same id', () =
 
 test('third-party gateways models.dev does not list are not presets', () => {
   const ids = new Set(allPresets({}).map((preset) => preset.id))
-  for (const id of ['fenno', 'infistar-ai', 'runapi', 'oceantoken', 'unity2', 'code0', 'claudeapi', 'y-api']) {
+  for (const id of ['fenno', 'infistar-ai', 'runapi', 'oceantoken', 'unity2', 'code0', 'claudeapi', 'y-api', 'aiapi-network']) {
     assert.ok(!ids.has(id), `${id} is a relay gateway, not a preset`)
   }
   assert.ok(CUSTOM_PROVIDER_TEMPLATES.some((template) => template.id === 'oceantoken'), 'it lives in the custom templates instead')
@@ -9150,7 +9150,7 @@ test('activation drops models.dev windows an older build copied into the config'
 
 test('custom provider templates prefill custom providers, not presets', () => {
   const ids = CUSTOM_PROVIDER_TEMPLATES.map((item) => item.id)
-  assert.deepEqual(ids, ['fenno', 'infistar-ai', 'runapi', 'oceantoken', 'unity2', 'code0', 'claudeapi', 'y-api'])
+  assert.deepEqual(ids, ['fenno', 'infistar-ai', 'runapi', 'oceantoken', 'unity2', 'code0', 'claudeapi', 'y-api', 'aiapi-network'])
   const presetIds = new Set(allPresets({}).map((preset) => preset.id))
   for (const id of ids) assert.ok(!presetIds.has(id), `${id} is a template, not a preset`)
   const ocean = CUSTOM_PROVIDER_TEMPLATES.find((item) => item.id === 'oceantoken')
@@ -9167,6 +9167,19 @@ test('convertOmniRouteConfig builds a custom provider from a gateway template', 
   assert.equal(provider.baseUrl, 'https://api.oceantoken.ai/v1')
   assert.deepEqual(provider.protocols, ['openai', 'responses', 'anthropic'])
   assert.equal(provider.usageFetch?.connectors[0].endpoint, 'https://api.oceantoken.ai/oceantoken/billing/summary')
+})
+
+test('convertOmniRouteConfig builds the AI API provider from its template', () => {
+  const result = convertOmniRouteConfig({
+    providerConnections: [{ id: 'c1', provider: 'aiapi-network', apiKey: 'sk-aiapi' }]
+  })
+  const provider = result.config.providers.find((item) => item.name === 'aiapi-network')
+  assert.ok(provider, 'the gateway template gave the connection a provider')
+  assert.equal(provider.displayName, 'AI API (aiapi.network)')
+  assert.equal(provider.baseUrl, 'https://api.aiapi.network/v1')
+  assert.deepEqual(provider.protocols, ['openai', 'responses', 'anthropic'])
+  assert.deepEqual(provider.models.map((model) => model.id), ['glm-5.3-flash'])
+  assert.equal(provider.usageFetch, undefined)
 })
 
 test('without a catalog a preset has no protocols to route with', () => {

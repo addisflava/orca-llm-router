@@ -382,7 +382,8 @@ export const CUSTOM_PROVIDER_TEMPLATES = Object.freeze([
   { id: 'unity2', name: 'Unity2.Ai', baseUrl: 'https://unity2.ai/v1', protocols: ['openai'], defaultModels: [] },
   { id: 'code0', name: 'code0.ai', baseUrl: 'https://console.code0.ai', protocols: ['openai', 'responses', 'anthropic'], defaultModels: [] },
   { id: 'claudeapi', name: 'claudeapi', baseUrl: 'https://gw.claudeapi.com', protocols: ['anthropic'], defaultModels: [] },
-  { id: 'y-api', name: 'Y-API', baseUrl: 'https://api.y-api.bestvirtualgoods.com/v1', protocols: ['openai', 'anthropic'], defaultModels: [] }
+  { id: 'y-api', name: 'Y-API', baseUrl: 'https://api.y-api.bestvirtualgoods.com/v1', protocols: ['openai', 'anthropic'], defaultModels: [] },
+  { id: 'aiapi-network', name: 'AI API (aiapi.network)', baseUrl: 'https://api.aiapi.network/v1', protocols: ['openai', 'responses', 'anthropic'], defaultModels: ['glm-5.3-flash'] }
 ])
 
 // Preset ids from before presets were named after models.dev providers.
