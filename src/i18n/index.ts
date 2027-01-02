@@ -5,37 +5,50 @@
 // Translations are evaluated at render time (call sites call `t(locale, ...)`
 // inside render functions), never at module top level, so a panel that is
 // re-mounted after a host language change draws the new language.
+//
+// Catalogs are self-describing: each catalog file exports `locale` (the
+// Locale id), `localeTags` (the BCP-47 tags it claims) and the `Catalog`
+// itself. The registry below wires them; adding a language is one new
+// catalog file plus a registration here — call sites never change.
 
 import { env } from 'orca'
-import { en, type Catalog } from './en'
-import { zhCN } from './zh-CN'
+import { en, locale as enId, localeTags as enTags, type Catalog } from './en'
+import { zhCN, locale as zhId, localeTags as zhTags } from './zh-CN'
 
 export type Locale = 'en' | 'zh-CN'
 export type MessageKey = keyof Catalog
 export type Params = Record<string, string | number>
 
-// Locale → catalog. A new language is one new catalog file plus one entry
-// here (and one entry in the completeness test's locale list); call sites
-// never change.
-const catalogs: Record<Locale, Catalog> = {
-  en,
-  'zh-CN': zhCN
+type CatalogEntry = {
+  locale: Locale
+  tags: readonly string[]
+  catalog: Catalog
 }
 
-// Locales without a translation fall back to English, including explicit
-// Traditional Chinese variants: they must not silently draw the Simplified
-// Chinese catalog (`zh` itself maps to zh-CN as the closest match).
+// Locale → catalog. Register a catalog here; its own `localeTags` decide
+// which BCP-47 tags normalizeLocale maps to it. An unclaimed tag falls
+// back to English.
+const REGISTRY: CatalogEntry[] = [
+  { locale: enId as Locale, tags: enTags, catalog: en },
+  { locale: zhId as Locale, tags: zhTags, catalog: zhCN }
+]
+
+const catalogs = new Map<Locale, Catalog>(REGISTRY.map((entry) => [entry.locale, entry.catalog]))
+
 export function normalizeLocale(input?: string): Locale {
   const tag = (input ?? '').trim().toLowerCase().replace(/_/g, '-')
   if (!tag) return 'en'
-  if (tag === 'en' || tag.startsWith('en-')) return 'en'
-  if (tag === 'zh') return 'zh-CN'
-  // Simplified tags, with or without a region subtag (`zh-Hans-CN`).
-  if (/^zh-(cn|sg|hans)(-|$)/.test(tag)) return 'zh-CN'
-  // Traditional variants have no catalog yet: English, never Simplified.
-  if (/^zh-(tw|hk|mo|hant)(-|$)/.test(tag)) return 'en'
-  if (tag.startsWith('zh-')) return 'en'
-  // Other languages: English until a catalog for them exists.
+  for (const { locale, tags } of REGISTRY) {
+    for (const pattern of tags) {
+      const lower = pattern.toLowerCase()
+      if (lower.endsWith('*')) {
+        if (tag === lower.slice(0, -1).replace(/-$/, '') || tag.startsWith(lower.slice(0, -1))) return locale
+      } else if (tag === lower) {
+        return locale
+      }
+    }
+  }
+  // No catalog claims this tag: English until one does.
   return 'en'
 }
 
@@ -74,7 +87,7 @@ export function translateWorkerMessage(message: string, locale: Locale): string 
 }
 
 export function t(locale: Locale, key: MessageKey, params?: Params): string {
-  const catalog = catalogs[locale] ?? en
+  const catalog = catalogs.get(locale) ?? en
   // A key with both `key` and `key_other` entries is a plural pair: resolve
   // the branch with Intl.PluralRules against `count`. A standalone key (no
   // `_other` sibling) is a plain message even when it takes a `count` param.

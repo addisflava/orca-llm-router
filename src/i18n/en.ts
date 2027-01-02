@@ -1,5 +1,10 @@
-// English catalog: the authoritative message-key set. Every other locale is
-// typed as `typeof en`, so a missing key fails to compile, not at runtime.
+// English catalog: the authoritative message-key set (the `Catalog` type and
+// `MessageKey` are derived from it in index.ts).
+
+// Which locale this catalog serves, and which BCP-47 tags map to it. The
+// English catalog claims the en tags; the registry in index.ts reads them.
+export const locale = 'en'
+export const localeTags = ['en', 'en-*']
 
 export const en = {
   // Status banner

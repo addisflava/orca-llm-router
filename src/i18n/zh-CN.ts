@@ -1,4 +1,13 @@
+// 简体中文 catalog。文件头声明自己服务的 locale 与 BCP-47 tags，
+// 由 index.ts 的注册表读取；未被认领的 tag 回退英文。
+
 import { en, type Catalog } from './en'
+
+// Which locale this catalog serves, and which BCP-47 tags map to it.
+// The registry in index.ts reads these; a tag no catalog claims falls
+// back to English.
+export const locale = 'zh-CN'
+export const localeTags = ['zh', 'zh-CN', 'zh-Hans', 'zh-SG', 'zh-Hans-*']
 
 export const zhCN: Catalog = {
   // Status banner
