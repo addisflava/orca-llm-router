@@ -7,7 +7,7 @@
 // re-mounted after a host language change draws the new language.
 
 import { env } from 'orca'
-import { en, type Catalog, type Message } from './en'
+import { en, type Catalog } from './en'
 import { zhCN } from './zh-CN'
 
 export type Locale = 'en' | 'zh-CN'
@@ -25,16 +25,15 @@ const catalogs: Record<Locale, Catalog> = {
 // Locales without a translation fall back to English, including explicit
 // Traditional Chinese variants: they must not silently draw the Simplified
 // Chinese catalog (`zh` itself maps to zh-CN as the closest match).
-const ZH_SIMPLIFIED = new Set(['zh', 'zh-cn', 'zh-hans', 'zh-sg'])
-const ZH_TRADITIONAL = new Set(['zh-hant', 'zh-tw', 'zh-hk', 'zh-mo'])
-
 export function normalizeLocale(input?: string): Locale {
   const tag = (input ?? '').trim().toLowerCase().replace(/_/g, '-')
   if (!tag) return 'en'
   if (tag === 'en' || tag.startsWith('en-')) return 'en'
-  if (ZH_SIMPLIFIED.has(tag)) return 'zh-CN'
-  if (ZH_TRADITIONAL.has(tag)) return 'en'
   if (tag === 'zh') return 'zh-CN'
+  // Simplified tags, with or without a region subtag (`zh-Hans-CN`).
+  if (/^zh-(cn|sg|hans)(-|$)/.test(tag)) return 'zh-CN'
+  // Traditional variants have no catalog yet: English, never Simplified.
+  if (/^zh-(tw|hk|mo|hant)(-|$)/.test(tag)) return 'en'
   if (tag.startsWith('zh-')) return 'en'
   // Other languages: English until a catalog for them exists.
   return 'en'
@@ -56,9 +55,6 @@ function interpolate(template: string, params?: Params): string {
   })
 }
 
-// Known fixed worker-side messages, matched exactly (never by prefix or
-// substring). Provider/runtime messages that are not in this map are shown
-// verbatim so nothing is hidden. Only worker-generated literals belong here.
 // Exact worker-generated literals (verified against worker/*.mjs). Anything
 // not listed here — provider bodies, wrapped messages, runtime text — passes
 // through unchanged.
@@ -84,30 +80,15 @@ export function translateWorkerMessage(message: string, locale: Locale): string 
   return key ? t(locale, key) : message
 }
 
-// Plurals go through Intl.PluralRules per locale; Chinese catalogs usually
-// only need `other`. A missing branch falls back to `other`, then to English.
-function selectBranch(
-  value: Message,
-  locale: Locale,
-  params?: Params
-): string {
-  if (typeof value === 'string') return value
-  const count = Number(params?.count ?? 0)
-  const category = new Intl.PluralRules(locale).select(count)
-  const branches = value as { one?: string; other: string }
-  return branches[category as keyof typeof branches] ?? branches.other
-}
-
 export function t(locale: Locale, key: MessageKey, params?: Params): string {
   const catalog = catalogs[locale] ?? en
-  const paramsWithCount = params
   // A key with both `key` and `key_other` entries is a plural pair: resolve
   // the branch with Intl.PluralRules against `count`. A standalone key (no
   // `_other` sibling) is a plain message even when it takes a `count` param.
   const hasPlural = `${String(key)}_other` in catalog
   if (hasPlural) {
     const base = String(key)
-    const count = Number(paramsWithCount?.count ?? 0)
+    const count = Number(params?.count ?? 0)
     const category = new Intl.PluralRules(locale).select(count)
     const branchKey = `${base}_${category}` as MessageKey
     const otherKey = `${base}_other` as MessageKey
@@ -119,8 +100,8 @@ export function t(locale: Locale, key: MessageKey, params?: Params): string {
       (en as Record<string, string>)[base] ??
       (en as Record<string, string>)[otherKey] ??
       base
-    return interpolate(message, paramsWithCount)
+    return interpolate(message, params)
   }
   const message = catalog[key] ?? en[key] ?? key
-  return interpolate(selectBranch(message as Message, locale, params), params)
+  return interpolate(String(message), params)
 }

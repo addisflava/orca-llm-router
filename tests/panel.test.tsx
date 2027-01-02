@@ -2942,6 +2942,7 @@ test('normalizeLocale maps supported locales and falls back to English', () => {
   assert.equal(normalizeLocale('zh'), 'zh-CN')
   assert.equal(normalizeLocale('zh-Hans'), 'zh-CN')
   assert.equal(normalizeLocale('zh-SG'), 'zh-CN')
+  assert.equal(normalizeLocale('zh-Hans-CN'), 'zh-CN')
   // Traditional Chinese has no catalog yet and must not draw Simplified.
   assert.equal(normalizeLocale('zh-Hant'), 'en')
   assert.equal(normalizeLocale('zh-TW'), 'en')
@@ -3039,4 +3040,18 @@ test('error notices from event handlers draw in Chinese after the action', async
   } finally {
     await app.unmount()
   }
+})
+
+test('t() resolves plurals per locale and keeps placeholders intact', async () => {
+  const { t } = await import('../src/i18n')
+  assert.equal(t('en', 'provider.keyCount', { count: 1 }), '1 key')
+  assert.equal(t('en', 'provider.keyCount', { count: 3 }), '3 keys')
+  assert.equal(t('zh-CN', 'provider.keyCount', { count: 3 }), '3 个密钥')
+  assert.equal(t('en', 'flash.providerAddedOne', { name: 'x' }), 'Added provider x with 1 key')
+  assert.equal(t('en', 'flash.providerAddedMany', { name: 'x', count: 4 }), 'Added provider x with 4 keys')
+  assert.equal(t('en', 'flash.providerAdded', { name: 'x' }), 'Added provider x')
+  // a standalone key with a count param is not a plural pair
+  assert.equal(t('en', 'log.summary.tokens', { count: '12' }), '12 tokens')
+  // unknown key falls back to the key itself
+  assert.equal(t('zh-CN', 'missing.key' as never), 'missing.key')
 })

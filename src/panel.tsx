@@ -681,7 +681,7 @@ async function mutate(name: 'router.start' | 'router.stop' | 'router.restart') {
     flash(noticeKey(name === 'router.stop' ? 'flash.gatewayStopped' : 'flash.gatewayRunning'))
     await refresh()
   } catch (cause) {
-    set(error, noticeKey('errors.actionFailed', { name: name.replace('router.', ''), reason: (cause as Error).message }))
+    set(error, noticeKey(name === 'router.stop' ? 'errors.stopFailed' : name === 'router.start' ? 'errors.startFailed' : 'errors.restartFailed', { reason: (cause as Error).message }))
   }
 }
 
@@ -926,7 +926,9 @@ async function addPresetProvider() {
     } catch (cause) {
       set(error, noticeKey('errors.keySaveFailedAfterProvider', { reason: (cause as Error).message }))
     }
-    flash(noticeKey('flash.providerAddedKeys', { name: result.provider, count: added ?? 0 }))
+    flash(added
+      ? noticeKey(added === 1 ? 'flash.providerAddedOne' : 'flash.providerAddedMany', { name: result.provider, count: added })
+      : noticeKey('flash.providerAdded', { name: result.provider }))
     set(presetId, '')
     set(presetKeys, [blankKeyDraft()])
     set(addProviderOpen, false)
@@ -1005,7 +1007,9 @@ async function addCustomProvider() {
       set(error, noticeKey('errors.usageSourceNotSaved'))
     }
   }
-  flash(noticeKey('flash.providerAddedKeys', { name, count: added ?? 0 }))
+  flash(added
+    ? noticeKey(added === 1 ? 'flash.providerAddedOne' : 'flash.providerAddedMany', { name, count: added })
+    : noticeKey('flash.providerAdded', { name }))
   set(customName, '')
   set(customEnabled, true)
   set(customEndpoints, [{ baseUrl: '', protocols: ['openai'] }])
@@ -3822,8 +3826,8 @@ function LogDetail({ entry }: { entry: LogEntry }) {
     ...(entry.cost != null ? [{ label: t(locale, 'log.cost'), value: formatUsd(entry.cost) }] : []),
     ...(entry.bytes != null ? [{ label: t(locale, 'log.upstreamBytes'), value: formatNumber(entry.bytes) }] : []),
     ...(entry.cache ? [{ label: t(locale, 'log.cache'), value: entry.cache }] : []),
-    ...(entry.compression ? [{ label: t(locale, 'log.compression'), value: `${entry.compression.mode} · saved ${entry.compression.saved} chars` }] : []),
-    ...(entry.relay ? [{ label: t(locale, 'log.contextRelay'), value: `${entry.relay.relayed} digests · saved ${entry.relay.before - entry.relay.after} chars` }] : []),
+    ...(entry.compression ? [{ label: t(locale, 'log.compression'), value: t(locale, 'log.compressionDetail', { mode: entry.compression.mode, count: entry.compression.saved }) }] : []),
+    ...(entry.relay ? [{ label: t(locale, 'log.contextRelay'), value: t(locale, 'log.relayDetail', { digests: entry.relay.relayed, chars: entry.relay.before - entry.relay.after }) }] : []),
     ...(entry.delaysMs?.length ? [{ label: t(locale, 'log.retryDelays'), value: `${entry.delaysMs.join(', ')} ms` }] : [])
   ]
   return (
@@ -3861,8 +3865,8 @@ function LogRow({ entry, compact = false }: { entry: LogEntry; compact?: boolean
   const failedHops = entry.failures?.filter((failure) => !failure.terminal).length
   const failoverCount = failedHops ?? Math.max(0, entry.attempts.length - 1)
   const meta = [
-    entry.credential ?? 'no key',
-    parts ? `${tokenCount(entry)} tok${parts.output ? ` (${formatNumber(parts.output)} out)` : ''}` : null,
+    entry.credential ?? t(locale, 'log.noKey'),
+    parts ? t(locale, 'log.tokenMeta', { count: tokenCount(entry) }) + (parts.output ? t(locale, 'log.tokenMetaOutput', { output: formatNumber(parts.output) }) : '') : null,
     entry.cost != null ? formatUsd(entry.cost) : null
   ].filter(Boolean).join(' · ')
   return (
@@ -4101,7 +4105,7 @@ function Overview() {
             {t(locale, 'overview.introGateway')}
           </Text>
           <Text size="sm">
-            {t(locale, 'overview.introRouting')}
+            {t(locale, 'overview.introRouting')}<Code>{t(locale, 'nav.providers')}</Code>{t(locale, 'overview.introRoutingAfter')}
           </Text>
           <Row gap="xs" wrap>
             <Button
@@ -5287,8 +5291,8 @@ function VpnServersCard() {
                   </Stack>
                 </Box>
                 <Row gap="xs" align="center">
-                  <IconButton size="xs" icon="edit" label={`Edit VPN ${server.name}`} tooltip={t(locale, 'tip.edit')} onPress={() => startEditVpn(server)} />
-                  <IconButton size="xs" icon="delete" label={`Remove VPN ${server.name}`} tooltip={t(locale, 'tip.remove')} onPress={() => void removeVpnServer(server.id)} />
+                  <IconButton size="xs" icon="edit" label={t(locale, 'vpn.editNamed', { name: server.name })} tooltip={t(locale, 'tip.edit')} onPress={() => startEditVpn(server)} />
+                  <IconButton size="xs" icon="delete" label={t(locale, 'vpn.removeNamed', { name: server.name })} tooltip={t(locale, 'tip.remove')} onPress={() => void removeVpnServer(server.id)} />
                 </Row>
               </Box>
             ))}
@@ -6211,7 +6215,7 @@ function Providers() {
         open={read(providersInfoOpen) ?? ups.length === 0}
         onOpenChange={(open) => set(providersInfoOpen, open)}
       >
-        <Text size="sm">{t(locale, 'help.providersIntro')}</Text>
+        <Text size="sm">{t(locale, 'help.providersIntro')}<Code>{t(locale, 'providers.testAll')}</Code>{t(locale, 'help.providersIntroAfter')}</Text>
       </InfoBanner>
 
       <Row gap="xs" wrap align="center">
@@ -6975,7 +6979,7 @@ function RoutesPane() {
                         <Badge tone="neutral">{t(locale, 'route.requestsBadge', { count: read(routeRequests)[route.name] })}</Badge>
                       ) : null}
                       {read(routeFailovers)[route.name] ? (
-                        <Badge tone="warning">{`${read(routeFailovers)[route.name]} failovers`}</Badge>
+                        <Badge tone="warning">{t(locale, 'route.failoversBadge', { count: read(routeFailovers)[route.name] })}</Badge>
                       ) : null}
                       {route.enabled === false ? <Badge tone="neutral">{t(locale, 'common.disabled')}</Badge> : null}
                     </Row>
