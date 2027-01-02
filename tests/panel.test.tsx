@@ -1,5 +1,8 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from '../src/panel'
+import { normalizeLocale } from '../src/i18n'
+import { en } from '../src/i18n/en'
+import { zhCN } from '../src/i18n/zh-CN'
 import type { RouterConfig } from '../src/protocol'
 
 const config: RouterConfig = {
@@ -2914,4 +2917,143 @@ test('a custom provider template prefills the Custom provider form and saves as 
   } finally {
     await app.unmount()
   }
+})
+
+test('locale catalogs are complete and placeholder-compatible', () => {
+  const enKeys = Object.keys(en).sort()
+  assert.deepEqual(Object.keys(zhCN).sort(), enKeys, 'zh-CN has every en key (and no extras)')
+  for (const key of enKeys) {
+    assert.ok(String(en[key as keyof typeof en]).length > 0, `en ${key} is non-empty`)
+    assert.ok(String(zhCN[key as keyof typeof zhCN]).length > 0, `zh-CN ${key} is non-empty`)
+    const enPlaceholders = new Set(String(en[key as keyof typeof en]).match(/\{\{(\w+)\}\}/g) ?? [])
+    const zhPlaceholders = new Set(String(zhCN[key as keyof typeof zhCN]).match(/\{\{(\w+)\}\}/g) ?? [])
+    assert.deepEqual(
+      [...zhPlaceholders].sort(),
+      [...enPlaceholders].sort(),
+      `zh-CN ${key} keeps the same {{placeholders}}`
+    )
+  }
+})
+
+test('normalizeLocale maps supported locales and falls back to English', () => {
+  assert.equal(normalizeLocale('en'), 'en')
+  assert.equal(normalizeLocale('en-US'), 'en')
+  assert.equal(normalizeLocale('zh-CN'), 'zh-CN')
+  assert.equal(normalizeLocale('zh'), 'zh-CN')
+  assert.equal(normalizeLocale('zh-Hans'), 'zh-CN')
+  assert.equal(normalizeLocale('zh-SG'), 'zh-CN')
+  assert.equal(normalizeLocale('zh-Hans-CN'), 'zh-CN')
+  // Traditional Chinese has no catalog yet and must not draw Simplified.
+  assert.equal(normalizeLocale('zh-Hant'), 'en')
+  assert.equal(normalizeLocale('zh-TW'), 'en')
+  assert.equal(normalizeLocale('zh-HK'), 'en')
+  assert.equal(normalizeLocale('fr'), 'en')
+  assert.equal(normalizeLocale(''), 'en')
+  assert.equal(normalizeLocale(undefined), 'en')
+  assert.equal(normalizeLocale('not-a-locale'), 'en')
+})
+
+test('the panel follows the host locale and draws Chinese labels', async () => {
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] }
+    }
+  })
+  const app = await mount(panel, { host, locale: 'zh-CN', persisted: { plugin: { tab: 'overview' } } })
+  try {
+    await app.settled()
+    assert.ok(app.find({ text: '首页' }), 'the Home tab is drawn in Chinese')
+    assert.ok(app.find({ text: '服务商' }), 'the Providers tab is drawn in Chinese')
+    assert.ok(app.find({ text: '成功率' }), 'the Success stat uses its own key, not the log status')
+    assert.ok(app.find({ text: '请求' }), 'the Requests stat is drawn in Chinese')
+    await app.press({ text: '服务商' })
+    await app.settled()
+    const tree = app.tree()
+    const treeText = typeof tree === 'string' ? tree : JSON.stringify(tree)
+    assert.ok(treeText.includes('编辑服务商'), 'the provider row edit action is drawn in Chinese')
+    await app.press({ text: '用量' })
+    await app.settled()
+    const usageTree = app.tree()
+    const usageText = typeof usageTree === 'string' ? usageTree : JSON.stringify(usageTree)
+    assert.ok(usageText.includes('暂无用量') || usageText.includes('总览'), 'the Usage tab renders localized content')
+    await app.press({ text: '日志' })
+    await app.settled()
+    assert.ok(app.find({ text: '日志' }), 'the Logs tab opens')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('a locale without a catalog falls back to English', async () => {
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] }
+    }
+  })
+  const app = await mount(panel, { host, locale: 'zh-TW', persisted: { plugin: { tab: 'overview' } } })
+  try {
+    await app.settled()
+    assert.ok(app.find({ text: 'Home' }), 'zh-TW draws the default English catalog')
+    assert.ok(app.find({ text: 'Success' }), 'the Success stat stays English for zh-TW')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('translateWorkerMessage matches exactly and passes unknown text through', async () => {
+  const { translateWorkerMessage } = await import('../src/i18n')
+  // known worker literal
+  assert.equal(translateWorkerMessage('empty key value', 'zh-CN'), '密钥值不能为空')
+  assert.equal(translateWorkerMessage('a base URL is required to fetch models', 'zh-CN'), '获取模型需要先填写基础地址')
+  // unknown / provider text passes through verbatim
+  assert.equal(translateWorkerMessage('upstream said no', 'zh-CN'), 'upstream said no')
+  assert.equal(translateWorkerMessage('provider already exists: deepseek', 'zh-CN'), 'provider already exists: deepseek')
+  // English draws the source text back
+  assert.equal(translateWorkerMessage('empty key value', 'en'), 'empty key value')
+  // config-shape validation names JSON fields, so it stays English
+  assert.equal(translateWorkerMessage('providers must be an array', 'zh-CN'), 'providers must be an array')
+})
+
+test('error notices from event handlers draw in Chinese after the action', async () => {
+  const host = mockHost({
+    requests: {
+      'router.status': status as never,
+      'router.config.get': () => ({ config }),
+      'router.usage': usage,
+      'router.presets': { presets: [], templates: [] },
+      'router.restart': () => { throw new Error('boom') }
+    }
+  })
+  const app = await mount(panel, { host, locale: 'zh-CN', persisted: { plugin: { tab: 'overview' } } })
+  try {
+    await app.settled()
+    await app.press({ label: '重启网关' })
+    await app.settled()
+    const tree = app.tree()
+    const text = typeof tree === 'string' ? tree : JSON.stringify(tree)
+    assert.ok(text.includes('失败'), 'an error notice is drawn')
+    assert.ok(text.includes('boom'), 'the unknown upstream reason passes through verbatim')
+  } finally {
+    await app.unmount()
+  }
+})
+
+test('t() resolves plurals per locale and keeps placeholders intact', async () => {
+  const { t } = await import('../src/i18n')
+  assert.equal(t('en', 'provider.keyCount', { count: 1 }), '1 key')
+  assert.equal(t('en', 'provider.keyCount', { count: 3 }), '3 keys')
+  assert.equal(t('zh-CN', 'provider.keyCount', { count: 3 }), '3 个密钥')
+  assert.equal(t('en', 'flash.providerAddedOne', { name: 'x' }), 'Added provider x with 1 key')
+  assert.equal(t('en', 'flash.providerAddedMany', { name: 'x', count: 4 }), 'Added provider x with 4 keys')
+  assert.equal(t('en', 'flash.providerAdded', { name: 'x' }), 'Added provider x')
+  // a standalone key with a count param is not a plural pair
+  assert.equal(t('en', 'log.summary.tokens', { count: '12' }), '12 tokens')
+  // unknown key falls back to the key itself
+  assert.equal(t('zh-CN', 'missing.key' as never), 'missing.key')
 })
