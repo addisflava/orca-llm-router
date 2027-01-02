@@ -4975,7 +4975,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
               return (
                 <Stack key={key.secretKey || key.id} gap="sm">
                   <Row justify="between" align="center" gap="sm">
-                    <Box grow minWidth={120}>
+                    <Box grow minWidth={0}>
                       <Row gap="xs" align="center">
                         <Box minWidth={0} maxWidth={160}>
                           <Text size="xs" weight="medium" truncate>
@@ -4993,28 +4993,30 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                       </Row>
                     </Box>
                     {rateLines.length ? (
-                      <Box shrink={false}>
+                      <Box grow minWidth={0}>
                         <Stack gap="xs" align="end">
                           {rateLines.map((line, index) => (
-                            <Text key={`${index}-${line}`} muted size="xs">
+                            <Text key={`${index}-${line}`} muted size="xs" truncate>
                               {line}
                             </Text>
                           ))}
                         </Stack>
                       </Box>
                     ) : null}
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      icon="edit"
-                      tooltip={t(locale, 'tip.editKeyOptions')}
-                      onPress={() => {
-                        if (editingKey) closeKeyEdit()
-                        else startKeyEdit(provider.name, key)
-                      }}
-                    >
-                      {editingKey ? t(locale, 'common.close') : t(locale, 'common.options')}
-                    </Button>
+                    <Box shrink={false}>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        icon="edit"
+                        tooltip={t(locale, 'tip.editKeyOptions')}
+                        onPress={() => {
+                          if (editingKey) closeKeyEdit()
+                          else startKeyEdit(provider.name, key)
+                        }}
+                      >
+                        {editingKey ? t(locale, 'common.close') : t(locale, 'common.options')}
+                      </Button>
+                    </Box>
                   </Row>
                   <KeyUsageBar usage={keyUsageEntry} quota={keyQuotaEntry} />
                   {!editingKey && keyMeta ? (
