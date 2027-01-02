@@ -380,42 +380,49 @@ function pageOpen(): boolean {
 }
 
 const SOURCE_OPTIONS = [
-  { value: 'request.body', label: 'Request body' },
-  { value: 'request.header', label: 'Request header' },
-  { value: 'request.headers', label: 'Request headers' }
+  { value: 'request.body', labelKey: 'policy.sourceBody' },
+  { value: 'request.header', labelKey: 'policy.sourceHeader' },
+  { value: 'request.headers', labelKey: 'policy.sourceHeaders' }
 ]
 // Operator values are the exact strings evaluateCondition() handles in the
 // worker; keep this list in sync with its switch (worker/sidecar.mjs).
 const OPERATOR_OPTIONS = [
-  { value: 'equals', label: 'equals' },
-  { value: '==', label: 'equals (loose / numeric)' },
-  { value: '!=', label: 'does not equal' },
-  { value: 'starts-with', label: 'starts with' },
-  { value: 'contains', label: 'contains' },
-  { value: 'contains-deep', label: 'contains (deep)' },
-  { value: 'not-contains', label: 'does not contain' },
-  { value: 'matches', label: 'matches glob (*)' },
-  { value: '>', label: 'greater than' },
-  { value: '>=', label: 'greater than or equal' },
-  { value: '<', label: 'less than' },
-  { value: '<=', label: 'less than or equal' }
+  { value: 'equals', labelKey: 'op.equals' },
+  { value: '==', labelKey: 'op.equalsLoose' },
+  { value: '!=', labelKey: 'op.notEquals' },
+  { value: 'starts-with', labelKey: 'op.startsWith' },
+  { value: 'contains', labelKey: 'op.contains' },
+  { value: 'contains-deep', labelKey: 'op.containsDeep' },
+  { value: 'not-contains', labelKey: 'op.notContains' },
+  { value: 'matches', labelKey: 'op.matches' },
+  { value: '>', labelKey: 'op.gt' },
+  { value: '>=', labelKey: 'op.gte' },
+  { value: '<', labelKey: 'op.lt' },
+  { value: '<=', labelKey: 'op.lte' }
 ]
 // Operations accepted by applyRewrites() in the worker.
 const REWRITE_OPERATIONS = [
-  { value: 'set', label: 'Set value' },
-  { value: 'delete', label: 'Delete field' },
-  { value: 'array-append', label: 'Append to array' },
-  { value: 'array-prepend', label: 'Prepend to array' },
-  { value: 'array-remove', label: 'Remove from array' },
-  { value: 'array-replace', label: 'Replace in array' }
+  { value: 'set', labelKey: 'rewrite.set' },
+  { value: 'delete', labelKey: 'rewrite.delete' },
+  { value: 'array-append', labelKey: 'rewrite.append' },
+  { value: 'array-prepend', labelKey: 'rewrite.prepend' },
+  { value: 'array-remove', labelKey: 'rewrite.remove' },
+  { value: 'array-replace', labelKey: 'rewrite.replace' }
 ]
 // Keep an operator saved by an older panel visible in the Select even when it
 // is no longer one of the current options (e.g. a legacy "not-equals" policy).
-function operatorOptions() {
+
+// Option arrays keep stable values and a message key; the label is resolved at
+// render time so a language change re-draws them.
+function localizedOptions<T extends { value: string; labelKey: string }>(list: readonly T[], locale: Locale) {
+  return list.map((option) => ({ value: option.value, label: t(locale, option.labelKey as MessageKey) }))
+}
+
+function operatorOptions(locale: Locale) {
   const current = read(policyOperator)
   return OPERATOR_OPTIONS.some((option) => option.value === current)
-    ? OPERATOR_OPTIONS
-    : [{ value: current, label: current }, ...OPERATOR_OPTIONS]
+    ? localizedOptions(OPERATOR_OPTIONS, locale)
+    : [{ value: current, label: current }, ...localizedOptions(OPERATOR_OPTIONS, locale)]
 }
 
 function findPreset(id: string) {
@@ -423,8 +430,9 @@ function findPreset(id: string) {
 }
 
 function presetDescription(preset: ProviderPreset | undefined) {
-  if (!preset) return 'Pick a provider preset; it fills in the base URL, protocols and default models.'
-  return `${preset.baseUrl} · ${preset.capabilities.map(friendlyProtocol).join(', ') || 'custom protocols'}`
+  const locale = currentLocale()
+  if (!preset) return t(locale, 'preset.pickHint')
+  return `${preset.baseUrl} · ${preset.capabilities.map(friendlyProtocol).join(', ') || t(locale, 'preset.customProtocols')}`
 }
 
 function friendlyProtocol(capability: string) {
@@ -507,11 +515,12 @@ function addedPresetIds() {
 // stores), so it cannot take a name already in use or a preset id, the way
 // OpenCode refuses a custom provider ID that already exists.
 function customProviderNameProblem(name: string) {
+  const locale = currentLocale()
   const key = providerNameKey(name)
   if (!key) return ''
-  if (existingProviderNames().has(key)) return `A provider named ${key} already exists. Pick another name.`
+  if (existingProviderNames().has(key)) return t(locale, 'provider.nameExists', { name: key })
   if (read(presetList).some((preset) => providerNameKey(preset.id) === key)) {
-    return `${key} is a provider preset id. Add it with From preset, or pick another name.`
+    return t(locale, 'provider.presetIdConflict', { name: key })
   }
   return ''
 }
@@ -721,7 +730,7 @@ async function testProviders() {
     const fastest = results
       .filter((result) => result.ok && Number.isFinite(result.latencyMs))
       .sort((a, b) => a.latencyMs - b.latencyMs)[0]
-    const fastestNote = fastest ? ` · fastest ${fastest.provider} ${fastest.latencyMs}ms` : ''
+    const fastestNote = fastest ? t(currentLocale(), 'flash.fastestNote', { provider: fastest.provider, latency: fastest.latencyMs ?? 0 }) : ''
     if (down.length) {
       set(
         error,
@@ -747,8 +756,8 @@ async function testProvider(name: string) {
     } else {
       set(error, noticeKey('errors.providerTestFailed', {
         name,
-        status: result?.status ? ` (HTTP ${result.status})` : '',
-        reason: result?.message ? `: ${result.message}` : ''
+        status: result?.status ? t(currentLocale(), 'errors.httpStatusSuffix', { status: result.status }) : '',
+        reason: result?.message ? t(currentLocale(), 'errors.reasonSuffix', { reason: result.message }) : ''
       }))
     }
   } catch (cause) {
@@ -1020,6 +1029,7 @@ async function removeProvider(name: string) {
 // front so a bad row does not leave a partial batch behind. Returns how many
 // keys were added.
 async function addDraftKeys(providerName: string, drafts: KeyDraft[], taken: Set<string>) {
+  const locale = currentLocale()
   const names = draftKeyNames(drafts, taken)
   const rows = drafts
     .map((draft, index) => ({ draft, name: names[index], position: index }))
@@ -1038,7 +1048,7 @@ async function addDraftKeys(providerName: string, drafts: KeyDraft[], taken: Set
       parsedLimits.push(parsed as Record<string, unknown>)
     } catch (cause) {
       throw new Error(
-        `Key ${rows[index].position + 1} limits must be a JSON object like {"rpm":60,"rpd":1000} (${(cause as Error).message})`
+        t(locale, 'errors.keyLimitsIndexed', { index: rows[index].position + 1, reason: (cause as Error).message })
       )
     }
   }
@@ -1231,8 +1241,9 @@ async function saveKeyValueEdit(providerName: string, secretKey: string) {
 // Key values never live in the config (which stores secret names only), so
 // copying reads the encrypted value from Orca's secret store on demand.
 async function providerKeyValue(secretKey: string) {
+  const locale = currentLocale()
   const value = await secrets.get(secretKey)
-  if (!value) throw new Error(`no stored value for ${secretKey}`)
+  if (!value) throw new Error(t(locale, 'provider.noStoredValue', { key: secretKey }))
   return value
 }
 
@@ -1624,7 +1635,7 @@ function usageMeterSummary(meters: ProviderUsageMeter[]) {
   return meters
     .map((meter) => {
       const value = meter.remaining ?? meter.used ?? meter.limit
-      return `${meter.label ?? meter.id ?? 'meter'}: ${value ?? 'n/a'} ${meter.unit ?? ''}`.trim()
+      return t(currentLocale(), 'usage.meterLine', { label: meter.label ?? meter.id ?? t(currentLocale(), 'usage.meterFallback'), value: value ?? t(currentLocale(), 'usage.na'), unit: meter.unit ?? '' }).trim()
     })
     .join('; ')
 }
@@ -2084,6 +2095,7 @@ function previewChain(
   aliasMap: Record<string, string>,
   disabled: Set<string>
 ): ChainPreview {
+  const locale = currentLocale()
   const byName = new Map(list.map((provider) => [provider.name, provider]))
   const targets: ChainTarget[] = []
   const warnings: ChainWarning[] = []
@@ -2102,10 +2114,11 @@ function previewChain(
     .find((model) => model)
     ?? primaryModel
   if (primary) {
+  const locale = currentLocale()
     seen.add(`${primary.provider}/${primary.model}`)
     targets.push(primary)
     if (disabled.has(primary.provider)) {
-      warnings.push({ entry: primaryModel, message: `${primary.provider} is disabled; requests will not reach it.` })
+      warnings.push({ entry: primaryModel, message: t(locale, 'provider.disabledWarning', { provider: primary.provider }) })
     }
   }
 
@@ -2113,23 +2126,23 @@ function previewChain(
     const model = row.model.trim()
     const entry = row.provider === ANY_PROVIDER ? model : model ? `${row.provider}/${model}` : row.provider
     if (!entry) {
-      warnings.push({ entry: '(empty)', message: 'An empty target is skipped.' })
+      warnings.push({ entry: '(empty)', message: t(locale, 'route.emptyTarget') })
       continue
     }
     if (row.provider !== ANY_PROVIDER) {
       const provider = byName.get(row.provider)
       if (!provider) {
-        warnings.push({ entry, message: `Provider "${row.provider}" is not configured; this target is skipped.` })
+        warnings.push({ entry, message: t(locale, 'provider.notConfigured', { provider: row.provider }) })
         continue
       }
       if (disabled.has(row.provider)) {
-        warnings.push({ entry, message: `${provider.displayName || provider.name} is switched off; this target is skipped.` })
+        warnings.push({ entry, message: t(locale, 'provider.switchedOffWarning', { provider: provider.displayName || provider.name }) })
         continue
       }
       if (model && !(provider.models ?? []).includes(model)) {
         warnings.push({
           entry,
-          message: `"${model}" is not in ${provider.displayName || provider.name}'s model list. It will still be sent.`
+          message: t(locale, 'provider.modelNotInList', { model, provider: provider.displayName || provider.name })
         })
       }
     } else {
@@ -2139,16 +2152,16 @@ function previewChain(
         if (!provider) {
           warnings.push({
             entry,
-            message: `Provider "${model.slice(0, slash)}" is not configured; this target is skipped.`
+            message: t(locale, 'provider.notConfigured', { provider: model.slice(0, slash) })
           })
           continue
         }
         if (disabled.has(provider.name)) {
-          warnings.push({ entry, message: `${provider.displayName || provider.name} is switched off; this target is skipped.` })
+          warnings.push({ entry, message: t(locale, 'provider.switchedOffWarning', { provider: provider.displayName || provider.name }) })
           continue
         }
       } else if (!aliasMap[model] && !list.some((provider) => !disabled.has(provider.name) && (provider.models ?? []).includes(model))) {
-        warnings.push({ entry, message: `No provider lists "${model}"; this target is skipped.` })
+        warnings.push({ entry, message: t(locale, 'route.noProviderLists', { model }) })
       }
     }
 
@@ -2159,11 +2172,11 @@ function previewChain(
           : null
         : resolveChainTarget(entry, bare, list, aliasMap, disabled)
     if (!target) {
-      warnings.push({ entry, message: 'No provider could be resolved for this entry.' })
+      warnings.push({ entry, message: t(locale, 'route.unresolvedEntry') })
       continue
     }
     if (!target.model) {
-      warnings.push({ entry, message: 'This target has no model and no earlier target to reuse; it is skipped.' })
+      warnings.push({ entry, message: t(locale, 'route.noModelTarget') })
       continue
     }
     if (row.provider === ANY_PROVIDER && aliasMap[model]) {
@@ -2231,9 +2244,10 @@ function routeTargetsFromRows(rows: ChainRow[]): ModelTarget[] {
 }
 
 function routeTargetWarnings(rows: ChainRow[]): string[] {
+  const locale = currentLocale()
   return rows
     .filter((row) => row.provider !== ANY_PROVIDER && row.provider && !row.model.trim())
-    .map((row) => `${row.provider}/ has no model; choose one or remove the target.`)
+    .map((row) => t(locale, 'provider.noModelWarning', { provider: row.provider }))
 }
 
 function chainRowTarget(row: ChainRow): ModelTarget {
@@ -2284,6 +2298,7 @@ function routeTargetChoices(rows: ChainRow[], list: ProviderView[], fetched: Mod
 }
 
 function routeTargetSummary(route: ModelRoute): string {
+  const locale = currentLocale()
   const labels = (route.targets ?? [])
     .map((target) => (target.provider ? `${target.provider}/${target.model || '…'}` : target.model))
     .filter(Boolean)
@@ -2291,10 +2306,11 @@ function routeTargetSummary(route: ModelRoute): string {
   const MAX_SHOWN = 2
   if (labels.length <= MAX_SHOWN) return labels.join(' → ')
   const rest = labels.length - MAX_SHOWN
-  return `${labels.slice(0, MAX_SHOWN).join(' → ')} → +${rest} more`
+  return t(locale, 'route.moreCount', { shown: labels.slice(0, MAX_SHOWN).join(' → '), count: rest })
 }
 
 async function saveRoute() {
+  const locale = currentLocale()
   const name = read(routeName).trim()
   if (!name) {
     set(error, noticeKey('errors.routeNeedsName'))
@@ -2302,7 +2318,7 @@ async function saveRoute() {
   }
   const rows = read(routeTargets)
   if (routeTargetWarnings(rows).length) {
-    set(error, noticeRaw(routeTargetWarnings(rows).join(' ') || 'Choose a model for every target'))
+    set(error, noticeRaw(routeTargetWarnings(rows).join(' ') || t(locale, 'route.chooseModelEveryTarget')))
     return
   }
   const targets = routeTargetsFromRows(rows)
@@ -2446,7 +2462,7 @@ async function addPolicy() {
   const existing = editIndex >= 0 ? read(policies)[editIndex] : undefined
   const policy: RequestPolicy = {
     id: existing?.id ?? `policy-${Date.now().toString(36)}`,
-    name: name || existing?.name || `Policy ${read(policies).length + 1}`,
+    name: name || existing?.name || t(currentLocale(), 'policy.defaultNameNumbered', { number: read(policies).length + 1 }),
     enabled: existing?.enabled ?? true,
     condition: matchAll
       ? null
@@ -2792,36 +2808,39 @@ async function importJson() {
 // Formatting
 // ---------------------------------------------------------------------------
 function conditionSummary(policy: RequestPolicy) {
+  const locale = currentLocale()
   const condition = policy.condition
-  if (!condition) return 'Always matches'
+  if (!condition) return t(locale, 'policy.alwaysMatches')
   return `${condition.source.replace('request.', '')} · ${condition.field} ${condition.operator.replace(/-/g, ' ')} ${condition.value}`
 }
 
 function rewriteSummary(policy: RequestPolicy) {
+  const locale = currentLocale()
   const rewrites = policy.rewrites ?? []
-  if (!rewrites.length) return 'Pass through'
+  if (!rewrites.length) return t(locale, 'policy.passThrough')
   return rewrites
     .map((rewrite) => {
       const operation = rewrite.operation ?? 'set'
       const value =
-        rewrite.value === undefined ? '(empty)' : typeof rewrite.value === 'string' ? rewrite.value : JSON.stringify(rewrite.value)
-      if (operation === 'delete') return `${rewrite.key} → delete`
-      if (operation === 'set') return `${rewrite.key} = ${value}`
+        rewrite.value === undefined ? t(locale, 'policy.rewriteEmpty') : typeof rewrite.value === 'string' ? rewrite.value : JSON.stringify(rewrite.value)
+      if (operation === 'delete') return t(locale, 'policy.rewriteDelete', { key: rewrite.key })
+      if (operation === 'set') return t(locale, 'policy.rewriteSet', { key: rewrite.key, value })
       if (operation === 'array-replace') {
         const match =
-          rewrite.match === undefined ? '(any)' : typeof rewrite.match === 'string' ? rewrite.match : JSON.stringify(rewrite.match)
-        return `${rewrite.key}: replace ${match} → ${value}`
+          rewrite.match === undefined ? t(locale, 'policy.rewriteAny') : typeof rewrite.match === 'string' ? rewrite.match : JSON.stringify(rewrite.match)
+        return t(locale, 'policy.rewriteReplace', { key: rewrite.key, match, value })
       }
-      return `${rewrite.key}: ${operation} ${value}`
+      return t(locale, 'policy.rewriteGeneric', { key: rewrite.key, operation, value })
     })
     .join(', ')
 }
 
 function fallbackSummary(policy: RequestPolicy) {
+  const locale = currentLocale()
   const fallback = policy.fallback
-  if (!fallback || fallback.mode === 'off') return 'No fallback'
-  if (fallback.mode === 'retry') return 'Retries the same target'
-  return (fallback.models ?? []).join(' → ') || 'no fallback set'
+  if (!fallback || fallback.mode === 'off') return t(locale, 'policy.noFallback')
+  if (fallback.mode === 'retry') return t(locale, 'policy.retriesSameTarget')
+  return (fallback.models ?? []).join(' → ') || t(locale, 'policy.noFallbackSet')
 }
 
 function formatNumber(value: number) {
@@ -2886,10 +2905,11 @@ function providerMeterProgress(meter: ProviderUsageMeter) {
 // then every provider window that has a usable used/limit pair. Returning them
 // as a list keeps the header stacked when a provider reports several windows.
 function keyRateLines(usage?: ProviderKeyUsage, quota?: KeyProviderUsage) {
+  const locale = currentLocale()
   const lines: string[] = []
   if (usage) {
-    const images = usage.images.day ? ` · ${formatNumber(usage.images.day)} img` : ''
-    lines.push(`24h: ${formatNumber(usage.requests.day)} req · ${formatNumber(usage.tokens.day)} tok${images}`)
+    const images = usage.images.day ? t(locale, 'usage.keyRateImages', { count: formatNumber(usage.images.day) }) : ''
+    lines.push(t(locale, 'usage.keyRate24h', { requests: formatNumber(usage.requests.day), tokens: formatNumber(usage.tokens.day), images }))
   }
   const meters = (quota?.meters ?? [])
     .map((meter) => ({ meter, progress: providerMeterProgress(meter) }))
@@ -2897,7 +2917,7 @@ function keyRateLines(usage?: ProviderKeyUsage, quota?: KeyProviderUsage) {
     .sort((a, b) => (b.progress!.used / b.progress!.limit) - (a.progress!.used / a.progress!.limit))
   for (const { meter, progress } of meters) {
     if (!progress) continue
-    const label = meter.label ?? meter.id ?? 'Quota'
+    const label = meter.label ?? meter.id ?? t(locale, 'usage.defaultQuota')
     lines.push(`${label}: ${progress.percent}%`)
   }
   return lines
@@ -3022,14 +3042,14 @@ function KeyDraftRows({
               </Text>
               <Row gap="xs" align="center">
                 <Button size="xs" variant="ghost" onPress={() => onChange(index, { open: !draft.open })}>
-                  {draft.open ? 'Hide options' : 'Options'}
+                  {t(locale, draft.open ? 'common.hideOptions' : 'common.options')}
                 </Button>
                 {drafts.length > 1 ? (
                   <IconButton
                     size="xs"
                     icon="delete"
-                    label={`Remove key ${index + 1}`}
-                    tooltip="Remove this key"
+                    label={t(locale, 'provider.removeKeyNamed', { index: index + 1 })}
+                    tooltip={t(locale, 'tip.removeKey')}
                     onPress={() => onRemove(index)}
                   />
                 ) : null}
@@ -3071,8 +3091,9 @@ function KeyDraftRows({
 }
 
 function modelChoiceLabel(choice: ModelChoice) {
+  const locale = currentLocale()
   const base = choice.name && choice.name !== choice.id ? choice.name : choice.id
-  return choice.missing ? `${base} (not returned)` : base
+  return choice.missing ? t(locale, 'route.notReturned', { base }) : base
 }
 
 // The fetched-model checklist as a full page. Saved models start checked, new
@@ -3090,23 +3111,23 @@ function ModelPickerPage({ token }: { token: string }) {
         : ''
   const catalogToken = token.startsWith('catalog:')
   const title = token === 'custom'
-    ? 'Fetched models · custom provider'
+    ? t(locale, 'models.fetchedCustomTitle')
     : catalogToken
-      ? `Catalog models · ${providerName || 'preset'}`
-      : (providerName || 'provider')
+      ? t(locale, 'models.catalogTitle', { name: providerName || t(locale, 'models.preset') })
+      : (providerName || t(locale, 'models.providerFallback'))
   const saving = token.startsWith('provider:') ? read(modelPickerSaving) : false
-  const saveLabel = token.startsWith('provider:') || catalogToken ? 'Add' : 'Use'
+  const saveLabel = token.startsWith('provider:') || catalogToken ? t(locale, 'models.add') : t(locale, 'models.use')
   const onSave =
     token === 'custom'
-      ? () => applyPickedModelsTo(customModels, 'Updated the model list')
+      ? () => applyPickedModelsTo(customModels, t(locale, 'models.listUpdated'))
       : token.startsWith('edit:') || catalogToken
-        ? () => applyPickedModelsTo(providerEditModels, 'Updated the model list')
+        ? () => applyPickedModelsTo(providerEditModels, t(locale, 'models.listUpdated'))
         : () => void savePickedModels(providerName)
   const contextNote = catalogToken
-    ? 'Catalog models from models.dev. Applying updates the model list in this form; save the provider to keep it.'
+    ? t(locale, 'models.catalogHint')
     : token.startsWith('provider:')
       ? 'Fetched from the provider endpoint. Applying saves this provider\'s model list immediately.'
-      : 'Fetched from the provider endpoint. Applying updates the model list in this form; save the provider to keep it.'
+      : t(locale, 'models.endpointHint')
   const choices = read(modelPickerChoices)
   const filter = read(modelPickerFilter)
   const needle = filter.trim().toLowerCase()
@@ -3124,17 +3145,17 @@ function ModelPickerPage({ token }: { token: string }) {
   const bulkIds = needle ? shownIds : allIds
   const bulkLabel = needle
     ? allShownChecked
-      ? 'Deselect shown'
-      : 'Select shown'
+      ? t(locale, 'models.deselectShown')
+      : t(locale, 'models.selectShown')
     : allShownChecked
-      ? 'Deselect all'
-      : 'Select all'
+      ? t(locale, 'models.deselectAll')
+      : t(locale, 'models.selectAll')
   const actionLabel =
     added && !removed
-      ? `${saveLabel} ${added} model${added === 1 ? '' : 's'}`
+      ? t(locale, added === 1 ? 'models.addCount' : 'models.addCount_other', { action: saveLabel, count: added })
       : removed && !added
-        ? `Remove ${removed} model${removed === 1 ? '' : 's'}`
-        : 'Apply changes'
+        ? t(locale, removed === 1 ? 'models.removeShown' : 'models.removeShown_other', { count: removed })
+        : t(locale, 'common.applyChanges')
   return (
     <FullPage
       title={title}
@@ -3142,8 +3163,8 @@ function ModelPickerPage({ token }: { token: string }) {
       actions={
         <PagePrimary
           icon="check"
-          label={saving ? 'Saving…' : actionLabel}
-          short={saving ? 'Saving…' : 'Apply'}
+          label={saving ? t(locale, 'common.saving') : actionLabel}
+          short={saving ? t(locale, 'common.saving') : t(locale, 'common.apply')}
           disabled={saving || (!added && !removed)}
           onPress={onSave}
         />
@@ -3153,7 +3174,7 @@ function ModelPickerPage({ token }: { token: string }) {
         label={t(locale, 'routes.filterModels')}
         labelHidden
         type="search"
-        placeholder="Filter models by name"
+        placeholder={t(locale, 'ph.filterModelsName')}
         value={filter}
         onChange={(value) => set(modelPickerFilter, value)}
       />
@@ -3174,13 +3195,13 @@ function ModelPickerPage({ token }: { token: string }) {
         {choices.length ? (
           <>
             {selected} of {choices.length} selected
-            {added ? ` · ${added} new` : ''}
-            {removed ? ` · ${removed} will be removed` : ''}
+            {added ? t(locale, 'models.newCountSuffix', { count: added }) : ''}
+            {removed ? t(locale, 'models.removedSuffix', { count: removed }) : ''}
             {choices.some((choice) => choice.missing) ? ' · some saved models were not returned by the endpoint' : ''}
-            {needle ? ` · showing ${shown.length}` : ''}
+            {needle ? t(locale, 'models.showingSuffix', { count: shown.length }) : ''}
           </>
         ) : (
-          'The endpoint did not return any models.'
+          t(locale, 'models.endpointEmpty')
         )}
       </Text>
       {shown.length ? (
@@ -3193,16 +3214,14 @@ function ModelPickerPage({ token }: { token: string }) {
                 onChange={(checked) => toggleModelChoice(choice.id, checked)}
               />
               {choice.missing ? (
-                <Text muted size="xs">
-                  Saved locally but missing from the latest model list.
-                </Text>
+                <Text muted size="xs">{t(locale, 'help.missingModel')}</Text>
               ) : null}
             </Stack>
           ))}
         </Stack>
       ) : (
         <Text muted size="xs">
-          {needle ? 'No models match the filter.' : 'The endpoint did not return any models.'}
+          {needle ? t(locale, 'models.noMatch') : t(locale, 'models.endpointEmpty')}
         </Text>
       )}
     </FullPage>
@@ -3213,7 +3232,7 @@ function ModelPickerPage({ token }: { token: string }) {
 // no dialog primitive, so destructive deletes expand a Callout here instead.
 function ConfirmDelete({
   message,
-  confirmLabel = 'Delete',
+  confirmLabel,
   onConfirm,
   onCancel
 }: {
@@ -3222,16 +3241,17 @@ function ConfirmDelete({
   onConfirm: () => void
   onCancel: () => void
 }) {
+  const locale = currentLocale()
   return (
     <Callout tone="danger">
       <Stack gap="sm">
         <Text size="sm">{message}</Text>
         <Row gap="xs" wrap>
           <Button size="xs" variant="solid" tone="danger" icon="delete" onPress={onConfirm}>
-            {confirmLabel}
+            {confirmLabel ?? t(locale, 'common.delete')}
           </Button>
           <Button size="xs" variant="ghost" onPress={onCancel}>
-            Cancel
+            {t(locale, 'common.cancel')}
           </Button>
         </Row>
       </Stack>
@@ -3262,8 +3282,8 @@ function FullPage({
           <Box direction="row" justify="between" align="center" gap="sm" wrap>
             <Box direction="row" align="center" gap="xs" grow minWidth={0}>
               <Box shrink={false}>
-                <Button size="xs" variant="ghost" tooltip="Back" onPress={onBack}>
-                  ← Back
+                <Button size="xs" variant="ghost" tooltip={t(locale, 'tip.back')} onPress={onBack}>
+                  {t(locale, 'banner.back')}
                 </Button>
               </Box>
               <Box grow minWidth={0}>
@@ -3339,6 +3359,7 @@ function InfoBanner({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
+  const locale = currentLocale()
   return (
     <Row gap="xs" align="start">
       <Box grow>
@@ -3350,8 +3371,8 @@ function InfoBanner({
         size="xs"
         variant="ghost"
         icon={open ? 'collapse' : 'expand'}
-        label={open ? 'Collapse details' : 'Expand details'}
-        tooltip={open ? 'Collapse' : 'Expand'}
+        label={open ? t(locale, 'common.collapseDetails') : t(locale, 'common.expandDetails')}
+        tooltip={open ? t(locale, 'common.collapse') : t(locale, 'common.expand')}
         onPress={() => onOpenChange(!open)}
       />
     </Row>
@@ -3754,12 +3775,12 @@ async function copyUsageSummary() {
   if (!metric) return
   const win = currentUsageWindow()
   const summary = [
-    `Orca LLM Router Usage (${win}):`,
-    `• Spend: ${formatUsd(metric.cost)}${metric.unpricedRequests ? ` (${metric.unpricedRequests} unpriced reqs)` : ''}`,
-    `• Tokens: ${formatNumber(metric.totalTokens)} (${formatNumber(metric.inputTokens)} in · ${formatNumber(metric.outputTokens)} out · ${formatNumber(metric.cachedTokens ?? 0)} cached)`,
+    t(locale, 'usage.exportTitle', { window: win }),
+    t(locale, 'usage.copy.spend', { cost: formatUsd(metric.cost), unpriced: metric.unpricedRequests ? t(locale, 'usage.copy.unpricedReqs', { count: metric.unpricedRequests }) : '' }),
+    t(locale, 'usage.copy.tokens', { total: formatNumber(metric.totalTokens), input: formatNumber(metric.inputTokens), output: formatNumber(metric.outputTokens), cached: formatNumber(metric.cachedTokens ?? 0) }),
     t(locale, 'usage.clipboard.success', { requests: formatNumber(metric.requests), success: (metric.successRate * 100).toFixed(1), latency: formatLatency(metric.avgLatencyMs) }),
-    (metric.cacheSavedCost ?? 0) > 0 ? `• Cache Savings: ${formatUsd(metric.cacheSavedCost ?? 0)} (${formatNumber(metric.cacheHits ?? 0)} hits, ${formatNumber(metric.cacheSavedTokens ?? 0)} tokens)` : '',
-    (metric.compressionSavedChars ?? 0) > 0 ? `• Compression Savings: ${formatNumber(metric.compressionSavedChars ?? 0)} chars` : ''
+    (metric.cacheSavedCost ?? 0) > 0 ? t(locale, 'usage.copy.cacheSavings', { cost: formatUsd(metric.cacheSavedCost ?? 0), hits: formatNumber(metric.cacheHits ?? 0), tokens: formatNumber(metric.cacheSavedTokens ?? 0) }) : '',
+    (metric.compressionSavedChars ?? 0) > 0 ? t(locale, 'usage.copy.compressionSavings', { chars: formatNumber(metric.compressionSavedChars ?? 0) }) : ''
   ].filter(Boolean).join('\n')
   try {
     await copyText(summary)
@@ -3784,33 +3805,33 @@ function LogDetail({ entry }: { entry: LogEntry }) {
   const locale = currentLocale()
   const parts = tokenParts(entry)
   const summary = [
-    { label: 'Time', value: formatLogTimestamp(entry.at) },
-    { label: 'Requested', value: entry.requestModel ?? entry.model ?? '—' },
-    { label: 'Route', value: entry.route ?? '—' },
+    { label: t(locale, 'log.time'), value: formatLogTimestamp(entry.at) },
+    { label: t(locale, 'log.requested'), value: entry.requestModel ?? entry.model ?? '—' },
+    { label: t(locale, 'log.route'), value: entry.route ?? '—' },
     ...(entry.vpn ? [{ label: 'VPN', value: entry.vpn }] : []),
-    { label: 'Selected target', value: logTarget(entry) },
-    { label: 'Credential', value: entry.credential ?? '—' },
-    { label: 'Protocol', value: `${entry.protocol}${entry.stream ? t(locale, 'log.streamSuffix') : ''}` },
-    ...(entry.policyId ? [{ label: 'Policy', value: entry.policyId }] : []),
-    { label: 'Status', value: `${entry.status} · ${logStatusLabel(entry, locale)}` },
-    ...(entry.failedOver ? [{ label: 'Recovered', value: t(locale, 'log.recovered'), tone: 'warning' as Tone }] : []),
-    { label: 'Latency', value: formatLatency(entry.latencyMs) },
-    { label: 'Tokens', value: parts
-      ? `${formatNumber(parts.input)} in · ${formatNumber(parts.output)} out${parts.cache ? ` · ${formatNumber(parts.cache)} cached` : ''}`
+    { label: t(locale, 'log.selectedTarget'), value: logTarget(entry) },
+    { label: t(locale, 'log.credential'), value: entry.credential ?? '—' },
+    { label: t(locale, 'common.protocol'), value: `${entry.protocol}${entry.stream ? t(locale, 'log.streamSuffix') : ''}` },
+    ...(entry.policyId ? [{ label: t(locale, 'log.policy'), value: entry.policyId }] : []),
+    { label: t(locale, 'log.status'), value: `${entry.status} · ${logStatusLabel(entry, locale)}` },
+    ...(entry.failedOver ? [{ label: t(locale, 'log.recoveredLabel'), value: t(locale, 'log.recovered'), tone: 'warning' as Tone }] : []),
+    { label: t(locale, 'log.latency'), value: formatLatency(entry.latencyMs) },
+    { label: t(locale, 'log.tokens'), value: parts
+      ? t(locale, 'usage.tokensBreakdown', { input: formatNumber(parts.input), output: formatNumber(parts.output), cached: parts.cache ? t(locale, 'usage.tokensCached', { cached: formatNumber(parts.cache) }) : '' })
       : '—' },
-    ...(entry.cost != null ? [{ label: 'Cost', value: formatUsd(entry.cost) }] : []),
-    ...(entry.bytes != null ? [{ label: 'Upstream bytes', value: formatNumber(entry.bytes) }] : []),
-    ...(entry.cache ? [{ label: 'Cache', value: entry.cache }] : []),
-    ...(entry.compression ? [{ label: 'Compression', value: `${entry.compression.mode} · saved ${entry.compression.saved} chars` }] : []),
-    ...(entry.relay ? [{ label: 'Context relay', value: `${entry.relay.relayed} digests · saved ${entry.relay.before - entry.relay.after} chars` }] : []),
-    ...(entry.delaysMs?.length ? [{ label: 'Retry delays', value: `${entry.delaysMs.join(', ')} ms` }] : [])
+    ...(entry.cost != null ? [{ label: t(locale, 'log.cost'), value: formatUsd(entry.cost) }] : []),
+    ...(entry.bytes != null ? [{ label: t(locale, 'log.upstreamBytes'), value: formatNumber(entry.bytes) }] : []),
+    ...(entry.cache ? [{ label: t(locale, 'log.cache'), value: entry.cache }] : []),
+    ...(entry.compression ? [{ label: t(locale, 'log.compression'), value: `${entry.compression.mode} · saved ${entry.compression.saved} chars` }] : []),
+    ...(entry.relay ? [{ label: t(locale, 'log.contextRelay'), value: `${entry.relay.relayed} digests · saved ${entry.relay.before - entry.relay.after} chars` }] : []),
+    ...(entry.delaysMs?.length ? [{ label: t(locale, 'log.retryDelays'), value: `${entry.delaysMs.join(', ')} ms` }] : [])
   ]
   return (
     <Stack gap="xs">
       <KeyValue items={summary} />
       {entry.attempts.length ? (
         <Stack gap="xs">
-          <Text muted size="xs" weight="semibold">Failover trail</Text>
+          <Text muted size="xs" weight="semibold">{t(locale, 'log.failoverTrail')}</Text>
           {entry.attempts.map((hop, index) => {
             const split = hop.indexOf('#')
             const target = split >= 0 ? hop.slice(0, split) : hop
@@ -3830,6 +3851,7 @@ function LogDetail({ entry }: { entry: LogEntry }) {
 }
 
 function LogRow({ entry, compact = false }: { entry: LogEntry; compact?: boolean }) {
+  const locale = currentLocale()
   const rowKey = `${entry.at}-${entry.credential ?? ''}-${entry.resolvedModel ?? entry.model ?? ''}`
   const expanded = !compact && read(logExpanded) === rowKey
   const target = logTarget(entry)
@@ -3849,7 +3871,7 @@ function LogRow({ entry, compact = false }: { entry: LogEntry; compact?: boolean
         <Box width={52} shrink={false}>
           <Stack gap="xs" align="center">
             <Text muted size="xs" truncate><RelativeTime at={entry.at} format="duration" /></Text>
-            <Text muted size="xs">ago</Text>
+            <Text muted size="xs">{t(locale, 'common.ago')}</Text>
           </Stack>
         </Box>
         <Box width={84} shrink={false}>
@@ -3858,7 +3880,7 @@ function LogRow({ entry, compact = false }: { entry: LogEntry; compact?: boolean
             {entry.failedOver ? (
               <Row gap="xs" align="center">
                 <Text size="xs" weight="semibold" tone="warning">{failoverCount}</Text>
-                <Text size="xs" muted>failovers</Text>
+                <Text size="xs" muted>{t(locale, 'log.failoversWord')}</Text>
               </Row>
             ) : null}
           </Stack>
@@ -3876,8 +3898,8 @@ function LogRow({ entry, compact = false }: { entry: LogEntry; compact?: boolean
             size="xs"
             variant="ghost"
             icon={expanded ? 'collapse' : 'expand'}
-            label={expanded ? 'Collapse request details' : 'Expand request details'}
-            tooltip={expanded ? 'Collapse' : 'Details'}
+            label={expanded ? t(locale, 'logs.collapseRequest') : t(locale, 'logs.expandRequest')}
+            tooltip={expanded ? t(locale, 'common.collapse') : t(locale, 'common.details')}
             onPress={() => set(logExpanded, expanded ? '' : rowKey)}
           />
         )}
@@ -3887,8 +3909,8 @@ function LogRow({ entry, compact = false }: { entry: LogEntry; compact?: boolean
           {entry.cache ? (
             <Badge tone={entry.cache === 'hit' || entry.cache === 'semantic-hit' ? 'success' : 'neutral'}>{entry.cache}</Badge>
           ) : null}
-          {entry.compression ? <Badge tone="neutral">{`compressed ${entry.compression.saved} chars`}</Badge> : null}
-          {entry.relay ? <Badge tone="neutral">{`relay ${entry.relay.relayed} digests`}</Badge> : null}
+          {entry.compression ? <Badge tone="neutral">{t(locale, 'log.compressedBadge', { count: entry.compression.saved })}</Badge> : null}
+          {entry.relay ? <Badge tone="neutral">{t(locale, 'log.relayBadge', { count: entry.relay.relayed })}</Badge> : null}
         </Row>
       ) : null}
       {expanded ? (
@@ -3952,8 +3974,8 @@ function StatusBanner() {
         <Row gap="xs" align="center">
           <IconButton
             icon={isRunning ? 'stop' : 'play'}
-            label={isRunning ? 'Stop gateway' : 'Start gateway'}
-            tooltip={isRunning ? 'Stop gateway' : 'Start gateway'}
+            label={isRunning ? t(locale, 'banner.stopGateway') : t(locale, 'banner.startGateway')}
+            tooltip={isRunning ? t(locale, 'banner.stopGateway') : t(locale, 'banner.startGateway')}
             variant={isRunning ? 'outline' : 'solid'}
             tone={isRunning ? undefined : 'accent'}
             onPress={() => void mutate(isRunning ? 'router.stop' : 'router.start')}
@@ -3961,7 +3983,7 @@ function StatusBanner() {
           <IconButton
             icon="zap"
             label={t(locale, 'banner.restartGateway')}
-            tooltip="Restart gateway"
+            tooltip={t(locale, 'tip.restartGateway')}
             onPress={() => void mutate('router.restart')}
           />
           <IconButton
@@ -3971,13 +3993,13 @@ function StatusBanner() {
             disabled={!providerCount}
             onPress={() => void testProviders()}
           />
-          <IconButton icon="refresh" label={t(locale, 'banner.refreshStatus')} tooltip="Refresh status" onPress={() => void refresh()} />
+          <IconButton icon="refresh" label={t(locale, 'banner.refreshStatus')} tooltip={t(locale, 'tip.refreshStatus')} onPress={() => void refresh()} />
         </Row>
       </Row>
       <Row gap="xs" align="center" wrap>
-        <Badge tone={isRunning ? 'success' : 'warning'}>{isRunning ? 'Running' : 'Stopped'}</Badge>
+        <Badge tone={isRunning ? 'success' : 'warning'}>{isRunning ? t(locale, 'banner.running') : t(locale, 'banner.stopped')}</Badge>
         <Text muted size="xs" truncate>
-          {isRunning ? `${read(host)}:${read(port)}` : 'Gateway is not listening'}
+          {isRunning ? `${read(host)}:${read(port)}` : t(locale, 'banner.notListening')}
         </Text>
       </Row>
 
@@ -4018,9 +4040,9 @@ function Overview() {
   const mixCached = metric?.cachedTokens ?? 0
   const mixTotal = mixInput + mixOutput + mixCached || 1
   const mixSegments: { key: string; label: string; value: number; tone: Tone }[] = [
-    { key: 'input', label: 'Input', value: mixInput, tone: 'warning' },
-    { key: 'output', label: 'Output', value: mixOutput, tone: 'success' },
-    { key: 'cached', label: 'Cached', value: mixCached, tone: 'danger' }
+    { key: 'input', label: t(locale, 'usage.mixInput'), value: mixInput, tone: 'warning' },
+    { key: 'output', label: t(locale, 'usage.mixOutput'), value: mixOutput, tone: 'success' },
+    { key: 'cached', label: t(locale, 'usage.mixCached'), value: mixCached, tone: 'danger' }
   ]
   const hasMix = mixInput + mixOutput + mixCached > 0
   const mixPercentages = mixSegments.map((segment) => hasMix ? Math.round((segment.value / mixTotal) * 100) : 0)
@@ -4134,7 +4156,7 @@ function Overview() {
       {metric ? (
         <Card>
           <Stack gap="sm">
-            <Text size="sm" weight="semibold">Token usage</Text>
+            <Text size="sm" weight="semibold">{t(locale, 'overview.tokenUsage')}</Text>
             <Grid columns={3} gap="xs">
               <StatChip label={t(locale, 'overview.totalTokens')} value={formatNumber(metric.totalTokens)} />
               <StatChip label={t(locale, 'overview.estimatedCost')} value={formatUsd(metric.cost)} tone="success" />
@@ -4183,9 +4205,9 @@ function Overview() {
       <Card>
         <Stack gap="sm">
           <Row align="center" gap="xs">
-            <Heading level={2}>Gateway</Heading>
+            <Heading level={2}>{t(locale, 'overview.gateway')}</Heading>
             <Text muted size="xs">
-              Port
+              {t(locale, 'common.port')}
             </Text>
             {!read(editingPort) ? (
               <>
@@ -4196,7 +4218,7 @@ function Overview() {
                   size="xs"
                   icon="edit"
                   label={t(locale, 'overview.editGatewayPort')}
-                  tooltip="Change port"
+                  tooltip={t(locale, 'tip.changePort')}
                   onPress={() => {
                     set(portDraft, String(read(port)))
                     set(editingPort, true)
@@ -4228,7 +4250,7 @@ function Overview() {
                   disabled={read(savingPort) || !read(portDraft).trim()}
                   onPress={() => void saveGatewayPort()}
                 >
-                  {read(savingPort) ? 'Saving…' : 'Save'}
+                  {read(savingPort) ? t(locale, 'common.saving') : t(locale, 'common.save')}
                 </Button>
                 <Button
                   size="xs"
@@ -4238,7 +4260,7 @@ function Overview() {
                     set(editingPort, false)
                   }}
                 >
-                  Cancel
+                  {t(locale, 'common.cancel')}
                 </Button>
               </Row>
               <Text muted size="xs">
@@ -4251,7 +4273,7 @@ function Overview() {
         </Stack>
       </Card>
 
-      <Card title={t(locale, 'overview.recentActivity')} description="The latest routed requests">
+      <Card title={t(locale, 'overview.recentActivity')} description={t(locale, 'desc.latestRequests')}>
         {recent.length ? (
           <Stack gap="xs">
             {recent.map((entry, index) => (
@@ -4264,7 +4286,7 @@ function Overview() {
           </Text>
         )}
         <Button variant="ghost" onPress={() => set(tab, 'logs')}>
-          Open request log
+          {t(locale, 'logs.open')}
         </Button>
       </Card>
 
@@ -4312,25 +4334,27 @@ function keyProviderItems(quota?: KeyProviderUsage) {
 
 // A held credential comes back on its own; the badge says when, so nobody has
 // to guess whether it needs a manual clear.
-function formatBlockUntil(until: number | null | undefined) {
-  if (until == null) return 'until the key is edited'
+function formatBlockUntil(until: number | null | undefined, locale: Locale) {
+  if (until == null) return t(locale, 'key.untilEdited')
   const remaining = until - Date.now()
-  if (remaining <= 0) return 'retrying now'
-  if (remaining < 60_000) return `retry in ${Math.ceil(remaining / 1000)}s`
-  if (remaining < 3_600_000) return `retry in ${Math.ceil(remaining / 60_000)}m`
-  if (remaining < 86_400_000) return `retry in ${Math.round(remaining / 3_600_000)}h`
-  return `retry in ${Math.round(remaining / 86_400_000)}d`
+  if (remaining <= 0) return t(locale, 'key.retryingNow')
+  if (remaining < 60_000) return t(locale, 'key.retrySeconds', { count: Math.ceil(remaining / 1000) })
+  if (remaining < 3_600_000) return t(locale, 'key.retryMinutes', { count: Math.ceil(remaining / 60_000) })
+  if (remaining < 86_400_000) return t(locale, 'key.retryHours', { count: Math.round(remaining / 3_600_000) })
+  return t(locale, 'key.retryDays', { count: Math.round(remaining / 86_400_000) })
 }
 
 function KeyBadges({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyProviderUsage }) {
+  const locale = currentLocale()
   const block = usage?.block
   const limited = usage?.state === 'limited'
   const quotaUnavailable = Boolean(quota) && !keyProviderItems(quota).length
   if (!block && !limited && !quotaUnavailable) return null
-  const reason =
-    block?.reason === 'quota' ? 'quota exhausted' : block?.reason === 'window' ? 'rate limited' : 'key rejected'
+  const reason = block
+    ? t(locale, block.reason === 'quota' ? 'key.reasonQuota' : block.reason === 'window' ? 'key.reasonWindow' : 'key.reasonRejected')
+    : ''
   const markLabel = block ? reason : ''
-  const markDetail = block ? `${markLabel} · ${formatBlockUntil(block.until)}` : ''
+  const markDetail = block ? `${markLabel} · ${formatBlockUntil(block.until, locale)}` : ''
   return (
     <Row gap="xs" align="center" wrap>
       {block ? (
@@ -4344,14 +4368,14 @@ function KeyBadges({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyProv
         />
       ) : null}
       {limited ? (
-        <IconButton size="xs" icon="warning" label="at limit" tooltip="at limit" variant="ghost" tone="danger" />
+        <IconButton size="xs" icon="warning" label={t(locale, 'tip.atLimit')} tooltip={t(locale, 'tip.atLimit')} variant="ghost" tone="danger" />
       ) : null}
       {quotaUnavailable ? (
         <IconButton
           size="xs"
           icon="info"
-          label="quota unavailable"
-          tooltip="quota unavailable"
+          label={t(locale, 'tip.quotaUnavailable')}
+          tooltip={t(locale, 'tip.quotaUnavailable')}
           variant="ghost"
         />
       ) : null}
@@ -4360,6 +4384,7 @@ function KeyBadges({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyProv
 }
 
 function KeyUsageBar({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyProviderUsage }) {
+  const locale = currentLocale()
   if (!usage && !quota) return null
   const localMeters = usage ? [...usage.meters].sort((a, b) => b.utilization - a.utilization) : []
   const providerItems = keyProviderItems(quota)
@@ -4372,12 +4397,12 @@ function KeyUsageBar({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyPr
       {providerItems.length ? (
         <Stack gap="xs">
           <Text muted size="xs" weight="medium">
-            Provider quota
+            {t(locale, 'usage.providerQuota')}
           </Text>
           {providerBars.map(({ meter, progress }, index) => (
             <QuotaBar
               key={`bar-${meter.id ?? meter.label ?? index}`}
-              caption={`${meter.label ?? meter.id ?? 'Quota'} · ${formatUsageValue(progress.used, meter.unit)} / ${formatUsageValue(progress.limit, meter.unit)}`}
+              caption={`${meter.label ?? meter.id ?? t(locale, 'usage.defaultQuota')} · ${formatUsageValue(progress.used, meter.unit)} / ${formatUsageValue(progress.limit, meter.unit)}`}
               percent={progress.percent}
               tone={usageTone(progress.used / progress.limit)}
             />
@@ -4388,7 +4413,7 @@ function KeyUsageBar({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyPr
             return (
               <QuotaValueRow
                 key={`text-${meter.id ?? meter.label ?? index}`}
-                label={meter.label ?? meter.id ?? 'Quota'}
+                label={meter.label ?? meter.id ?? t(locale, 'usage.defaultQuota')}
                 value={formatUsageValue(value, meter.unit)}
                 suffix={meter.remaining != null ? ' left' : ''}
               />
@@ -4400,13 +4425,13 @@ function KeyUsageBar({ usage, quota }: { usage?: ProviderKeyUsage; quota?: KeyPr
         <Stack gap="xs">
           {providerItems.length ? (
             <Text muted size="xs" weight="medium">
-              Local limits
+              {t(locale, 'usage.localLimits')}
             </Text>
           ) : null}
           {localMeters.map((meter) => (
             <QuotaBar
               key={meter.field}
-              caption={`${usageField(meter.field)} ${formatNumber(meter.used)} / ${formatNumber(meter.limit)} per ${usageWindow(meter.windowMs)}`}
+              caption={t(locale, 'usage.perWindow', { field: usageField(meter.field), used: formatNumber(meter.used), limit: formatNumber(meter.limit), window: usageWindow(meter.windowMs) })}
               percent={usagePercent(meter.utilization)}
               tone={usageTone(meter.utilization)}
             />
@@ -4446,7 +4471,7 @@ function ProviderEditPage({ name }: { name: string }) {
         <PagePrimary
           icon="check"
           label={t(locale, 'common.saveChanges')}
-          short="Save"
+          short={t(locale, 'common.save')}
           onPress={() => void saveProviderEdit(name)}
         />
       }
@@ -4457,13 +4482,10 @@ function ProviderEditPage({ name }: { name: string }) {
               checked={read(providerEditEnabled)}
               onChange={(checked) => set(providerEditEnabled, checked)}
             />
-            <Text muted size="xs">
-              When off, the provider stays configured but its models are hidden from the gateway, routes, and agent
-              configs.
-            </Text>
+            <Text muted size="xs">{t(locale, 'help.providerOff')}</Text>
             <Row gap="xs" align="center">
               <Text size="xs" muted>
-                Display name
+                {t(locale, 'common.displayName')}
               </Text>
               <Box grow>
                 <Input
@@ -4476,20 +4498,20 @@ function ProviderEditPage({ name }: { name: string }) {
               </Box>
             </Row>
             <FormGroup
-              title={read(providerEditEndpoints).length > 1 ? 'Endpoints' : 'Endpoint'}
+              title={read(providerEditEndpoints).length > 1 ? t(locale, 'common.endpoints') : t(locale, 'common.endpoint')}
               description={presetOwned
-                ? 'Base URL comes from models.dev for this preset and cannot be changed.'
-                : 'Base URLs and the protocols each one serves.'}
+                ? t(locale, 'provider.presetBaseUrl')
+                : t(locale, 'provider.baseUrlsHint')}
             >
                 {read(providerEditEndpoints).map((endpoint, index) => (
               <Stack key={index} gap="xs">
                 <Row gap="xs" align="center">
                   <Text size="xs" muted>
-                    {read(providerEditEndpoints).length > 1 ? `Base URL ${index + 1}` : 'Base URL'}
+                    {read(providerEditEndpoints).length > 1 ? t(locale, 'provider.baseUrlNamed', { index: index + 1 }) : t(locale, 'provider.baseUrl')}
                   </Text>
                   <Box grow>
                     <Input
-                      label={read(providerEditEndpoints).length > 1 ? `Base URL ${index + 1}` : 'Base URL'}
+                      label={read(providerEditEndpoints).length > 1 ? t(locale, 'provider.baseUrlNamed', { index: index + 1 }) : t(locale, 'provider.baseUrl')}
                       labelHidden
                       placeholder="https://api.example.com/v1"
                       value={endpoint.baseUrl}
@@ -4501,8 +4523,8 @@ function ProviderEditPage({ name }: { name: string }) {
                     <IconButton
                       size="xs"
                       icon="delete"
-                      label={`Remove endpoint ${index + 1}`}
-                      tooltip="Remove endpoint"
+                      label={t(locale, 'provider.removeEndpointNamed', { index: index + 1 })}
+                      tooltip={t(locale, 'tip.removeEndpoint')}
                       onPress={() =>
                         set(
                           providerEditEndpoints,
@@ -4513,7 +4535,7 @@ function ProviderEditPage({ name }: { name: string }) {
                   ) : null}
                 </Row>
                 <Text muted size="xs">
-                  Protocol
+                  {t(locale, 'common.protocol')}
                 </Text>
                 <ProtocolChips
                   active={(id) => endpoint.protocols.includes(id)}
@@ -4534,12 +4556,12 @@ function ProviderEditPage({ name }: { name: string }) {
                         ])
                       }
                     >
-                      Add endpoint
+                      {t(locale, 'provider.addEndpoint')}
                     </Button>
                   </Row>
                 )}
               </FormGroup>
-              <FormGroup title={t(locale, 'common.models')} description="Model IDs, optionally `id | contextWindow | maxOutput | input | output | cacheRead | cacheWrite | name`.">
+              <FormGroup title={t(locale, 'common.models')} description={t(locale, 'desc.modelIds')}>
                 <Textarea
                 label={t(locale, 'common.modelIds')}
                 labelHidden
@@ -4548,9 +4570,7 @@ function ProviderEditPage({ name }: { name: string }) {
                 value={read(providerEditModels)}
                 onChange={(value) => set(providerEditModels, value)}
               />
-                <Text muted size="xs">
-                  Prices are USD per 1M tokens; an optional trailing name overrides the catalog/model id shown to agents. Leave a field empty to skip it.
-                </Text>
+                <Text muted size="xs">{t(locale, 'help.pricesCatalogName')}</Text>
                 <Row gap="xs" wrap align="center">
                   <Button
                     size="xs"
@@ -4559,7 +4579,7 @@ function ProviderEditPage({ name }: { name: string }) {
                     disabled={read(fetchingModels)}
                     onPress={() => void fetchEditModels(provider.name)}
                   >
-                    {read(fetchingModels) ? 'Fetching…' : 'Fetch models'}
+                    {read(fetchingModels) ? t(locale, 'models.fetching') : t(locale, 'models.fetch')}
                   </Button>
                   {presetOwned ? (
                     <Button
@@ -4568,7 +4588,7 @@ function ProviderEditPage({ name }: { name: string }) {
                       disabled={read(fetchingModels)}
                       onPress={() => void fetchCatalogModels(provider.name)}
                     >
-                      Browse catalog
+                      {t(locale, 'provider.browseCatalog')}
                     </Button>
                   ) : null}
                 </Row>
@@ -4593,8 +4613,8 @@ function ProviderEditPage({ name }: { name: string }) {
               label={t(locale, 'common.auth')}
               value={read(usageDraft).auth}
               options={[
-                { value: 'provider-api-key', label: 'Bearer provider key' },
-                { value: 'none', label: 'No auth' }
+                { value: 'provider-api-key', label: t(locale, 'opt.bearerKey') },
+                { value: 'none', label: t(locale, 'opt.noAuth') }
               ]}
               onChange={(value) => set(usageDraft, { ...read(usageDraft), auth: value })}
             />
@@ -4605,16 +4625,14 @@ function ProviderEditPage({ name }: { name: string }) {
               value={read(usageDraft).meters}
               onChange={(value) => set(usageDraft, { ...read(usageDraft), meters: value })}
             />
-            <Text muted size="xs">
-              Map JSON fields with paths like $.data.balance. Set limit, used, or remaining; remaining is derived from limit minus used.
-            </Text>
+            <Text muted size="xs">{t(locale, 'help.mapJsonFields')}</Text>
                 <Row gap="xs" wrap>
                   <Button size="xs" variant="outline" onPress={() => void saveUsageSource(provider.name)}>
-                    Save usage source
+                    {t(locale, 'usage.saveSource')}
                   </Button>
                   {cfg?.usageFetch?.connectors?.length ? (
                     <Button size="xs" variant="ghost" onPress={() => void clearUsageSource(name)}>
-                      Remove usage source
+                      {t(locale, 'usage.removeSource')}
                     </Button>
                   ) : null}
                 </Row>
@@ -4671,7 +4689,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                     {provider.displayName || provider.name}
                   </Text>
                 </Box>
-                {enabled ? null : <Badge tone="neutral">off</Badge>}
+                {enabled ? null : <Badge tone="neutral">{t(locale, 'provider.off')}</Badge>}
                 {provider.baseUrl ? (
                   <IconButton
                     size="xs"
@@ -4688,8 +4706,8 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                   <IconButton
                     size="xs"
                     icon="activity"
-                    label={`Test provider ${provider.name}`}
-                    tooltip="Test provider"
+                    label={t(locale, 'provider.testProviderNamed', { name: provider.name })}
+                    tooltip={t(locale, 'tip.testProvider')}
                     onPress={() => void testProvider(provider.name)}
                   />
                 ) : null}
@@ -4703,8 +4721,8 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                 <IconButton
                   size="xs"
                   icon="delete"
-                  label={`Remove provider ${provider.name}`}
-                  tooltip={`Remove ${provider.displayName || provider.name}`}
+                  label={t(locale, 'provider.removeProviderNamed', { name: provider.name })}
+                  tooltip={t(locale, 'provider.removeProviderNamed', { name: provider.displayName || provider.name })}
                   onPress={() => set(confirmTarget, `provider:${provider.name}`)}
                 />
               </Row>
@@ -4721,7 +4739,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                     size="xs"
                     variant="outline"
                     disabled={read(fetchingModels)}
-                    tooltip={`${models.slice(0, 12).map(displayNameFor).join(', ')}${models.length > 12 ? `, +${models.length - 12} more` : ''} · Click to fetch models from endpoint`}
+                    tooltip={`${models.slice(0, 12).map(displayNameFor).join(', ')}${models.length > 12 ? t(locale, 'provider.moreModels', { count: models.length - 12 }) : ''}${t(locale, 'provider.clickToFetch')}`}
                     onPress={() => void openProviderModelPicker(provider)}
                   >
                     {t(locale, models.length === 1 ? 'provider.modelCount' : 'provider.modelCount_other', { count: models.length })}
@@ -4731,20 +4749,20 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                     size="xs"
                     variant="outline"
                     disabled={read(fetchingModels)}
-                    tooltip="Fetch models from endpoint"
+                    tooltip={t(locale, 'tip.fetchModels')}
                     onPress={() => void openProviderModelPicker(provider)}
                   >
-                    no models
+                    {t(locale, 'provider.noModels')}
                   </Button>
                 ) : (
-                  <Badge tone="warning">no models</Badge>
+                  <Badge tone="warning">{t(locale, 'provider.noModels')}</Badge>
                 )}
                 {showHealthBadge ? (
                   health?.state === 'unknown' ? (
                     <Box border="neutral" radius="full" paddingX="sm" paddingY="xs">
                       <Row gap="xs" align="center">
                         <Box width={6} height={6} radius="full" background="muted" />
-                        <Text size="xs">unknown</Text>
+                        <Text size="xs">{t(locale, 'common.unknown')}</Text>
                       </Row>
                     </Box>
                   ) : (
@@ -4755,7 +4773,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
               {showHealthMetrics && health?.latencyMs != null ? (
                 <Row gap="xs" align="center" wrap>
                   <Text muted size="xs">
-                    {`Response avg ${health.latencyMs} ms / ${health.samples} req${health.samples === 1 ? '' : 's'}`}
+                    {t(locale, health.samples === 1 ? 'provider.responseAvg' : 'provider.responseAvg_other', { latency: health.latencyMs, count: health.samples })}
                   </Text>
                   {lastOutcomeAt ? (
                     <>
@@ -4788,12 +4806,12 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
             </Text>
             {detected?.provider === provider.name ? (
               <Button size="xs" variant="ghost" onPress={() => void saveDetectedUsage(provider.name)}>
-                Save usage source
+                {t(locale, 'usage.saveSource')}
               </Button>
             ) : null}
             {note.action === 'configure' ? (
               <Button size="xs" variant="ghost" onPress={() => startEditProvider(provider)}>
-                Set up
+                {t(locale, 'usage.setUp')}
               </Button>
             ) : null}
           </Row>
@@ -4801,7 +4819,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
 
         {read(confirmTarget) === `provider:${provider.name}` ? (
           <ConfirmDelete
-            confirmLabel="Delete provider"
+            confirmLabel={t(locale, 'provider.delete')}
             message={keyCount
               ? t(locale, keyCount === 1 ? 'provider.deleteConfirmKeys' : 'provider.deleteConfirmKeys_other', { name: provider.displayName || provider.name, count: keyCount })
               : t(locale, 'provider.deleteConfirm', { name: provider.displayName || provider.name })}
@@ -4817,7 +4835,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
           <Stack gap="sm">
             <Row justify="between" align="center" gap="sm" wrap>
               <Text size="sm" weight="semibold">
-                Keys
+                {t(locale, 'add.titleKeys')}
               </Text>
               <Row gap="xs" wrap align="center">
                 <Button
@@ -4825,10 +4843,10 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                   variant="ghost"
                   icon="bar-chart-3"
                   disabled={read(usageBusy) === provider.name}
-                  tooltip={provider.usageSource ? 'Fetch the provider\'s reported usage' : 'Probe for a usage source'}
+                  tooltip={provider.usageSource ? 'Fetch the provider\'s reported usage' : t(locale, 'usage.probeSource')}
                   onPress={() => void fetchUsage(provider.name)}
                 >
-                  {read(usageBusy) === provider.name ? 'Checking...' : 'Fetch usage'}
+                  {read(usageBusy) === provider.name ? t(locale, 'common.checking') : t(locale, 'usage.fetch')}
                 </Button>
                 {formOpen ? null : (
                   <Button
@@ -4840,7 +4858,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                       set(keyFormFor, provider.name)
                     }}
                   >
-                    Add key
+                    {t(locale, 'provider.addKey')}
                   </Button>
                 )}
               </Row>
@@ -4860,8 +4878,8 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                           <IconButton
                             size="xs"
                             icon="delete"
-                            label={`Remove key ${index + 1}`}
-                            tooltip="Remove this key"
+                            label={t(locale, 'provider.removeKeyNamed', { index: index + 1 })}
+                            tooltip={t(locale, 'tip.removeKey')}
                             onPress={() => removeKeyDraft(index)}
                           />
                         ) : null}
@@ -4878,7 +4896,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                           Saved as: {draftNames[index]}
                         </Text>
                         <Button size="xs" variant="ghost" onPress={() => updateKeyDraft(index, { open: !draft.open })}>
-                          {draft.open ? 'Hide options' : 'Options'}
+                          {t(locale, draft.open ? 'common.hideOptions' : 'common.options')}
                         </Button>
                       </Row>
                       {draft.open ? (
@@ -4913,11 +4931,11 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                   </Box>
                 ))}
                 <Button size="xs" variant="outline" icon="add" onPress={addAnotherKey}>
-                  Add another key
+                  {t(locale, 'provider.addAnotherKey')}
                 </Button>
                 <Row gap="xs" wrap>
                   <Button size="xs" variant="solid" tone="accent" onPress={() => void submitKeyDrafts(provider.name)}>
-                    {filledDrafts > 1 ? `Add ${filledDrafts} keys` : 'Add key'}
+                    {filledDrafts > 1 ? t(locale, 'provider.addKeysNamed', { count: filledDrafts }) : t(locale, 'provider.addKey')}
                   </Button>
                   <Button
                     size="xs"
@@ -4927,12 +4945,10 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                       set(keyDrafts, [])
                     }}
                   >
-                    Cancel
+                    {t(locale, 'common.cancel')}
                   </Button>
                 </Row>
-                <Text muted size="xs">
-                  Stored in Orca's secret store. Limits: rpm/rph/rpd, tpm/tph/tpd, ipm/iph/ipd.
-                </Text>
+                <Text muted size="xs">{t(locale, 'help.keyLimits')}</Text>
               </Stack>
               </Card>
             ) : null}
@@ -4945,9 +4961,9 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
               const keyQuotaEntry = keyQuota.get(key.secretKey)
               const rateLines = keyRateLines(keyUsageEntry, keyQuotaEntry)
               const keyMeta = [
-                (key.priority ?? 0) !== 0 ? `Priority ${key.priority}` : '',
-                (key.weight ?? 1) !== 1 ? `Weight ${key.weight}` : '',
-                key.limits && Object.keys(key.limits).length ? `Limits ${JSON.stringify(key.limits)}` : ''
+                (key.priority ?? 0) !== 0 ? t(locale, 'provider.priorityNamed', { priority: key.priority ?? 0 }) : '',
+                (key.weight ?? 1) !== 1 ? t(locale, 'provider.weightNamed', { weight: key.weight ?? 1 }) : '',
+                key.limits && Object.keys(key.limits).length ? t(locale, 'provider.limitsBadge', { limits: JSON.stringify(key.limits) }) : ''
               ].filter(Boolean).join(' · ')
               return (
                 <Stack key={key.secretKey || key.id} gap="sm">
@@ -4984,13 +5000,13 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                       size="xs"
                       variant="ghost"
                       icon="edit"
-                      tooltip="Edit key options"
+                      tooltip={t(locale, 'tip.editKeyOptions')}
                       onPress={() => {
                         if (editingKey) closeKeyEdit()
                         else startKeyEdit(provider.name, key)
                       }}
                     >
-                      {editingKey ? 'Close' : 'Options'}
+                      {editingKey ? t(locale, 'common.close') : t(locale, 'common.options')}
                     </Button>
                   </Row>
                   <KeyUsageBar usage={keyUsageEntry} quota={keyQuotaEntry} />
@@ -5012,15 +5028,15 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                               disabled={read(keyEditValueLoading)}
                               onPress={() => void openKeyValueEdit(provider.name, key.secretKey)}
                             >
-                              {read(keyEditValueLoading) ? 'Loading…' : 'Edit key'}
+                              {read(keyEditValueLoading) ? t(locale, 'common.loading') : t(locale, 'provider.editKey')}
                             </Button>
                           )}
                           <Button size="xs" variant="ghost" icon="copy" onPress={() => void copyProviderKey(key.secretKey)}>
-                            Copy key
+                            {t(locale, 'provider.copyKey')}
                           </Button>
                           {keyUsageEntry?.block ? (
                             <Button size="xs" variant="ghost" icon="refresh" onPress={() => void clearKeyBlock(provider.name, key)}>
-                              Clear mark
+                              {t(locale, 'provider.clearMark')}
                             </Button>
                           ) : null}
                         </Row>
@@ -5034,7 +5050,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                             set(confirmTarget, token)
                           }}
                         >
-                          Remove key
+                          {t(locale, 'provider.removeKey')}
                         </Button>
                       </Row>
                       {read(keyEditValueOpen) ? (
@@ -5042,7 +5058,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                           <Input
                             label={t(locale, 'common.apiKey')}
                             type="text"
-                            placeholder="Paste the replacement key"
+                            placeholder={t(locale, 'ph.pasteKey')}
                             value={read(keyEditValue)}
                             onChange={(value) => set(keyEditValue, value)}
                           />
@@ -5055,7 +5071,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                                 set(keyEditValueOpen, false)
                               }}
                             >
-                              Cancel
+                              {t(locale, 'common.cancel')}
                             </Button>
                             <Button
                               size="xs"
@@ -5063,7 +5079,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                               tone="accent"
                               onPress={() => void saveKeyValueEdit(provider.name, key.secretKey)}
                             >
-                              Save key
+                              {t(locale, 'provider.saveKey')}
                             </Button>
                           </Row>
                         </Stack>
@@ -5097,10 +5113,10 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                       />
                       <Row gap="xs">
                         <Button size="xs" variant="solid" tone="accent" onPress={() => void saveKeyEdit(provider.name, key.secretKey)}>
-                          Save key options
+                          {t(locale, 'provider.saveKeyOptions')}
                         </Button>
                         <Button size="xs" variant="ghost" onPress={closeKeyEdit}>
-                          Cancel
+                          {t(locale, 'common.cancel')}
                         </Button>
                       </Row>
                     </Stack>
@@ -5108,7 +5124,7 @@ function ProviderRow({ provider, divided }: { provider: ProviderView; divided?: 
                   ) : null}
                   {read(confirmTarget) === token ? (
                     <ConfirmDelete
-                      message={`Remove key ${key.id || key.secretKey} from ${provider.name}?`}
+                      message={t(locale, 'provider.removeKeyConfirm', { key: key.id || key.secretKey, name: provider.name })}
                       onConfirm={() => {
                         set(confirmTarget, '')
                         void removeProviderKey(provider.name, key.secretKey)
@@ -5203,24 +5219,24 @@ function VpnFormPage() {
   const editing = Boolean(read(vpnEditId))
   return (
     <FullPage
-      title={editing ? 'Edit VPN server' : 'New VPN server'}
+      title={editing ? t(locale, 'vpn.editServer') : t(locale, 'vpn.newServer')}
       onBack={resetVpnForm}
       actions={
         <PagePrimary
           icon="check"
-          label={editing ? 'Save VPN server' : 'Add VPN server'}
-          short={editing ? 'Save' : 'Add'}
+          label={editing ? t(locale, 'vpn.saveServer') : t(locale, 'vpn.addServer')}
+          short={editing ? t(locale, 'common.save') : t(locale, 'models.add')}
           onPress={() => void saveVpnServer()}
         />
       }
     >
-      <Input label={t(locale, 'vpn.serverName')} placeholder="Home proxy" value={read(vpnName)} onChange={(value) => set(vpnName, value)} />
+      <Input label={t(locale, 'vpn.serverName')} placeholder={t(locale, 'ph.homeProxy')} value={read(vpnName)} onChange={(value) => set(vpnName, value)} />
       <Select
         label={t(locale, 'common.protocol')}
         value={read(vpnType)}
         options={[
           { value: 'socks5', label: 'SOCKS5' },
-          { value: 'http', label: 'HTTP CONNECT proxy' }
+          { value: 'http', label: t(locale, 'opt.httpProxy') }
         ]}
         onChange={(value) => set(vpnType, value as 'http' | 'socks5')}
       />
@@ -5234,14 +5250,12 @@ function VpnFormPage() {
       </Row>
       <Text muted size="xs">
         {read(vpnType) === 'socks5'
-          ? 'Hostnames are resolved by the proxy, so DNS queries do not leave locally.'
-          : 'The proxy receives a CONNECT for each upstream endpoint.'}
+          ? t(locale, 'vpn.dnsHint')
+          : t(locale, 'vpn.connectHint')}
       </Text>
       <Separator />
-      <Text size="sm" weight="semibold">Credentials (optional)</Text>
-      <Text muted size="xs">
-        Stored in Orca's secret store. Leave blank when editing to keep the current credentials.
-      </Text>
+      <Text size="sm" weight="semibold">{t(locale, 'vpn.credentialsOptional')}</Text>
+      <Text muted size="xs">{t(locale, 'desc.secretStoreKeep')}</Text>
       <Input label={t(locale, 'vpn.proxyUser')} value={read(vpnUsername)} onChange={(value) => set(vpnUsername, value)} />
       <Input label={t(locale, 'vpn.proxyPassword')} value={read(vpnPassword)} onChange={(value) => set(vpnPassword, value)} />
     </FullPage>
@@ -5254,7 +5268,7 @@ function VpnServersCard() {
   return (
     <Card
       title={t(locale, 'providers.vpnServers')}
-      description="Reusable HTTP CONNECT or SOCKS5 servers. Add as many as you like, then attach one to a route under Routing to tunnel that route's traffic through it."
+      description={t(locale, 'desc.vpnServers')}
     >
       <Stack gap="sm">
         {servers.length ? (
@@ -5266,21 +5280,21 @@ function VpnServersCard() {
                     <Row gap="xs" align="center" wrap>
                       <Text size="sm" weight="medium" truncate>{server.name}</Text>
                       <Badge tone="neutral">{server.type.toUpperCase()}</Badge>
-                      {server.enabled === false ? <Badge tone="neutral">disabled</Badge> : null}
-                      {server.secretKey ? <Badge tone="success">auth</Badge> : null}
+                      {server.enabled === false ? <Badge tone="neutral">{t(locale, 'common.disabled')}</Badge> : null}
+                      {server.secretKey ? <Badge tone="success">{t(locale, 'vpn.auth')}</Badge> : null}
                     </Row>
                     <Text muted size="xs" truncate>{server.host}:{server.port}</Text>
                   </Stack>
                 </Box>
                 <Row gap="xs" align="center">
-                  <IconButton size="xs" icon="edit" label={`Edit VPN ${server.name}`} tooltip="Edit" onPress={() => startEditVpn(server)} />
-                  <IconButton size="xs" icon="delete" label={`Remove VPN ${server.name}`} tooltip="Remove" onPress={() => void removeVpnServer(server.id)} />
+                  <IconButton size="xs" icon="edit" label={`Edit VPN ${server.name}`} tooltip={t(locale, 'tip.edit')} onPress={() => startEditVpn(server)} />
+                  <IconButton size="xs" icon="delete" label={`Remove VPN ${server.name}`} tooltip={t(locale, 'tip.remove')} onPress={() => void removeVpnServer(server.id)} />
                 </Row>
               </Box>
             ))}
           </Stack>
         ) : (
-          <Text muted size="xs">No servers yet. Add one below, then pick it on a route.</Text>
+          <Text muted size="xs">{t(locale, 'help.noServers')}</Text>
         )}
 
         <Row justify="end">
@@ -5294,7 +5308,7 @@ function VpnServersCard() {
               set(vpnFormOpen, true)
             }}
           >
-            Add VPN server
+            {t(locale, 'vpn.addServer')}
           </Button>
         </Row>
       </Stack>
@@ -5320,71 +5334,57 @@ function SchedulerSettings() {
   return (
     <Card
       title={t(locale, 'sched.cardTitle')}
-      description="How each provider's key pool is used, and when a provider is skipped after repeated failures."
+      description={t(locale, 'desc.scheduler')}
     >
       <Stack gap="sm">
-        <Heading level={3}>Key pool</Heading>
+        <Heading level={3}>{t(locale, 'sched.keyPool')}</Heading>
         <Switch
           label={t(locale, 'sched.priorityTiers')}
           checked={scheduler.priorityTiers !== false}
           onChange={(checked) => saveScheduler({ priorityTiers: checked })}
         />
-        <Text muted size="xs">
-          Lower priority numbers go first. Higher tiers are used only when the preferred tier is exhausted or has no
-          headroom left.
-        </Text>
+        <Text muted size="xs">{t(locale, 'help.priorityTiers')}</Text>
         <Switch
           label={t(locale, 'sched.preferHeadroom')}
           checked={scheduler.utilizationAware !== false}
           onChange={(checked) => saveScheduler({ utilizationAware: checked })}
         />
-        <Text muted size="xs">
-          Skip keys that are close to a configured limit while another key has room. The Weight option controls that
-          key's share of traffic.
-        </Text>
+        <Text muted size="xs">{t(locale, 'help.schedulerHeadroom')}</Text>
         <Switch
           label={t(locale, 'sched.keepSessions')}
           checked={scheduler.cacheAffinity !== false}
           onChange={(checked) => saveScheduler({ cacheAffinity: checked })}
         />
-        <Text muted size="xs">
-          Reuse the same key for a session header or an identical prompt prefix, keeping upstream prompt caches warm.
-        </Text>
+        <Text muted size="xs">{t(locale, 'help.schedulerSessions')}</Text>
 
         <Separator />
-        <Heading level={3}>Circuit breaker</Heading>
+        <Heading level={3}>{t(locale, 'sched.circuitBreakerTitle')}</Heading>
         <Switch
           label={t(locale, 'sched.circuitBreaker')}
           checked={circuit.enabled !== false}
           onChange={(checked) => saveCircuit({ enabled: checked })}
         />
+        <Text muted size="xs">{t(locale, 'help.circuitBreaker')}</Text>
         <Text muted size="xs">
-          Temporarily skip a provider after repeated 5xx or timeout failures, then let one probe through after the
-          cooldown.
-        </Text>
-        <Text muted size="xs">
-          When every key is over its limit, requests return HTTP 429 with code{' '}
-          <Code>all_keys_exhausted</Code>. Real upstream responses, including 429 and <Code>Retry-After</Code>, are
-          passed through unchanged; the router keeps no cross-request key cooldowns. The legacy <Code>420</Code> status
-          is only used when <Code>exhaustedStatus: 420</Code> is configured explicitly.
+          {t(locale, 'help.keysLimitIntro')}<Code>all_keys_exhausted</Code>{t(locale, 'help.keysLimitAfterCode')}<Code>Retry-After</Code>{t(locale, 'help.keysLimitAfterRetry')}<Code>420</Code>{t(locale, 'help.keysLimitAfterLegacy')}<Code>exhaustedStatus: 420</Code>{t(locale, 'help.keysLimitAfterExhausted')}
         </Text>
       </Stack>
     </Card>
   )
 }
 
-const USAGE_WINDOWS: { value: UsageWindow; label: string }[] = [
-  { value: 'today', label: 'Today' },
-  { value: '1h', label: '1h' },
-  { value: '7d', label: '7d' },
-  { value: '30d', label: '30d' }
+const USAGE_WINDOWS: { value: UsageWindow; labelKey: string }[] = [
+  { value: 'today', labelKey: 'usage.windowToday' },
+  { value: '1h', labelKey: 'usage.window1h' },
+  { value: '7d', labelKey: 'usage.window7d' },
+  { value: '30d', labelKey: 'usage.window30d' }
 ]
 
-const USAGE_DIMENSIONS: { value: 'model' | 'agent' | 'route' | 'provider'; label: string }[] = [
-  { value: 'model', label: 'Model' },
-  { value: 'agent', label: 'Agent' },
-  { value: 'route', label: 'Route' },
-  { value: 'provider', label: 'Provider' }
+const USAGE_DIMENSIONS: { value: 'model' | 'agent' | 'route' | 'provider'; labelKey: string }[] = [
+  { value: 'model', labelKey: 'usage.dimModel' },
+  { value: 'agent', labelKey: 'usage.dimAgent' },
+  { value: 'route', labelKey: 'usage.dimRoute' },
+  { value: 'provider', labelKey: 'usage.dimProvider' }
 ]
 
 function Usage() {
@@ -5419,9 +5419,9 @@ function Usage() {
   const mixCached = metric?.cachedTokens ?? 0
   const mixTotal = mixInput + mixOutput + mixCached || 1
   const mixSegments: { key: string; label: string; value: number; tone: Tone }[] = [
-    { key: 'input', label: 'Input', value: mixInput, tone: 'warning' },
-    { key: 'output', label: 'Output', value: mixOutput, tone: 'success' },
-    { key: 'cached', label: 'Cached', value: mixCached, tone: 'danger' }
+    { key: 'input', label: t(locale, 'usage.mixInput'), value: mixInput, tone: 'warning' },
+    { key: 'output', label: t(locale, 'usage.mixOutput'), value: mixOutput, tone: 'success' },
+    { key: 'cached', label: t(locale, 'usage.mixCached'), value: mixCached, tone: 'danger' }
   ]
   const hasMix = mixInput + mixOutput + mixCached > 0
   const mixPercentages = mixSegments.map((segment) => hasMix ? Math.round((segment.value / mixTotal) * 100) : 0)
@@ -5493,7 +5493,7 @@ function Usage() {
                 tone={activeWindow === w.value ? 'accent' : undefined}
                 onPress={() => void refreshUsage(w.value)}
               >
-                {w.label}
+                {t(locale, w.labelKey as MessageKey)}
               </Button>
             ))}
           </Row>
@@ -5502,7 +5502,7 @@ function Usage() {
               size="xs"
               icon="refresh"
               label={t(locale, 'usage.refreshUsage')}
-              tooltip="Refresh usage"
+              tooltip={t(locale, 'tip.refreshUsage')}
               disabled={isRefreshing}
               onPress={() => void refreshUsage()}
             />
@@ -5510,7 +5510,7 @@ function Usage() {
               size="xs"
               icon="download"
               label={t(locale, 'usage.exportCsv')}
-              tooltip="Export CSV"
+              tooltip={t(locale, 'tip.exportCsv')}
               disabled={!hasData}
               onPress={exportUsageCsv}
             />
@@ -5518,7 +5518,7 @@ function Usage() {
               size="xs"
               icon="copy"
               label={t(locale, 'usage.copySummary')}
-              tooltip="Copy summary"
+              tooltip={t(locale, 'tip.copySummary')}
               disabled={!hasData}
               onPress={() => void copyUsageSummary()}
             />
@@ -5529,7 +5529,7 @@ function Usage() {
       {!hasData ? (
         <EmptyState
           title={t(locale, 'usage.titleNoUsage')}
-          description={`No requests were recorded for the "${activeWindow}" window. Send a request or select another time window above.`}
+          description={t(locale, 'usage.emptyWindow', { window: activeWindow })}
         />
       ) : (
         <>
@@ -5541,12 +5541,12 @@ function Usage() {
                   label={t(locale, 'usage.estimatedSpend')}
                   value={formatUsd(metric.cost)}
                   tone="success"
-                  hint={(metric.unpricedRequests ?? 0) > 0 ? `${formatNumber(metric.unpricedRequests ?? 0)} unpriced` : undefined}
+                  hint={(metric.unpricedRequests ?? 0) > 0 ? t(locale, 'usage.unpricedHint', { count: formatNumber(metric.unpricedRequests ?? 0) }) : undefined}
                 />
                 <StatChip
                   label={t(locale, 'usage.tokenVolume')}
                   value={formatNumber(metric.totalTokens)}
-                  hint={`${formatNumber(metric.inputTokens)} in · ${formatNumber(metric.outputTokens)} out`}
+                  hint={t(locale, 'usage.ioHint', { input: formatNumber(metric.inputTokens), output: formatNumber(metric.outputTokens) })}
                 />
                 <StatChip
                   label={t(locale, 'usage.requests')}
@@ -5558,7 +5558,7 @@ function Usage() {
                   label={t(locale, 'usage.costSaved')}
                   value={formatUsd(metric.cacheSavedCost ?? 0)}
                   tone={(metric.cacheSavedCost ?? 0) > 0 ? 'accent' : undefined}
-                  hint={`${formatNumber(metric.cacheHits ?? 0)} hits`}
+                  hint={t(locale, 'usage.hitsHint', { count: formatNumber(metric.cacheHits ?? 0) })}
                 />
               </Grid>
 
@@ -5601,7 +5601,7 @@ function Usage() {
                 <StatChip
                   label={t(locale, 'usage.prunedChars')}
                   value={metric.compressionSavedChars ? formatNumber(metric.compressionSavedChars) : '0'}
-                  hint={metric.relayEvents ? `${metric.relayEvents} relays` : undefined}
+                  hint={metric.relayEvents ? t(locale, 'usage.relaysHint', { count: metric.relayEvents }) : undefined}
                 />
               </Grid>
             </Card>
@@ -5619,7 +5619,7 @@ function Usage() {
                     tone={activeDimension === dim.value ? 'accent' : undefined}
                     onPress={() => set(usageDimension, dim.value)}
                   >
-                    {dim.label}
+                    {t(locale, dim.labelKey as MessageKey)}
                   </Button>
                 ))}
               </Row>
@@ -5631,7 +5631,7 @@ function Usage() {
                       label={t(locale, 'usage.filterModels')}
                       labelHidden
                       type="search"
-                      placeholder="Search model name..."
+                      placeholder={t(locale, 'ph.searchModel')}
                       value={read(usageSearch)}
                       onChange={(value) => set(usageSearch, value)}
                     />
@@ -5646,7 +5646,7 @@ function Usage() {
                             <Row gap="xs" align="center">
                               <Text size="xs" weight="semibold" truncate>{row.model}</Text>
                               {row.priced === false || (row.unpricedRequests ?? 0) > 0 ? (
-                                <Badge tone="warning">unpriced</Badge>
+                                <Badge tone="warning">{t(locale, 'usage.unpricedBadge')}</Badge>
                               ) : null}
                             </Row>
                             <Text size="xs" weight="semibold">{formatUsd(row.cost)}</Text>
@@ -5750,7 +5750,7 @@ function Usage() {
                       {keySpendRows.length ? (
                         <Stack gap="xs">
                           <Separator />
-                          <Text size="xs" muted weight="semibold">By credential key</Text>
+                          <Text size="xs" muted weight="semibold">{t(locale, 'usage.byCredentialKey')}</Text>
                           {keySpendRows.map((k) => (
                             <Row key={k.credential} justify="between" align="center" gap="xs">
                               <Text size="xs" truncate>{k.credential}</Text>
@@ -5779,7 +5779,7 @@ function Usage() {
                     {report.keys.map((k) => (
                       <Stack key={k.secretKey} gap="xs">
                         {k.meters.map((meter, mi) => {
-                          const meterLabel = meter.label ?? meter.id ?? 'Balance'
+                          const meterLabel = meter.label ?? meter.id ?? t(locale, 'usage.defaultBalance')
                           const val = meter.remaining != null
                             ? `${meter.remaining} ${meter.unit ?? ''}`.trim()
                             : meter.used != null
@@ -5821,14 +5821,14 @@ function Usage() {
             <Card title={t(locale, 'usage.titleDaily')}>
               <Stack gap="md">
                 <Stack gap="xs">
-                  <Text muted size="xs">Tokens by day</Text>
+                  <Text muted size="xs">{t(locale, 'usage.tokensByDay')}</Text>
                   {dailyRows.map((day) => {
                     const total = day.input + day.output + day.cacheRead + day.cacheWrite
                     return <TrendBar key={day.day} label={day.day.slice(5)} value={total} max={maxDailyTokens} display={formatNumber(total)} />
                   })}
                 </Stack>
                 <Stack gap="xs">
-                  <Text muted size="xs">Cost by day</Text>
+                  <Text muted size="xs">{t(locale, 'usage.costByDay')}</Text>
                   {dailyRows.map((day) => (
                     <TrendBar key={`cost-${day.day}`} label={day.day.slice(5)} value={day.cost} max={maxDailyCost} display={formatUsd(day.cost)} tone="success" />
                   ))}
@@ -5882,7 +5882,7 @@ function AddProviderPage() {
           <PagePrimary
             icon="check"
             label={t(locale, 'add.title')}
-            short="Add"
+            short={t(locale, 'models.add')}
             disabled={!read(presetId) || chosenPresetAdded}
             onPress={() => void addPresetProvider()}
           />
@@ -5890,7 +5890,7 @@ function AddProviderPage() {
           <PagePrimary
             icon="add"
             label={t(locale, 'add.title')}
-            short="Add"
+            short={t(locale, 'models.add')}
             disabled={Boolean(customNameProblem)}
             onPress={() => void addCustomProvider()}
           />
@@ -5908,7 +5908,7 @@ function AddProviderPage() {
               set(customKeys, [blankKeyDraft()])
             }}
           >
-            From preset
+            {t(locale, 'add.fromPreset')}
           </Button>
             <Button
               size="xs"
@@ -5919,7 +5919,7 @@ function AddProviderPage() {
                 set(presetKeys, [blankKeyDraft()])
               }}
             >
-              Custom provider
+              {t(locale, 'add.customProvider')}
             </Button>
             <Button
               size="xs"
@@ -5930,7 +5930,7 @@ function AddProviderPage() {
                 void refreshWebchat()
               }}
             >
-              Web chat
+              {t(locale, 'add.webChat')}
             </Button>
           </Row>
 
@@ -5942,7 +5942,7 @@ function AddProviderPage() {
                     label={t(locale, 'add.labelPreset')}
                     labelHidden
                     type="search"
-                    placeholder="Search a provider preset by name or id"
+                    placeholder={t(locale, 'ph.searchPreset')}
                     value={read(presetFilter)}
                     onChange={(value) => {
                       set(presetFilter, value)
@@ -5961,8 +5961,8 @@ function AddProviderPage() {
                   size="xs"
                   variant="ghost"
                   icon={presetListOpen ? 'collapse' : 'expand'}
-                  label={presetListOpen ? 'Hide presets' : 'Show presets'}
-                  tooltip={presetListOpen ? 'Hide presets' : 'Show presets'}
+                  label={presetListOpen ? t(locale, 'preset.hide') : t(locale, 'preset.show')}
+                  tooltip={presetListOpen ? t(locale, 'preset.hide') : t(locale, 'preset.show')}
                   onPress={() => set(presetOpen, !presetListOpen)}
                 />
               </Row>
@@ -5975,7 +5975,7 @@ function AddProviderPage() {
                           <ListItem
                             key={item.id}
                             title={item.name}
-                            description={addedPresets.has(item.id) ? `${item.id} · added` : item.id}
+                            description={addedPresets.has(item.id) ? t(locale, 'preset.added', { id: item.id }) : item.id}
                             icon={addedPresets.has(item.id) ? 'check' : undefined}
                             current={item.id === read(presetId)}
                             disabled={addedPresets.has(item.id)}
@@ -5992,14 +5992,12 @@ function AddProviderPage() {
                   </>
                 ) : (
                   <Text muted size="xs">
-                    {presetNeedle ? `No presets match "${presetNeedle}".` : 'No presets are available.'}
+                    {presetNeedle ? `No presets match "${presetNeedle}".` : t(locale, 'preset.none')}
                   </Text>
                 )
               ) : null}
               {chosenPresetAdded ? (
-                <Text size="xs" tone="warning">
-                  This preset is already added. Remove that provider or pick another preset.
-                </Text>
+                <Text size="xs" tone="warning">{t(locale, 'help.presetAdded')}</Text>
               ) : null}
               <Text muted size="xs">
                 {presetDescription(preset)}
@@ -6017,7 +6015,7 @@ function AddProviderPage() {
               {preset?.defaultModels.length ? (
                 <Text muted size="xs">
                   Suggested models: {preset.defaultModels.slice(0, 8).join(', ')}
-                  {preset.defaultModels.length > 8 ? ` +${preset.defaultModels.length - 8} more` : ''}
+                  {preset.defaultModels.length > 8 ? t(locale, 'preset.more', { count: preset.defaultModels.length - 8 }) : ''}
                 </Text>
               ) : null}
               {preset ? (
@@ -6027,7 +6025,7 @@ function AddProviderPage() {
                   </Text>
                 </Row>
               ) : null}
-              <FormGroup title={t(locale, 'add.titleKeys')} description="Stored in Orca's secret store.">
+              <FormGroup title={t(locale, 'add.titleKeys')} description={t(locale, 'desc.secretStore')}>
                 <KeyDraftRows
                   drafts={read(presetKeys)}
                   taken={existingSecretNames()}
@@ -6035,13 +6033,10 @@ function AddProviderPage() {
                   onRemove={(index) => dropDraft(presetKeys, index)}
                 />
                 <Button size="xs" variant="outline" icon="add" onPress={() => appendDraft(presetKeys)}>
-                  Add another key
+                  {t(locale, 'provider.addAnotherKey')}
                 </Button>
               </FormGroup>
-              <Text muted size="xs">
-                Add as many keys as you like; they form the provider's pool. Names are filled in for you, and keys are
-                stored in Orca's secret store.
-              </Text>
+              <Text muted size="xs">{t(locale, 'help.addKeys')}</Text>
             </Stack>
           ) : read(addMode) === 'webchat' ? (
             <WebChat />
@@ -6050,21 +6045,19 @@ function AddProviderPage() {
               <Select
                 label={t(locale, 'add.labelTemplate')}
                 value={read(customTemplate) || 'blank'}
-                placeholder="Blank"
+                placeholder={t(locale, 'opt.blank')}
                 options={[
-                  { value: 'blank', label: 'Blank' },
+                  { value: 'blank', label: t(locale, 'opt.blank') },
                   ...read(templateList).map((item) => ({ value: item.id, label: item.name }))
                 ]}
                 onChange={(value) => applyCustomTemplate(value === 'blank' ? '' : value)}
               />
               {read(customTemplate) ? (
-                <Text muted size="xs">
-                  Third-party relay gateway · unofficial. The URL may go stale — you own it, and it has no models.dev pricing.
-                </Text>
+                <Text muted size="xs">{t(locale, 'help.relayThirdParty')}</Text>
               ) : null}
               <Row gap="xs" align="center">
                 <Text size="xs" muted>
-                  Provider name
+                  {t(locale, 'add.providerName')}
                 </Text>
                 <Box grow>
                   <Input label={t(locale, 'add.labelName')} labelHidden placeholder="my-provider" value={read(customName)} onChange={(value) => set(customName, value)} />
@@ -6081,18 +6074,18 @@ function AddProviderPage() {
                 onChange={(checked) => set(customEnabled, checked)}
               />
               <FormGroup
-                title={read(customEndpoints).length > 1 ? 'Endpoints' : 'Endpoint'}
-                description="Base URLs and the protocols each one serves."
+                title={read(customEndpoints).length > 1 ? t(locale, 'common.endpoints') : t(locale, 'common.endpoint')}
+                description={t(locale, 'desc.baseUrls')}
               >
                 {read(customEndpoints).map((endpoint, index) => (
                   <Stack key={index} gap="xs">
                     <Row gap="xs" align="center">
                       <Text size="xs" muted>
-                        {read(customEndpoints).length > 1 ? `Base URL ${index + 1}` : 'Base URL'}
+                        {read(customEndpoints).length > 1 ? t(locale, 'provider.baseUrlNamed', { index: index + 1 }) : t(locale, 'provider.baseUrl')}
                       </Text>
                       <Box grow>
                         <Input
-                          label={read(customEndpoints).length > 1 ? `Base URL ${index + 1}` : 'Base URL'}
+                          label={read(customEndpoints).length > 1 ? t(locale, 'provider.baseUrlNamed', { index: index + 1 }) : t(locale, 'provider.baseUrl')}
                           labelHidden
                           placeholder="https://api.example.com/v1 or http://127.0.0.1:11434/v1"
                           value={endpoint.baseUrl}
@@ -6103,8 +6096,8 @@ function AddProviderPage() {
                         <IconButton
                           size="xs"
                           icon="delete"
-                          label={`Remove endpoint ${index + 1}`}
-                          tooltip="Remove endpoint"
+                          label={t(locale, 'provider.removeEndpointNamed', { index: index + 1 })}
+                          tooltip={t(locale, 'tip.removeEndpoint')}
                           onPress={() =>
                             set(customEndpoints, read(customEndpoints).filter((_, position) => position !== index))
                           }
@@ -6112,7 +6105,7 @@ function AddProviderPage() {
                       ) : null}
                     </Row>
                     <Text muted size="xs">
-                      Protocol
+                      {t(locale, 'common.protocol')}
                     </Text>
                     <ProtocolChips
                       active={(id) => endpoint.protocols.includes(id)}
@@ -6127,11 +6120,11 @@ function AddProviderPage() {
                     icon="add"
                     onPress={() => set(customEndpoints, [...read(customEndpoints), { baseUrl: '', protocols: [] }])}
                   >
-                    Add endpoint
+                    {t(locale, 'provider.addEndpoint')}
                   </Button>
                 </Row>
               </FormGroup>
-              <FormGroup title={t(locale, 'add.titleModels')} description="Model IDs, optionally `id | contextWindow | maxOutput | input | output | cacheRead | cacheWrite | name`.">
+              <FormGroup title={t(locale, 'add.titleModels')} description={t(locale, 'desc.modelIds')}>
                 <Textarea
                   label={t(locale, 'add.labelModelIds')}
                   labelHidden
@@ -6140,9 +6133,7 @@ function AddProviderPage() {
                   value={read(customModels)}
                   onChange={(value) => set(customModels, value)}
                 />
-                <Text muted size="xs">
-                  Prices are USD per 1M tokens; an optional trailing name overrides the model id shown to agents. Leave a field empty to skip it.
-                </Text>
+                <Text muted size="xs">{t(locale, 'help.pricesModelName')}</Text>
                 <Row gap="xs" wrap align="center">
                   <Button
                     size="xs"
@@ -6151,7 +6142,7 @@ function AddProviderPage() {
                     disabled={read(fetchingModels) || !read(customEndpoints)[0]?.baseUrl.trim()}
                     onPress={() => void fetchCustomModels()}
                   >
-                    {read(fetchingModels) ? 'Fetching…' : 'Fetch models'}
+                    {read(fetchingModels) ? t(locale, 'models.fetching') : t(locale, 'models.fetch')}
                   </Button>
                 </Row>
               </FormGroup>
@@ -6175,8 +6166,8 @@ function AddProviderPage() {
                   label={t(locale, 'add.labelAuth')}
                   value={read(customUsageDraft).auth}
                   options={[
-                    { value: 'provider-api-key', label: 'Bearer provider key' },
-                    { value: 'none', label: 'No auth' }
+                    { value: 'provider-api-key', label: t(locale, 'opt.bearerKey') },
+                    { value: 'none', label: t(locale, 'opt.noAuth') }
                   ]}
                   onChange={(value) => set(customUsageDraft, { ...read(customUsageDraft), auth: value })}
                 />
@@ -6187,12 +6178,9 @@ function AddProviderPage() {
                   value={read(customUsageDraft).meters}
                   onChange={(value) => set(customUsageDraft, { ...read(customUsageDraft), meters: value })}
                 />
-                <Text muted size="xs">
-                  Map JSON fields with paths like $.data.balance. Set limit, used, or remaining; remaining is derived from
-                  limit minus used.
-                </Text>
+                <Text muted size="xs">{t(locale, 'help.mapJsonFields')}</Text>
               </FormGroup>
-              <FormGroup title={t(locale, 'add.titleKeys')} description="Stored in Orca's secret store.">
+              <FormGroup title={t(locale, 'add.titleKeys')} description={t(locale, 'desc.secretStore')}>
                 <KeyDraftRows
                   drafts={read(customKeys)}
                   taken={existingSecretNames()}
@@ -6200,7 +6188,7 @@ function AddProviderPage() {
                   onRemove={(index) => dropDraft(customKeys, index)}
                 />
                 <Button size="xs" variant="outline" icon="add" onPress={() => appendDraft(customKeys)}>
-                  Add another key
+                  {t(locale, 'provider.addAnotherKey')}
                 </Button>
               </FormGroup>
             </Stack>
@@ -6223,13 +6211,7 @@ function Providers() {
         open={read(providersInfoOpen) ?? ups.length === 0}
         onOpenChange={(open) => set(providersInfoOpen, open)}
       >
-        <Text size="sm">
-          Providers are the model services your agents reach through the gateway — OpenAI, Anthropic, Gemini, a local
-          server, a free web-chat account, or any compatible endpoint. Each owns its endpoints, protocols, model list
-          and key pool. Keys are rotated by priority and weight, stored only as names in Orca's secret store, and a
-          provider is skipped while its circuit is open. Use <Code>Test all</Code> to check connectivity; open a
-          provider's editor to pick which models it offers.
-        </Text>
+        <Text size="sm">{t(locale, 'help.providersIntro')}</Text>
       </InfoBanner>
 
       <Row gap="xs" wrap align="center">
@@ -6239,10 +6221,10 @@ function Providers() {
           icon="add"
           onPress={openAddProvider}
         >
-          Add provider
+          {t(locale, 'add.title')}
         </Button>
         <Button variant="outline" icon="refresh" onPress={() => void testProviders()}>
-          Test all
+          {t(locale, 'providers.testAll')}
         </Button>
       </Row>
 
@@ -6262,10 +6244,10 @@ function Providers() {
 function PolicyCard({ policy, index }: { policy: RequestPolicy; index: number }) {
   const locale = currentLocale()
   const summary = [
-    { label: 'When', value: conditionSummary(policy) },
-    ...(policy.model ? [{ label: 'Default model', value: policy.model }] : []),
-    { label: 'Rewrite', value: rewriteSummary(policy) },
-    { label: 'Fallback', value: fallbackSummary(policy) }
+    { label: t(locale, 'policy.when'), value: conditionSummary(policy) },
+    ...(policy.model ? [{ label: t(locale, 'policy.defaultModelLabel'), value: policy.model }] : []),
+    { label: t(locale, 'policy.rewrite'), value: rewriteSummary(policy) },
+    { label: t(locale, 'policy.fallback'), value: fallbackSummary(policy) }
   ]
   return (
     <Card title={policy.name}>
@@ -6279,15 +6261,15 @@ function PolicyCard({ policy, index }: { policy: RequestPolicy; index: number })
           />
           <Row gap="xs" align="center">
             <Button size="xs" variant="ghost" icon="edit" onPress={() => startEditPolicy(index)}>
-              Edit
+              {t(locale, 'tip.edit')}
             </Button>
-            <IconButton size="xs" icon="delete" label={`Delete policy ${policy.name}`} onPress={() => set(confirmTarget, `policy:${index}`)} />
+            <IconButton size="xs" icon="delete" label={t(locale, 'policy.deleteNamed', { name: policy.name })} onPress={() => set(confirmTarget, `policy:${index}`)} />
           </Row>
         </Row>
         {read(confirmTarget) === `policy:${index}` ? (
           <ConfirmDelete
-            confirmLabel="Delete policy"
-            message={`Delete policy ${policy.name}? Traffic it matched falls through to the next policy.`}
+            confirmLabel={t(locale, 'policy.delete')}
+            message={t(locale, 'policy.deleteConfirm', { name: policy.name })}
             onConfirm={() => {
               set(confirmTarget, '')
               void removePolicy(index)
@@ -6305,20 +6287,20 @@ function PolicyPage() {
   const editing = read(policyEditIndex) >= 0
   return (
     <FullPage
-      title={editing ? `Edit policy · ${read(policyName) || 'policy'}` : 'New policy'}
+      title={editing ? t(locale, 'policy.editTitle', { name: read(policyName) || t(locale, 'policy.defaultName') }) : t(locale, 'policy.newTitle')}
       onBack={cancelPolicyEdit}
       actions={
         <PagePrimary
           icon="check"
-          label={editing ? 'Save policy' : 'Add policy'}
-          short={editing ? 'Save' : 'Add'}
+          label={editing ? t(locale, 'policy.save') : t(locale, 'policy.add')}
+          short={editing ? t(locale, 'common.save') : t(locale, 'models.add')}
           onPress={() => void addPolicy()}
         />
       }
     >
 
         <Stack gap="sm">
-          <Heading level={3}>Match</Heading>
+          <Heading level={3}>{t(locale, 'policy.match')}</Heading>
           <Input label={t(locale, 'policy.policyName')} placeholder="Claude requests" value={read(policyName)} onChange={(value) => set(policyName, value)} />
           <Switch
             label={t(locale, 'policy.matchAll')}
@@ -6326,33 +6308,28 @@ function PolicyPage() {
             onChange={(checked) => set(policyMatchAll, checked)}
           />
           {read(policyMatchAll) ? (
-            <Text muted size="xs">
-              This policy applies to every request that reaches it.
-            </Text>
+            <Text muted size="xs">{t(locale, 'help.matchAll')}</Text>
           ) : (
             <>
-              <Select label={t(locale, 'policy.matchSource')} value={read(policySource)} options={SOURCE_OPTIONS} onChange={(value) => set(policySource, value)} />
+              <Select label={t(locale, 'policy.matchSource')} value={read(policySource)} options={localizedOptions(SOURCE_OPTIONS, locale)} onChange={(value) => set(policySource, value)} />
               <Input label={t(locale, 'policy.field')} placeholder="model" value={read(policyField)} onChange={(value) => set(policyField, value)} />
-              <Select label={t(locale, 'policy.operator')} value={read(policyOperator)} options={operatorOptions()} onChange={(value) => set(policyOperator, value)} />
+              <Select label={t(locale, 'policy.operator')} value={read(policyOperator)} options={operatorOptions(locale)} onChange={(value) => set(policyOperator, value)} />
               <Input label={t(locale, 'policy.value')} placeholder="claude-" value={read(policyValue)} onChange={(value) => set(policyValue, value)} />
             </>
           )}
 
           <Separator />
-          <Heading level={3}>Default model</Heading>
+          <Heading level={3}>{t(locale, 'policy.defaultModelHeading')}</Heading>
           <Input
             label={t(locale, 'policy.defaultModel')}
             placeholder="anthropic/claude-sonnet-4-20250514"
             value={read(policyModel)}
             onChange={(value) => set(policyModel, value)}
           />
-          <Text muted size="xs">
-            Used only when the request has no model set; it is applied before rewrites. Leave blank to route the model the agent sent.
-            A route name works here too.
-          </Text>
+          <Text muted size="xs">{t(locale, 'help.defaultModel')}</Text>
 
           <Separator />
-          <Heading level={3}>Rewrites</Heading>
+          <Heading level={3}>{t(locale, 'policy.rewrites')}</Heading>
           {read(policyRewrites).length ? (
             <Stack gap="sm">
               {read(policyRewrites).map((draft, index) => (
@@ -6365,8 +6342,8 @@ function PolicyPage() {
                       <IconButton
                         size="xs"
                         icon="delete"
-                        label={`Remove rewrite ${index + 1}`}
-                        tooltip="Remove this rewrite"
+                        label={t(locale, 'policy.removeRewriteNamed', { index: index + 1 })}
+                        tooltip={t(locale, 'tip.removeRewrite')}
                         onPress={() => removeRewriteDraft(index)}
                       />
                     </Row>
@@ -6379,7 +6356,7 @@ function PolicyPage() {
                     <Select
                       label={t(locale, 'policy.operation')}
                       value={draft.operation}
-                      options={REWRITE_OPERATIONS}
+                      options={localizedOptions(REWRITE_OPERATIONS, locale)}
                       onChange={(value) => updateRewriteDraft(index, { operation: value })}
                     />
                     {draft.operation !== 'delete' ? (
@@ -6393,7 +6370,7 @@ function PolicyPage() {
                     {draft.operation === 'array-replace' ? (
                       <Input
                         label={t(locale, 'policy.matchValue')}
-                        placeholder="value to replace"
+                        placeholder={t(locale, 'ph.valueToReplace')}
                         value={draft.match}
                         onChange={(value) => updateRewriteDraft(index, { match: value })}
                       />
@@ -6403,26 +6380,19 @@ function PolicyPage() {
               ))}
             </Stack>
           ) : (
-            <Text muted size="xs">
-              No rewrites. The policy can still select a model or attach a fallback.
-            </Text>
+            <Text muted size="xs">{t(locale, 'help.noRewrites')}</Text>
           )}
           <Button size="xs" variant="outline" icon="add" onPress={addRewriteDraft}>
-            Add rewrite
+            {t(locale, 'policy.addRewrite')}
           </Button>
-          <Text muted size="xs">
-            Paths use dot notation. JSON values such as numbers, booleans and objects are parsed automatically.
-          </Text>
+          <Text muted size="xs">{t(locale, 'help.pathsDotNotation')}</Text>
 
           <Separator />
-          <Heading level={3}>Failover</Heading>
-          <Text muted size="xs">
-            A policy fallback runs after the primary target fails. Add routes or raw provider/model
-            targets in the order they should be tried.
-          </Text>
+          <Heading level={3}>{t(locale, 'policy.failover')}</Heading>
+          <Text muted size="xs">{t(locale, 'help.policyFallback')}</Text>
           <Row justify="between" align="center" wrap gap="sm">
             <Text size="xs" weight="semibold">
-              Fallback chain
+              {t(locale, 'policy.fallbackChain')}
             </Text>
             <Button
               size="xs"
@@ -6438,7 +6408,7 @@ function PolicyPage() {
                 }
               }}
             >
-              {read(policyFallbackRaw) ? 'Use target list' : 'Edit as text'}
+              {read(policyFallbackRaw) ? t(locale, 'route.useTargetList') : t(locale, 'route.editAsText')}
             </Button>
           </Row>
           {read(policyFallbackRaw) ? (
@@ -6463,7 +6433,7 @@ function PoliciesCard() {
   return (
     <Card
       title={t(locale, 'policy.globalPolicies')}
-      description="Ordered request matchers. The first one that matches can rewrite the request, set a default model, or append a fallback chain."
+      description={t(locale, 'desc.policies')}
     >
     <Stack gap="md">
       <Row justify="end">
@@ -6476,7 +6446,7 @@ function PoliciesCard() {
             set(policyOpen, true)
           }}
         >
-          New policy
+          {t(locale, 'policy.newTitle')}
         </Button>
       </Row>
       {policyList.length ? (
@@ -6486,9 +6456,7 @@ function PoliciesCard() {
           ))}
         </Stack>
       ) : (
-        <Text muted size="sm">
-          No policies yet. Add one to rewrite a request, set a default model, or append a fallback chain.
-        </Text>
+        <Text muted size="sm">{t(locale, 'help.noPolicies')}</Text>
       )}
     </Stack>
     </Card>
@@ -6534,11 +6502,11 @@ function PolicyFallbackPicker({
   }
   const bulkLabel = needle
     ? allShownChecked
-      ? 'Deselect shown'
-      : 'Select shown'
+      ? t(locale, 'models.deselectShown')
+      : t(locale, 'models.selectShown')
     : allShownChecked
-      ? 'Deselect all'
-      : 'Select all'
+      ? t(locale, 'models.deselectAll')
+      : t(locale, 'models.selectAll')
   const apply = (checked: boolean) => {
     if (checked) {
       const next = [...entries]
@@ -6555,7 +6523,7 @@ function PolicyFallbackPicker({
         label={t(locale, 'routes.filterFallback')}
         labelHidden
         type="search"
-        placeholder="Filter by route or provider/model"
+        placeholder={t(locale, 'ph.filterRoute')}
         value={filter}
         onChange={(value) => set(policyFallbackFilter, value)}
       />
@@ -6566,8 +6534,8 @@ function PolicyFallbackPicker({
       </Row>
       <Text muted size="xs">
         {choices.length
-          ? `${selected} selected${needle ? ` · showing ${shown.length}` : ''}`
-          : 'Add providers and routes first, or use Edit as text.'}
+          ? t(locale, 'route.selectedCount', { selected }) + (needle ? t(locale, 'models.showingSuffix', { count: shown.length }) : '')
+          : t(locale, 'route.addFirst')}
       </Text>
       {entries.length ? (
         <Text size="xs">
@@ -6580,7 +6548,7 @@ function PolicyFallbackPicker({
             {shown.map((choice) => (
               <Checkbox
                 key={choice.value}
-                label={choice.kind === 'route' ? `${choice.label} (route)` : choice.label}
+                label={choice.kind === 'route' ? t(locale, 'route.routeTag', { label: choice.label }) : choice.label}
                 checked={entries.includes(choice.value)}
                 onChange={(checked) => toggle(choice.value, checked)}
               />
@@ -6589,7 +6557,7 @@ function PolicyFallbackPicker({
         </Box>
       ) : (
         <Text muted size="xs">
-          {needle ? 'No targets match the filter.' : 'No routes or provider models yet.'}
+          {needle ? t(locale, 'route.noTargetsMatch') : t(locale, 'route.noneYet')}
         </Text>
       )}
     </Stack>
@@ -6671,11 +6639,11 @@ function RouteTargetPicker({
   const ordered = !read(routeFastest)
   const bulkLabel = needle
     ? allShownChecked
-      ? 'Deselect shown'
-      : 'Select shown'
+      ? t(locale, 'models.deselectShown')
+      : t(locale, 'models.selectShown')
     : allShownChecked
-      ? 'Deselect all'
-      : 'Select all'
+      ? t(locale, 'models.deselectAll')
+      : t(locale, 'models.selectAll')
   return (
     <Stack gap="sm">
       <Row gap="xs" align="center" wrap>
@@ -6684,7 +6652,7 @@ function RouteTargetPicker({
             label={t(locale, 'routes.filterTargets')}
             labelHidden
             type="search"
-            placeholder="Filter by provider or model"
+            placeholder={t(locale, 'ph.filterProvider')}
             value={filter}
             onChange={(value) => set(routeTargetFilter, value)}
           />
@@ -6698,12 +6666,12 @@ function RouteTargetPicker({
           {choices.length
             ? selected === 0
               ? ordered
-                ? 'Tick targets to add them, then set their order below.'
-                : 'Tick any number of targets. Their order is decided at request time.'
+                ? t(locale, 'route.tickTargets')
+                : t(locale, 'route.tickAny')
               : `${selected} of ${choices.length} selected${
-                  newCount ? ` · fetched ${newCount} new model${newCount === 1 ? '' : 's'}` : ''
-                }${needle ? ` · showing ${shown.length}` : ''}`
-            : 'No provider models yet. Add models under Providers first.'}
+                  newCount ? t(locale, newCount === 1 ? 'models.fetchedNewSuffix' : 'models.fetchedNewSuffix_other', { count: newCount }) : ''
+                }${needle ? t(locale, 'models.showingSuffix', { count: shown.length }) : ''}`
+            : t(locale, 'route.noProviderModels')}
         </Text>
       </Row>
       {shown.length ? (
@@ -6718,14 +6686,14 @@ function RouteTargetPicker({
                     onChange={(checked) => toggle(choice, checked)}
                   />
                 </Box>
-                {choice.fetched ? <Badge tone="accent">new</Badge> : null}
+                {choice.fetched ? <Badge tone="accent">{t(locale, 'route.newBadge')}</Badge> : null}
               </Row>
             ))}
           </Stack>
         </Box>
       ) : (
         <Text muted size="xs">
-          {needle ? 'No targets match the filter.' : 'No provider models yet.'}
+          {needle ? t(locale, 'route.noTargetsMatch') : t(locale, 'route.noProviderModelsShort')}
         </Text>
       )}
       {choices.length ? (
@@ -6733,7 +6701,7 @@ function RouteTargetPicker({
           <Stack gap="xs">
             <Row justify="between" align="center" gap="sm" wrap>
               <Text size="xs" weight="semibold">
-                Resolved order
+                {t(locale, 'route.resolvedOrder')}
               </Text>
               <Box width={240}>
                 <Select
@@ -6741,8 +6709,8 @@ function RouteTargetPicker({
                   labelHidden
                   value={ordered ? 'ordered' : 'fastest'}
                   options={[
-                    { value: 'fastest', label: 'Fastest available first' },
-                    { value: 'ordered', label: 'In the order selected' }
+                    { value: 'fastest', label: t(locale, 'route.fastestFirst') },
+                    { value: 'ordered', label: t(locale, 'route.inOrder') }
                   ]}
                   onChange={(value) => set(routeFastest, value === 'fastest')}
                 />
@@ -6750,9 +6718,7 @@ function RouteTargetPicker({
             </Row>
             {ordered ? (
               <>
-                <Text muted size="xs">
-                  Targets are tried from top to bottom. Use the arrows to reorder.
-                </Text>
+                <Text muted size="xs">{t(locale, 'help.targetsOrder')}</Text>
                 {rows.map((row, index) => {
                   const target = chainRowTarget(row)
                   const label = row.provider === ANY_PROVIDER
@@ -6772,7 +6738,7 @@ function RouteTargetPicker({
                         <Button
                           size="xs"
                           variant="ghost"
-                          tooltip="Move up"
+                          tooltip={t(locale, 'tip.moveUp')}
                           disabled={index === 0}
                           onPress={() => moveRow(index, -1)}
                         >
@@ -6783,7 +6749,7 @@ function RouteTargetPicker({
                         <Button
                           size="xs"
                           variant="ghost"
-                          tooltip="Move down"
+                          tooltip={t(locale, 'tip.moveDown')}
                           disabled={index === rows.length - 1}
                           onPress={() => moveRow(index, 1)}
                         >
@@ -6795,9 +6761,7 @@ function RouteTargetPicker({
                 })}
               </>
             ) : (
-              <Text muted size="xs">
-                Fastest first ranks targets at request time. Switch to ordered to set a fixed sequence.
-              </Text>
+              <Text muted size="xs">{t(locale, 'help.fastestFirst')}</Text>
             )}
           </Stack>
         </Box>
@@ -6807,12 +6771,13 @@ function RouteTargetPicker({
 }
 
 function routeRowsSummary(rows: ChainRow[]): string {
+  const locale = currentLocale()
   const labels = rows
     .map((row) => (row.provider === ANY_PROVIDER ? row.model : `${row.provider}/${row.model || '…'}`))
     .filter(Boolean)
-  if (!labels.length) return 'No targets yet. Choose the models this route may use.'
+  if (!labels.length) return t(locale, 'route.noTargets')
   const shown = labels.slice(0, 3).join(' → ')
-  return labels.length > 3 ? `${shown} → +${labels.length - 3} more` : shown
+  return labels.length > 3 ? t(locale, 'route.moreTargets', { shown, count: labels.length - 3 }) : shown
 }
 
 function RouteTargetsPage() {
@@ -6820,21 +6785,19 @@ function RouteTargetsPage() {
   const name = read(routeName).trim()
   return (
     <FullPage
-      title={name ? `Targets · ${name}` : 'Targets'}
+      title={name ? t(locale, 'route.targetsTitle', { name }) : t(locale, 'route.targets')}
       onBack={() => set(routeTargetsOpen, false)}
       actions={
         <PagePrimary
           icon="check"
           label={t(locale, 'common.done')}
-          short="Done"
+          short={t(locale, 'common.done')}
           onPress={() => set(routeTargetsOpen, false)}
         />
       }
     >
       <Row justify="between" align="center" wrap gap="sm">
-        <Text muted size="xs">
-          Choose the provider/model targets this route may use.
-        </Text>
+        <Text muted size="xs">{t(locale, 'help.routeTargets')}</Text>
         <Button
           size="xs"
           variant="ghost"
@@ -6842,7 +6805,7 @@ function RouteTargetsPage() {
           disabled={read(globalModelsFetching)}
           onPress={() => void fetchRouteModels()}
         >
-          {read(globalModelsFetching) ? 'Fetching...' : 'Fetch all models from all providers'}
+          {read(globalModelsFetching) ? t(locale, 'models.fetchingEllipsis') : t(locale, 'route.fetchAll')}
         </Button>
       </Row>
       <RouteTargetPicker
@@ -6866,20 +6829,20 @@ function RouteFormPage() {
   const preview = previewChain('', rows, read(providers), read(aliases), disabledProviderNames())
   return (
     <FullPage
-      title={editing ? `Edit route · ${read(routeName)}` : 'New route'}
+      title={editing ? t(locale, 'route.editTitle', { name: read(routeName) }) : t(locale, 'route.newTitle')}
       onBack={resetRouteForm}
       actions={
         <PagePrimary
           icon="check"
-          label={editing ? 'Save route' : 'Add route'}
-          short={editing ? 'Save' : 'Add'}
+          label={editing ? t(locale, 'route.save') : t(locale, 'route.add')}
+          short={editing ? t(locale, 'common.save') : t(locale, 'models.add')}
           onPress={() => void saveRoute()}
         />
       }
     >
       <Stack gap="xs">
         <Text size="xs" muted>
-          Model alias
+          {t(locale, 'routes.modelAlias')}
         </Text>
         <Input
           label={t(locale, 'routes.modelAlias')}
@@ -6888,18 +6851,16 @@ function RouteFormPage() {
           value={read(routeName)}
           onChange={(value) => set(routeName, value)}
         />
-        <Text muted size="xs">
-          The model name agents send.
-        </Text>
+        <Text muted size="xs">{t(locale, 'help.routeModelName')}</Text>
       </Stack>
 
       <Stack gap="xs">
         <Row justify="between" align="center" wrap gap="sm">
           <Text size="sm" weight="semibold">
-            Targets
+            {t(locale, 'route.targets')}
           </Text>
           <Button size="xs" variant="outline" icon="search" onPress={() => set(routeTargetsOpen, true)}>
-            Choose targets
+            {t(locale, 'route.chooseTargets')}
           </Button>
         </Row>
         <Text muted size="xs">
@@ -6924,26 +6885,21 @@ function RouteFormPage() {
         value={read(routeRetries)}
         onChange={(value) => set(routeRetries, value)}
       />
-      <Text muted size="xs">
-        Number of attempts on the same target before moving to the next.
-      </Text>
+      <Text muted size="xs">{t(locale, 'help.retriesPerTarget')}</Text>
 
       <Separator />
       <Select
         label={t(locale, 'routes.vpnProxy')}
         value={read(routeVpn) || 'direct'}
         options={[
-          { value: 'direct', label: 'Direct (no VPN)' },
+          { value: 'direct', label: t(locale, 'route.direct') },
           ...vpnServers()
             .filter((server) => server.enabled !== false)
             .map((server) => ({ value: server.id, label: server.name }))
         ]}
         onChange={(value) => set(routeVpn, value === 'direct' ? '' : value)}
       />
-      <Text muted size="xs">
-        All upstream calls for this route — including streams — go through the selected server. Other routes stay
-        direct. Add servers under Settings.
-      </Text>
+      <Text muted size="xs">{t(locale, 'help.routeVpn')}</Text>
     </FullPage>
   )
 }
@@ -6972,7 +6928,7 @@ function RoutesPane() {
               ))}
             </Stack>
             <Button size="xs" variant="outline" onPress={() => void dismissMigrationReport()}>
-              Dismiss
+              {t(locale, 'common.dismiss')}
             </Button>
           </Stack>
         </Card>
@@ -6991,7 +6947,7 @@ function RoutesPane() {
             set(routeOpen, true)
           }}
         >
-          New route
+          {t(locale, 'route.newTitle')}
         </Button>
       </Row>
 
@@ -7012,16 +6968,16 @@ function RoutesPane() {
                       </Badge>
                       {route.vpn ? (
                         <Badge tone="accent">
-                          {`VPN: ${vpnServers().find((server) => server.id === route.vpn)?.name ?? route.vpn}`}
+                          {t(locale, 'route.vpnNamed', { name: vpnServers().find((server) => server.id === route.vpn)?.name ?? route.vpn ?? '' })}
                         </Badge>
                       ) : null}
                       {read(routeRequests)[route.name] ? (
-                        <Badge tone="neutral">{`${read(routeRequests)[route.name]} requests`}</Badge>
+                        <Badge tone="neutral">{t(locale, 'route.requestsBadge', { count: read(routeRequests)[route.name] })}</Badge>
                       ) : null}
                       {read(routeFailovers)[route.name] ? (
                         <Badge tone="warning">{`${read(routeFailovers)[route.name]} failovers`}</Badge>
                       ) : null}
-                      {route.enabled === false ? <Badge tone="neutral">disabled</Badge> : null}
+                      {route.enabled === false ? <Badge tone="neutral">{t(locale, 'common.disabled')}</Badge> : null}
                     </Row>
                     <Text muted size="xs" truncate>
                       {routeTargetSummary(route)}
@@ -7033,14 +6989,14 @@ function RoutesPane() {
                     <IconButton
                       size="xs"
                       icon="edit"
-                      label={`Edit route ${route.name}`}
-                      tooltip="Edit route"
+                      label={t(locale, 'route.editNamed', { name: route.name })}
+                      tooltip={t(locale, 'tip.editRoute')}
                       onPress={() => startEditRoute(route)}
                     />
                     <IconButton
                       size="xs"
                       icon="delete"
-                      label={`Delete route ${route.name}`}
+                      label={t(locale, 'route.deleteNamed', { name: route.name })}
                       onPress={() => set(confirmTarget, `route:${route.name}`)}
                     />
                   </Row>
@@ -7048,8 +7004,8 @@ function RoutesPane() {
               </Box>
               {read(confirmTarget) === `route:${route.name}` ? (
                 <ConfirmDelete
-                  confirmLabel="Delete route"
-                  message={`Delete route ${route.name}? Agents sending this model name will no longer route.`}
+                  confirmLabel={t(locale, 'provider.deleteRoute')}
+                  message={t(locale, 'route.deleteConfirm', { name: route.name })}
                   onConfirm={() => {
                     set(confirmTarget, '')
                     void removeRoute(route.name)
@@ -7073,11 +7029,12 @@ function healthTone(state?: ProviderHealthView['state']): Tone {
 }
 
 function healthLabel(state?: ProviderHealthView['state']) {
-  if (state === 'healthy') return 'healthy'
-  if (state === 'open') return 'circuit open'
-  if (state === 'degraded') return 'degraded'
-  if (state === 'stale') return 'stale'
-  return 'unknown'
+  const locale = currentLocale()
+  if (state === 'healthy') return t(locale, 'health.healthy')
+  if (state === 'open') return t(locale, 'health.open')
+  if (state === 'degraded') return t(locale, 'health.degraded')
+  if (state === 'stale') return t(locale, 'health.stale')
+  return t(locale, 'health.unknown')
 }
 
 function Routing() {
@@ -7094,14 +7051,10 @@ function Routing() {
       >
         <Stack gap="sm">
           <Text size="sm">
-            A route is the model name your agents send — like <Code>smart</Code> or <Code>fast</Code> — backed by one or
-            more <Code>provider/model</Code> targets. Routes are the only way to fail over across providers: if a
-            target fails or is rate-limited, the gateway moves to the next one.
+            {t(locale, 'help.routeIntro')}<Code>smart</Code>{t(locale, 'help.routeOr')}<Code>fast</Code>{t(locale, 'help.routeBackedBy')}<Code>provider/model</Code>{t(locale, 'help.routeTargetsTail')}
           </Text>
           <Text size="sm">
-            Try sequence picks fastest healthy first, by measured latency and circuit state, or the order you selected.
-            A plain model name that isn't a route resolves to one provider/model and retries only that target. To add
-            fallback after it, attach a <Code>Global Policy</Code> under Settings.
+            {t(locale, 'help.trySequenceBody')}<Code>Global Policy</Code>{t(locale, 'help.trySequenceTail')}
           </Text>
         </Stack>
       </InfoBanner>
@@ -7125,14 +7078,9 @@ function Settings() {
         onOpenChange={(open) => set(settingsInfoOpen, open)}
       >
         <Stack gap="sm">
+          <Text size="sm">{t(locale, 'help.settingsGlobal')}</Text>
           <Text size="sm">
-            Everything here is global: it applies to every provider and route. Global Policies are matched in order and
-            can rewrite a request or append a fallback chain. The other cards control request optimization, key
-            scheduling and circuit breaking, client API keys for tools outside Orca, and config import/export.
-          </Text>
-          <Text size="sm">
-            Per-provider endpoints, models and keys live under <Code>Providers</Code>; the model names your agents send
-            live under <Code>Routing</Code>.
+            {t(locale, 'help.liveUnderProviders')}<Code>Providers</Code>{t(locale, 'help.liveUnderRouting')}<Code>Routing</Code>{t(locale, 'help.liveUnderEnd')}
           </Text>
         </Stack>
       </InfoBanner>
@@ -7192,18 +7140,17 @@ function RequestOptimization() {
   return (
     <Card
       title={t(locale, 'opt.title')}
-      description="Opt-in prompt compression, failover context relay, and a response cache. When off, the gateway forwards your payload unchanged."
+      description={t(locale, 'desc.optimization')}
     >
       <Stack gap="sm">
-        <Heading level={3}>Prompt compression</Heading>
+        <Heading level={3}>{t(locale, 'opt.promptCompression')}</Heading>
         <Switch
           label={t(locale, 'opt.compressPrompts')}
           checked={compression.enabled === true}
           onChange={(checked) => saveCompression({ enabled: checked })}
         />
         <Text muted size="xs">
-          Trims whitespace, ANSI codes and old tool output before forwarding. Code fences, inline code, URLs, whole JSON
-          payloads and recent turns are left intact. Send <Code>x-router-compression: off</Code> on a request to skip it.
+          {t(locale, 'help.compressionBody')}<Code>x-router-compression: off</Code>{t(locale, 'help.compressionTail')}
         </Text>
 
         {compression.enabled ? (
@@ -7212,9 +7159,9 @@ function RequestOptimization() {
               label={t(locale, 'opt.compressionMode')}
               value={compression.mode ?? 'lite'}
               options={[
-                { value: 'lite', label: 'Lite — whitespace and ANSI only' },
-                { value: 'standard', label: 'Standard — also caps old plain-text tool output' },
-                { value: 'aggressive', label: 'Aggressive — also shortens old turns' }
+                { value: 'lite', label: t(locale, 'opt.modeLite') },
+                { value: 'standard', label: t(locale, 'opt.modeStandard') },
+                { value: 'aggressive', label: t(locale, 'opt.modeAggressive') }
               ]}
               onChange={(value) => saveCompression({ mode: value as NonNullable<RouterConfig['compression']>['mode'] })}
             />
@@ -7239,16 +7186,13 @@ function RequestOptimization() {
         ) : null}
 
         <Separator />
-        <Heading level={3}>Context relay</Heading>
+        <Heading level={3}>{t(locale, 'opt.contextRelayTitle')}</Heading>
         <Switch
           label={t(locale, 'opt.contextRelay')}
           checked={relay.enabled === true}
           onChange={(checked) => saveRelay({ enabled: checked })}
         />
-        <Text muted size="xs">
-          When a request moves to another target, replace older turns with deterministic one-line handoff digests. No
-          extra model call; the next provider sees the same recent turns and a compact history.
-        </Text>
+        <Text muted size="xs">{t(locale, 'help.relay')}</Text>
 
         {relay.enabled ? (
           <>
@@ -7256,9 +7200,9 @@ function RequestOptimization() {
               label={t(locale, 'opt.whenToRelay')}
               value={relay.trigger ?? 'failover'}
               options={[
-                { value: 'failover', label: 'Only after moving to another target' },
-                { value: 'always', label: 'Every request' },
-                { value: 'both', label: 'Failover or when the prompt is large' }
+                { value: 'failover', label: t(locale, 'opt.relayFailover') },
+                { value: 'always', label: t(locale, 'opt.relayAlways') },
+                { value: 'both', label: t(locale, 'opt.relayBoth') }
               ]}
               onChange={(value) => saveRelay({ trigger: value as NonNullable<RouterConfig['contextRelay']>['trigger'] })}
             />
@@ -7278,16 +7222,14 @@ function RequestOptimization() {
         ) : null}
 
         <Separator />
-        <Heading level={3}>Response cache</Heading>
+        <Heading level={3}>{t(locale, 'opt.responseCacheTitle')}</Heading>
         <Switch
           label={t(locale, 'opt.responseCache')}
           checked={cache.enabled === true}
           onChange={(checked) => saveCache({ enabled: checked })}
         />
         <Text muted size="xs">
-          Replay an identical successful response without calling upstream. The cache is scoped by client protocol,
-          stream mode and resolved provider/model. Tools, images and requests above the temperature limit are skipped.
-          Send <Code>x-router-cache: off</Code> to bypass it.
+          {t(locale, 'help.cacheBody')}<Code>x-router-cache: off</Code>{t(locale, 'help.cacheTail')}
         </Text>
 
         {cache.enabled ? (
@@ -7296,8 +7238,8 @@ function RequestOptimization() {
               label={t(locale, 'opt.matchMode')}
               value={cache.mode ?? 'exact'}
               options={[
-                { value: 'exact', label: 'Exact — canonical request hash' },
-                { value: 'semantic', label: 'Semantic — also use embeddings' }
+                { value: 'exact', label: t(locale, 'opt.cacheExact') },
+                { value: 'semantic', label: t(locale, 'opt.cacheSemantic') }
               ]}
               onChange={(value) => saveCache({ mode: value as NonNullable<RouterConfig['responseCache']>['mode'] })}
             />
@@ -7312,7 +7254,7 @@ function RequestOptimization() {
                 <Select
                   label={t(locale, 'opt.embeddingProvider')}
                   value={cache.embeddingProvider ?? ''}
-                  placeholder="Choose an OpenAI-compatible provider"
+                  placeholder={t(locale, 'ph.chooseProvider')}
                   options={providerOptions}
                   onChange={(value) => saveCache({ embeddingProvider: value })}
                 />
@@ -7328,10 +7270,7 @@ function RequestOptimization() {
                   value={String(cache.threshold ?? 0.95)}
                   onChange={(value) => saveCache({ threshold: numberFrom(value, cache.threshold) })}
                 />
-                <Text muted size="xs">
-                  Semantic mode calls the embedding model on a cache miss, then compares against stored prompts for the
-                  same target. Higher thresholds mean fewer, safer hits.
-                </Text>
+                <Text muted size="xs">{t(locale, 'help.cacheSemantic')}</Text>
               </>
             ) : null}
             <Switch
@@ -7345,9 +7284,7 @@ function RequestOptimization() {
               value={String(cache.maxTemperature ?? 0)}
               onChange={(value) => saveCache({ maxTemperature: numberFrom(value, cache.maxTemperature) })}
             />
-            <Text muted size="xs">
-              Requests above this temperature are treated as non-deterministic and are not cached. Default 0.
-            </Text>
+            <Text muted size="xs">{t(locale, 'help.cacheTemperature')}</Text>
           </>
         ) : null}
       </Stack>
@@ -7356,6 +7293,7 @@ function RequestOptimization() {
 }
 
 function AgentRow({ route }: { route: AgentRoute }) {
+  const locale = currentLocale()
   return (
     <Stack gap="xs">
       <Row justify="between" align="center" gap="sm">
@@ -7370,7 +7308,7 @@ function AgentRow({ route }: { route: AgentRoute }) {
       {route.globalCapable ? (
         <Row justify="between" align="center" gap="sm">
           <Text size="xs" muted>
-            Write global config
+            {t(locale, 'agents.writeGlobalConfig')}
           </Text>
           <Switch
             label={'\u200B'}
@@ -7407,30 +7345,27 @@ function AgentModelOrderPage() {
         <PagePrimary
           icon="check"
           label={t(locale, 'routes.saveModelOrder')}
-          short="Save"
+          short={t(locale, 'common.save')}
           onPress={() => void saveAgentModelOrder()}
         />
       }
     >
-      <Text muted size="xs">
-        The top model is the default agents start on (Codex's priority 1, Pi's defaultModel). Every router model is
-        listed; move the one you want to the top.
-      </Text>
+      <Text muted size="xs">{t(locale, 'help.modelOrderTop')}</Text>
 
       <Input
         label={t(locale, 'routes.filterModels')}
         labelHidden
         type="search"
-        placeholder="Filter models by name or id"
+        placeholder={t(locale, 'ph.filterModelsNameId')}
         value={filter}
         onChange={(value) => set(agentModelOrderFilter, value)}
       />
       <Text muted size="xs">
         {draft.length
           ? needle
-            ? `${orderedShown.length} of ${draft.length} model${draft.length === 1 ? '' : 's'} shown`
-            : `${draft.length} model${draft.length === 1 ? '' : 's'} · top is the default`
-          : 'No router models available yet.'}
+            ? t(locale, draft.length === 1 ? 'agents.shownCount' : 'agents.shownCount_other', { shown: orderedShown.length, total: draft.length })
+            : t(locale, draft.length === 1 ? 'agents.totalModels' : 'agents.totalModels_other', { count: draft.length })
+          : t(locale, 'agents.noRouterModelsAvailable')}
       </Text>
       <Stack gap="xs">
         {orderedShown.map((id) => {
@@ -7440,16 +7375,16 @@ function AgentModelOrderPage() {
               <Row justify="between" align="center" gap="sm">
                 <Box grow minWidth={0}>
                   <Row gap="xs" align="center">
-                    {index === 0 ? <Badge tone="accent">default</Badge> : null}
+                    {index === 0 ? <Badge tone="accent">{t(locale, 'agents.defaultBadge')}</Badge> : null}
                     <Text size="xs" truncate>{labelFor(id)}</Text>
                   </Row>
                   {labelFor(id) === id ? null : <Text muted size="xs" truncate>{id}</Text>}
                 </Box>
                 <Box shrink={false}>
                   <Row gap="xs">
-                    <Button size="xs" variant="ghost" tooltip="Set as default" disabled={index === 0} onPress={() => pinAgentModelOrder(index)}>⤒</Button>
-                    <Button size="xs" variant="ghost" tooltip="Move up" disabled={index === 0} onPress={() => moveAgentModelOrder(index, -1)}>↑</Button>
-                    <Button size="xs" variant="ghost" tooltip="Move down" disabled={index === draft.length - 1} onPress={() => moveAgentModelOrder(index, 1)}>↓</Button>
+                    <Button size="xs" variant="ghost" tooltip={t(locale, 'tip.setDefault')} disabled={index === 0} onPress={() => pinAgentModelOrder(index)}>⤒</Button>
+                    <Button size="xs" variant="ghost" tooltip={t(locale, 'tip.moveUp')} disabled={index === 0} onPress={() => moveAgentModelOrder(index, -1)}>↑</Button>
+                    <Button size="xs" variant="ghost" tooltip={t(locale, 'tip.moveDown')} disabled={index === draft.length - 1} onPress={() => moveAgentModelOrder(index, 1)}>↓</Button>
                   </Row>
                 </Box>
               </Row>
@@ -7473,30 +7408,26 @@ function AgentModelOrderCard() {
   const first = order.find((id) => byId.has(id)) ?? choices[0]?.id
   const summary = first
     ? (byId.get(first) ?? first)
-    : 'No router models yet'
+    : t(locale, 'agents.noRouterModels')
   const count = choices.length ? ` · ${t(locale, choices.length === 1 ? 'provider.modelCount' : 'provider.modelCount_other', { count: choices.length })}` : ''
   return (
     <Box border="neutral" radius="md" padding="sm">
       <Collapsible
         title={t(locale, 'routes.modelOrderForAgents')}
-        description={`Default: ${summary}${count}`}
+        description={t(locale, 'agents.modelOrderDefault', { summary, count })}
         open={read(agentModelOrderCardOpen)}
         onChange={(open) => set(agentModelOrderCardOpen, open)}
       >
         <Stack gap="sm">
           <Row justify="between" align="center" gap="sm" wrap>
             <Box grow minWidth={0}>
-              <Text size="xs" muted>Top model is the default agents start on; the list is the order their pickers show.</Text>
+              <Text size="xs" muted>{t(locale, 'help.modelOrderCard')}</Text>
             </Box>
             <Button size="xs" variant="outline" onPress={() => openAgentModelOrder()}>
-              Edit order
+              {t(locale, 'agents.editOrder')}
             </Button>
           </Row>
-          <Text muted size="xs">
-            Every enabled provider's models, routes and aliases are in the list. Removing or disabling a provider or model
-            takes it out of the list, so the default never points at a dead model. Agent-specific pins keep winning over
-            this order.
-          </Text>
+          <Text muted size="xs">{t(locale, 'help.modelOrderList')}</Text>
         </Stack>
       </Collapsible>
     </Box>
@@ -7518,13 +7449,7 @@ function Profiles() {
         open={read(profilesInfoOpen) ?? agents.length === 0}
         onOpenChange={(open) => set(profilesInfoOpen, open)}
       >
-        <Text size="sm">
-          This is the list of coding agents Orca can launch. While the gateway is running, each enabled agent is pointed
-          at it at launch: env-based agents get the gateway address and auth, and OpenCode and Codex also get a
-          generated list of your providers and models. Turn an agent off to leave it on its own settings. The
-          "Write global config" switch is separate and off by default: it publishes the provider into that agent's own
-          config file, so plain terminal sessions outside Orca use it too.
-        </Text>
+        <Text size="sm">{t(locale, 'help.agentsIntro')}</Text>
       </InfoBanner>
 
       <AgentModelOrderCard />
@@ -7541,16 +7466,14 @@ function Profiles() {
             </Stack>
           ) : (
             <Callout tone="neutral" title={t(locale, 'agents.noAgentsDetected')}>
-              <Text size="sm">
-                Orca did not find any coding agents on PATH. Install one, restart Orca, and it appears here.
-              </Text>
+              <Text size="sm">{t(locale, 'help.noAgents')}</Text>
             </Callout>
           )}
 
           {others.length ? (
             <Collapsible
               title={t(locale, 'agents.otherOrcaAgents')}
-              description={`${others.length} not detected on this machine`}
+              description={t(locale, 'agents.notDetected', { count: others.length })}
               open={read(agentsOtherOpen)}
               onChange={(open) => set(agentsOtherOpen, open)}
             >
@@ -7569,7 +7492,7 @@ function Profiles() {
       {agents.length ? (
         <Text muted size="xs">
           {enabledCount} of {agents.length} agents routed through the gateway
-          {globalCount ? `; ${globalCount} also publish a global config.` : '.'}
+          {globalCount ? t(locale, 'agents.globalConfigCount', { count: globalCount }) : t(locale, 'agents.globalConfigNone')}
         </Text>
       ) : null}
     </Stack>
@@ -7586,7 +7509,7 @@ function ClientKeyPage() {
         <PagePrimary
           icon="add"
           label={t(locale, 'clientKeys.createKey')}
-          short="Create"
+          short={t(locale, 'clientKeys.createShort')}
           onPress={() => void createClientKey()}
         />
       }
@@ -7604,9 +7527,7 @@ function ClientKeyPage() {
         value={read(clientKeyLimits)}
         onChange={(value) => set(clientKeyLimits, value)}
       />
-      <Text muted size="xs">
-        Optional. Requests rpm/rph/rpd, tokens tpm/tph/tpd, images ipm/iph/ipd, or quotas maxRequests / maxTokens.
-      </Text>
+      <Text muted size="xs">{t(locale, 'help.keyLimitsOptional')}</Text>
     </FullPage>
   )
 }
@@ -7617,15 +7538,12 @@ function ClientAccess() {
     <Stack gap="sm">
       <Row justify="end">
         <Button variant="solid" tone="accent" icon="add" onPress={() => set(clientKeyOpen, true)}>
-          Create client key
+          {t(locale, 'clientKeys.create')}
         </Button>
       </Row>
 
       {read(clientKeys).length === 0 ? (
-        <Text muted size="sm">
-          No client keys yet. These are bearer keys for tools outside Orca — scripts, other editors, shared machines.
-          Orca-launched agents use the internal launch token and need none.
-        </Text>
+        <Text muted size="sm">{t(locale, 'help.noClientKeys')}</Text>
       ) : (
         <Stack gap="xs">
           {read(clientKeys).map((key) => (
@@ -7640,12 +7558,12 @@ function ClientAccess() {
                       <Badge tone={key.enabled ? 'success' : 'neutral'}>{key.enabled ? t(locale, 'clientKey.active') : t(locale, 'clientKey.disabled')}</Badge>
                     </Row>
                   </Box>
-                  <IconButton size="xs" icon="delete" label={`Revoke key ${key.id}`} onPress={() => set(confirmTarget, `clientKey:${key.id}`)} />
+                  <IconButton size="xs" icon="delete" label={t(locale, 'clientKeys.revokeNamed', { id: key.id })} onPress={() => set(confirmTarget, `clientKey:${key.id}`)} />
                 </Row>
                 {read(confirmTarget) === `clientKey:${key.id}` ? (
                   <ConfirmDelete
-                    confirmLabel="Revoke key"
-                    message={`Revoke ${key.name}? Tools using it lose access immediately.`}
+                    confirmLabel={t(locale, 'clientKeys.revoke')}
+                    message={t(locale, 'clientKeys.revokeConfirm', { name: key.name })}
                     onConfirm={() => {
                       set(confirmTarget, '')
                       void revokeClientKey(key.id)
@@ -7657,8 +7575,8 @@ function ClientAccess() {
                   {key.id}
                 </Text>
                 <Text muted size="xs">
-                  {key.expiresAt ? `Expires ${key.expiresAt}` : 'No expiry'}
-                  {key.limits && Object.keys(key.limits).length ? ` · Limits ${JSON.stringify(key.limits)}` : ''}
+                  {key.expiresAt ? t(locale, 'clientKeys.expires', { date: key.expiresAt }) : t(locale, 'clientKeys.noExpiry')}
+                  {key.limits && Object.keys(key.limits).length ? t(locale, 'clientKeys.limitsSuffix', { limits: JSON.stringify(key.limits) }) : ''}
                 </Text>
               </Stack>
             </Box>
@@ -7670,9 +7588,7 @@ function ClientAccess() {
         <Callout tone="accent" title={t(locale, 'clientKeys.copyNow')}>
           <Stack gap="xs">
             <Code block>{read(createdKey)}</Code>
-            <Text muted size="xs">
-              Stored only as an Orca secret. Revoke it here if it leaks.
-            </Text>
+            <Text muted size="xs">{t(locale, 'help.clientKeySecret')}</Text>
           </Stack>
         </Callout>
       ) : null}
@@ -7694,34 +7610,30 @@ function Logs() {
       >
         <Stack gap="xs">
           <Text size="sm">
-            Each line is one request: the model sent, the provider/model that served it, the key used, status, latency
-            and any failover. Search that text directly, or narrow it with <Code>field=value</Code> or{' '}
-            <Code>field:value</Code>.
+            {t(locale, 'help.logEachBody')}<Code>field=value</Code>{t(locale, 'help.logEachOr')}<Code>field:value</Code>{t(locale, 'help.logEachEnd')}
           </Text>
           <Stack gap="xs">
             <Code>provider=openai</Code>
-            <Text muted size="xs">Requests sent to that provider.</Text>
+            <Text muted size="xs">{t(locale, 'help.logExampleProvider')}</Text>
           </Stack>
           <Stack gap="xs">
             <Code>route=fast status=4xx</Code>
-            <Text muted size="xs">Two terms with no operator mean AND.</Text>
+            <Text muted size="xs">{t(locale, 'help.logTwoTerms')}</Text>
           </Stack>
           <Stack gap="xs">
             <Code>provider=openai OR status=429</Code>
-            <Text muted size="xs">Either condition. Also AND, NOT, &amp;&amp;, || and !.</Text>
+            <Text muted size="xs">{t(locale, 'help.logEither')}</Text>
           </Stack>
           <Stack gap="xs">
             <Code>(provider=openai OR key=key-1) AND status=4xx</Code>
-            <Text muted size="xs">Group with parentheses. <Code>NOT error=</Code> finds requests without an error.</Text>
+            <Text muted size="xs">{t(locale, 'logs.groupParens')}<Code>NOT error=</Code>{t(locale, 'logs.notErrorFinds')}</Text>
           </Stack>
           <Stack gap="xs">
             <Code>latency&gt;2000 tokens&gt;10000</Code>
-            <Text muted size="xs">Numeric fields take &gt;, &gt;=, &lt; and &lt;=.</Text>
+            <Text muted size="xs">{t(locale, 'logs.numericFields')}</Text>
           </Stack>
           <Text muted size="xs">
-            Fields: provider, route, agent, model, request, target, key, status, error, code, policy, protocol, stream,
-            latency, tokens, input, output, cost, bytes, attempts, cache. Quote values with spaces, e.g.{' '}
-            <Code>error="all keys exhausted"</Code>.
+            {t(locale, 'help.logFieldsBody')}<Code>error="all keys exhausted"</Code>{t(locale, 'help.logFieldsEnd')}
           </Text>
         </Stack>
       </InfoBanner>
@@ -7729,12 +7641,12 @@ function Logs() {
       <Stack gap="xs">
         <Row justify="between" align="center" gap="xs">
           <Row gap="sm" align="center">
-            <Heading level={2}>Request log</Heading>
+            <Heading level={2}>{t(locale, 'logs.requestLog')}</Heading>
             {summary ? <Text muted size="xs" truncate>{summary}</Text> : null}
           </Row>
           <Row gap="xs" align="center">
-            <IconButton size="xs" variant="ghost" icon="download" label={t(locale, 'logs.exportRequestLog')} tooltip="Export CSV" disabled={!entries.length} onPress={exportLogsCsv} />
-            <IconButton size="xs" variant="ghost" icon="delete" label={t(locale, 'logs.clearRequestLog')} tooltip="Clear" disabled={!entries.length} onPress={() => void clearLogs()} />
+            <IconButton size="xs" variant="ghost" icon="download" label={t(locale, 'logs.exportRequestLog')} tooltip={t(locale, 'tip.exportCsv')} disabled={!entries.length} onPress={exportLogsCsv} />
+            <IconButton size="xs" variant="ghost" icon="delete" label={t(locale, 'logs.clearRequestLog')} tooltip={t(locale, 'tip.clear')} disabled={!entries.length} onPress={() => void clearLogs()} />
           </Row>
         </Row>
         <Row gap="xs" wrap align="center">
@@ -7744,7 +7656,7 @@ function Logs() {
             tone={read(logErrorsOnly) ? 'accent' : 'neutral'}
             onPress={() => set(logErrorsOnly, !read(logErrorsOnly))}
           >
-            Errors only
+            {t(locale, 'logs.errorsOnly')}
           </Button>
           <Button
             size="xs"
@@ -7752,7 +7664,7 @@ function Logs() {
             tone={read(logLive) ? 'accent' : 'neutral'}
             onPress={() => toggleLogLive(!read(logLive))}
           >
-            Live
+            {t(locale, 'logs.live')}
           </Button>
           <Button
             size="xs"
@@ -7760,7 +7672,7 @@ function Logs() {
             tone={read(config)?.persistLogs ? 'accent' : 'neutral'}
             onPress={() => void saveConfig((next) => { next.persistLogs = next.persistLogs !== true })}
           >
-            Save logs
+            {t(locale, 'logs.save')}
           </Button>
         </Row>
       </Stack>
@@ -7770,7 +7682,7 @@ function Logs() {
           label={t(locale, 'logs.searchPlaceholder')}
           labelHidden
           type="search"
-          placeholder="Search logs .. provider=openrouter AND status=529"
+          placeholder={t(locale, 'ph.searchLogs')}
           value={read(logSearch)}
           onChange={(value) => set(logSearch, value)}
         />
@@ -7785,14 +7697,14 @@ function Logs() {
       ) : shown.length === 0 ? (
         <EmptyState
           title={t(locale, 'logs.noMatchingRequests')}
-          description="Fields: provider, route, agent, model, request, target, key, status, error, code, policy, protocol, stream, latency, tokens, input, output, cost, bytes, attempts, cache. Combine with AND / OR / NOT, parentheses and numeric comparisons."
+          description={t(locale, 'help.logFields')}
           icon="search"
         >
           <Button variant="outline" onPress={() => {
             set(logSearch, '')
             set(logErrorsOnly, false)
           }}>
-            Reset
+            {t(locale, 'common.reset')}
           </Button>
         </EmptyState>
       ) : (
@@ -7817,18 +7729,18 @@ function Import() {
     <Stack gap="md">
       <Row justify="between" align="center" gap="sm" wrap>
         <Button variant="outline" icon="download" onPress={() => void exportConfig()}>
-          Export config
+          {t(locale, 'settings.exportConfig')}
         </Button>
         <Button variant="outline" icon="refresh" onPress={() => void checkLocalRouters()} disabled={isDetecting}>
-          {isDetecting ? 'Detecting…' : 'Detect local routers'}
+          {isDetecting ? t(locale, 'import.detecting') : t(locale, 'import.detect')}
         </Button>
         <Button variant="outline" icon="refresh" onPress={() => void refreshModelsDevCatalog()}>
-          Refresh models.dev
+          {t(locale, 'settings.refreshCatalog')}
         </Button>
       </Row>
 
       <Row justify="between" align="center" wrap gap="sm">
-        <Text size="sm">Merge with current config</Text>
+        <Text size="sm">{t(locale, 'import.mergeCurrent')}</Text>
         <Switch
           label={t(locale, 'import.merge')}
           checked={read(importMerge)}
@@ -7839,7 +7751,7 @@ function Import() {
       <Stack gap="sm">
         <Textarea
           label={t(locale, 'import.configJson')}
-          placeholder="Paste config JSON (Claude Code Router, OmniRoute, or native format)"
+          placeholder={t(locale, 'ph.pasteConfig')}
           rows={6}
           value={read(importJsonText)}
           onChange={(value) => set(importJsonText, value)}
@@ -7852,10 +7764,10 @@ function Import() {
             disabled={!read(importJsonText).trim()}
             onPress={() => void importJson()}
           >
-            Import JSON
+            {t(locale, 'import.json')}
           </Button>
           <Button variant="ghost" disabled={!read(importJsonText)} onPress={() => set(importJsonText, '')}>
-            Clear
+            {t(locale, 'tip.clear')}
           </Button>
         </Row>
 
@@ -7865,7 +7777,7 @@ function Import() {
           <Box grow>
             <Input
               label={t(locale, 'import.fromFilePath')}
-              placeholder="Path to .sqlite or .json file"
+              placeholder={t(locale, 'ph.pathToFile')}
               value={read(importPathText)}
               onChange={(value) => set(importPathText, value)}
             />
@@ -7875,7 +7787,7 @@ function Import() {
             disabled={!read(importPathText).trim()}
             onPress={() => void importPath()}
           >
-            Load file
+            {t(locale, 'import.loadFile')}
           </Button>
         </Row>
       </Stack>
@@ -7898,7 +7810,7 @@ function Import() {
                   </Text>
                 </Stack>
                 <Button variant={hasBoth ? 'outline' : 'solid'} tone="accent" size="sm" onPress={() => void importLocal('ccr')}>
-                  Import CCR
+                  {t(locale, 'import.ccr')}
                 </Button>
               </Row>
             )}
@@ -7912,7 +7824,7 @@ function Import() {
                   </Text>
                 </Stack>
                 <Button variant={hasBoth ? 'outline' : 'solid'} tone="accent" size="sm" onPress={() => void importLocal('omni')}>
-                  Import OmniRoute
+                  {t(locale, 'import.omniroute')}
                 </Button>
               </Row>
             )}
@@ -8112,11 +8024,11 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
         <Image src={service.logo} alt="" size="sm" rounded />
         {provider ? (
           <Badge tone={status?.configured ? 'success' : 'warning'}>
-            {status?.configured ? 'Connected' : 'Not signed in'}
+            {status?.configured ? t(locale, 'webchat.connected') : t(locale, 'webchat.notSignedIn')}
           </Badge>
         ) : null}
         {provider && status?.configured && status.headersCaptured === false ? (
-          <Text size="xs" muted>Anti-bot headers were not captured — reconnect and send a test message in the browser.</Text>
+          <Text size="xs" muted>{t(locale, 'help.webchatAntiBot')}</Text>
         ) : null}
         {!provider && !login ? (
           <Button
@@ -8126,32 +8038,32 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
             disabled={Boolean(busy)}
             onPress={() => void webchatSetup(transport)}
           >
-            {isBusy('setup') ? 'Opening…' : 'Add as a provider'}
+            {isBusy('setup') ? t(locale, 'webchat.opening') : t(locale, 'webchat.addAsProvider')}
           </Button>
         ) : null}
 
         {(provider || login || read(webchatPasteFor) === transport) ? (
           <>
             {login ? (
-              <Callout tone={login.captured ? 'success' : 'accent'} title={login.captured ? 'Connected' : 'Login in progress'}>
+              <Callout tone={login.captured ? 'success' : 'accent'} title={login.captured ? t(locale, 'webchat.connected') : t(locale, 'webchat.loginInProgress')}>
                 <Stack gap="xs">
                   <Text size="sm">
                     {login.captured
-                      ? 'Credentials captured. The Chrome window stays open — finish logging in or send your test message, then press Done to close it.'
-                      : `Chrome ${login.mode === 'attach' ? 'attached' : 'opened'} on port ${login.port}. Log in to ${service.website} and send one short message (for example “ok”) — credentials are captured automatically.`}
+                      ? t(locale, 'webchat.capturedLong')
+                      : t(locale, login.mode === 'attach' ? 'webchat.chromeAttached' : 'webchat.chromeOpened', { port: login.port, website: service.website })}
                   </Text>
                   <Row gap="xs" wrap>
                     {login.captured ? (
                       <Button size="xs" variant="solid" tone="accent" disabled={Boolean(busy)} onPress={() => void webchatDone(transport)}>
-                        {isBusy('done') ? 'Closing…' : 'Done'}
+                        {isBusy('done') ? t(locale, 'webchat.closing') : t(locale, 'common.done')}
                       </Button>
                     ) : (
                       <>
                         <Button size="xs" variant="solid" tone="accent" disabled={Boolean(busy)} onPress={() => void webchatCapture(transport)}>
-                          {isBusy('capture') ? 'Capturing…' : 'Capture credentials'}
+                          {isBusy('capture') ? t(locale, 'webchat.capturing') : t(locale, 'webchat.capture')}
                         </Button>
                         <Button size="xs" variant="ghost" disabled={Boolean(busy)} onPress={() => void webchatCancel(transport)}>
-                          Cancel login
+                          {t(locale, 'webchat.cancelLogin')}
                         </Button>
                       </>
                     )}
@@ -8161,7 +8073,7 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
                       disabled={Boolean(busy)}
                       onPress={() => set(webchatPasteFor, read(webchatPasteFor) === transport ? '' : transport)}
                     >
-                      {read(webchatPasteFor) === transport ? 'Hide paste form' : 'Paste auth JSON'}
+                      {read(webchatPasteFor) === transport ? t(locale, 'webchat.hidePaste') : t(locale, 'webchat.pasteAuth')}
                     </Button>
                   </Row>
                 </Stack>
@@ -8173,7 +8085,7 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
                 disabled={Boolean(busy)}
                 onPress={() => set(webchatReconnectFor, transport)}
               >
-                Reconnect
+                {t(locale, 'webchat.reconnect')}
               </Button>
             ) : connected && reconnecting ? (
               <Callout tone="accent" title={t(locale, 'webchat.reconnectAccount')}>
@@ -8186,16 +8098,16 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
                       set(webchatReconnectFor, '')
                       void webchatStart(transport)
                     }}>
-                      Web login
+                      {t(locale, 'webchat.webLogin')}
                     </Button>
                     <Button size="xs" variant="outline" disabled={Boolean(busy)} onPress={() => {
                       set(webchatReconnectFor, '')
                       set(webchatPasteFor, transport)
                     }}>
-                      Paste auth JSON
+                      {t(locale, 'webchat.pasteAuth')}
                     </Button>
                     <Button size="xs" variant="ghost" onPress={() => set(webchatReconnectFor, '')}>
-                      Cancel
+                      {t(locale, 'common.cancel')}
                     </Button>
                   </Row>
                 </Stack>
@@ -8203,7 +8115,7 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
             ) : (
               <Row gap="xs" wrap>
                 <Button size="xs" variant="outline" disabled={Boolean(busy)} onPress={() => void webchatStart(transport)}>
-                  {isBusy('login') ? 'Opening Chrome…' : 'Web login'}
+                  {isBusy('login') ? t(locale, 'webchat.openingChrome') : t(locale, 'webchat.webLogin')}
                 </Button>
                 <Button
                   size="xs"
@@ -8211,7 +8123,7 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
                   disabled={Boolean(busy)}
                   onPress={() => set(webchatPasteFor, read(webchatPasteFor) === transport ? '' : transport)}
                 >
-                  {read(webchatPasteFor) === transport ? 'Hide paste form' : 'Paste auth JSON'}
+                  {read(webchatPasteFor) === transport ? t(locale, 'webchat.hidePaste') : t(locale, 'webchat.pasteAuth')}
                 </Button>
               </Row>
             )}
@@ -8233,9 +8145,9 @@ function WebChatService({ service }: { service: typeof WEBCHAT_SERVICES[number] 
                     disabled={Boolean(busy) || !read(webchatPasteText).trim()}
                     onPress={() => void webchatPaste(transport)}
                   >
-                    {isBusy('paste') ? 'Saving…' : 'Save credentials'}
+                    {isBusy('paste') ? t(locale, 'common.saving') : t(locale, 'webchat.saveCredentials')}
                   </Button>
-                  <Button size="xs" variant="ghost" onPress={() => set(webchatPasteFor, '')}>Cancel</Button>
+                  <Button size="xs" variant="ghost" onPress={() => set(webchatPasteFor, '')}>{t(locale, 'common.cancel')}</Button>
                 </Row>
               </Stack>
             ) : null}
@@ -8253,9 +8165,7 @@ function WebChat() {
     <Stack gap="sm">
       <Callout tone="neutral" title={t(locale, 'webchat.freeWebSubs')}>
         <Text size="sm">
-          Add a web account once and every agent can use it through the gateway like any other provider. The router
-          keeps the remote chat per conversation and recovers from empty replies, context overflow and stale sessions.
-          Login opens a private Chrome window in Orca; credentials go straight to Orca's secret vault.
+          {t(locale, 'help.webchatIntro')}
         </Text>
       </Callout>
       <Text size="xs" muted>{connected} of {WEBCHAT_SERVICES.length} connected</Text>
