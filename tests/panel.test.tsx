@@ -3009,13 +3009,15 @@ test('a locale without a catalog falls back to English', async () => {
 test('translateWorkerMessage matches exactly and passes unknown text through', async () => {
   const { translateWorkerMessage } = await import('../src/i18n')
   // known worker literal
-  assert.equal(translateWorkerMessage('providers must be an array', 'zh-CN'), 'providers 必须是数组')
   assert.equal(translateWorkerMessage('empty key value', 'zh-CN'), '密钥值不能为空')
+  assert.equal(translateWorkerMessage('a base URL is required to fetch models', 'zh-CN'), '获取模型需要先填写基础地址')
   // unknown / provider text passes through verbatim
   assert.equal(translateWorkerMessage('upstream said no', 'zh-CN'), 'upstream said no')
   assert.equal(translateWorkerMessage('provider already exists: deepseek', 'zh-CN'), 'provider already exists: deepseek')
   // English draws the source text back
-  assert.equal(translateWorkerMessage('providers must be an array', 'en'), 'providers must be an array')
+  assert.equal(translateWorkerMessage('empty key value', 'en'), 'empty key value')
+  // config-shape validation names JSON fields, so it stays English
+  assert.equal(translateWorkerMessage('providers must be an array', 'zh-CN'), 'providers must be an array')
 })
 
 test('error notices from event handlers draw in Chinese after the action', async () => {

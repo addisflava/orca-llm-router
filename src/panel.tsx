@@ -98,6 +98,9 @@ function currentUsageWindow(): UsageWindow {
   const value = read(usageTimeWindow)
   return value === '1h' || value === '7d' || value === '30d' ? value : 'today'
 }
+function usageWindowLabel(win: UsageWindow, locale: Locale): string {
+  return t(locale, win === 'today' ? 'usage.windowToday' : win === '1h' ? 'usage.window1h' : win === '7d' ? 'usage.window7d' : 'usage.window30d')
+}
 const usageDimension = atom<'model' | 'agent' | 'route' | 'provider'>('usageDimension', 'model', { persist: 'plugin' })
 const usageSearch = atom('usageSearch', '')
 const usageRefreshing = atom(false)
@@ -2466,7 +2469,7 @@ async function addPolicy() {
   const existing = editIndex >= 0 ? read(policies)[editIndex] : undefined
   const policy: RequestPolicy = {
     id: existing?.id ?? `policy-${Date.now().toString(36)}`,
-    name: name || existing?.name || t(currentLocale(), 'policy.defaultNameNumbered', { number: read(policies).length + 1 }),
+    name: name || existing?.name || `Policy ${read(policies).length + 1}`,
     enabled: existing?.enabled ?? true,
     condition: matchAll
       ? null
@@ -2826,15 +2829,15 @@ function rewriteSummary(policy: RequestPolicy) {
     .map((rewrite) => {
       const operation = rewrite.operation ?? 'set'
       const value =
-        rewrite.value === undefined ? t(locale, 'policy.rewriteEmpty') : typeof rewrite.value === 'string' ? rewrite.value : JSON.stringify(rewrite.value)
-      if (operation === 'delete') return t(locale, 'policy.rewriteDelete', { key: rewrite.key })
-      if (operation === 'set') return t(locale, 'policy.rewriteSet', { key: rewrite.key, value })
+        rewrite.value === undefined ? '(empty)' : typeof rewrite.value === 'string' ? rewrite.value : JSON.stringify(rewrite.value)
+      if (operation === 'delete') return `${rewrite.key} → delete`
+      if (operation === 'set') return `${rewrite.key} = ${value}`
       if (operation === 'array-replace') {
         const match =
-          rewrite.match === undefined ? t(locale, 'policy.rewriteAny') : typeof rewrite.match === 'string' ? rewrite.match : JSON.stringify(rewrite.match)
-        return t(locale, 'policy.rewriteReplace', { key: rewrite.key, match, value })
+          rewrite.match === undefined ? '(any)' : typeof rewrite.match === 'string' ? rewrite.match : JSON.stringify(rewrite.match)
+        return `${rewrite.key}: replace ${match} → ${value}`
       }
-      return t(locale, 'policy.rewriteGeneric', { key: rewrite.key, operation, value })
+      return `${rewrite.key}: ${operation} ${value}`
     })
     .join(', ')
 }
@@ -3779,7 +3782,7 @@ async function copyUsageSummary() {
   if (!metric) return
   const win = currentUsageWindow()
   const summary = [
-    t(locale, 'usage.exportTitle', { window: win }),
+    t(locale, 'usage.exportTitle', { window: usageWindowLabel(win, locale) }),
     t(locale, 'usage.copy.spend', { cost: formatUsd(metric.cost), unpriced: metric.unpricedRequests ? t(locale, 'usage.copy.unpricedReqs', { count: metric.unpricedRequests }) : '' }),
     t(locale, 'usage.copy.tokens', { total: formatNumber(metric.totalTokens), input: formatNumber(metric.inputTokens), output: formatNumber(metric.outputTokens), cached: formatNumber(metric.cachedTokens ?? 0) }),
     t(locale, 'usage.clipboard.success', { requests: formatNumber(metric.requests), success: (metric.successRate * 100).toFixed(1), latency: formatLatency(metric.avgLatencyMs) }),
@@ -5533,7 +5536,7 @@ function Usage() {
       {!hasData ? (
         <EmptyState
           title={t(locale, 'usage.titleNoUsage')}
-          description={t(locale, 'usage.emptyWindow', { window: activeWindow })}
+          description={t(locale, 'usage.emptyWindow', { window: usageWindowLabel(activeWindow, locale) })}
         />
       ) : (
         <>

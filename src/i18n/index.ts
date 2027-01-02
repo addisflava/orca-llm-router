@@ -59,15 +59,8 @@ function interpolate(template: string, params?: Params): string {
 // not listed here — provider bodies, wrapped messages, runtime text — passes
 // through unchanged.
 const WORKER_MESSAGES = new Map<string, MessageKey>([
-  // router.config.save validation
-  ['providers must be an array', 'worker.config.providersMustBeArray'],
-  ['each provider needs a name', 'worker.config.providerNeedsName'],
-  ['routes must be an array', 'worker.config.routesMustBeArray'],
-  ['policies must be an array', 'worker.config.policiesMustBeArray'],
-  ['clientKeys must be an array', 'worker.config.clientKeysMustBeArray'],
-  ['agentProfiles must be an array', 'worker.config.agentProfilesMustBeArray'],
-  ['aliases must be an object', 'worker.config.aliasesMustBeObject'],
-  // provider / key handlers
+  // provider / key handlers (user-facing form errors; the config-shape
+  // validation messages stay English because they name JSON fields)
   ['a base URL is required to fetch models', 'worker.models.baseUrlRequired'],
   ['a key needs a secret name', 'worker.keys.needsSecretName'],
   ['empty key value', 'worker.keys.emptyValue'],
